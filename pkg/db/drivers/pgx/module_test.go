@@ -18,6 +18,11 @@ import (
 	"github.com/testcontainers/testcontainers-go/wait"
 )
 
+const (
+	primaryName = "primary"
+	replicaName = "replica"
+)
+
 // requireIntegration gates container-backed integration tests behind the
 // LAKTA_INTEGRATION env var so that a skipped run is explicit and never silently
 // counted as "green". Set LAKTA_INTEGRATION=1 to run them.
@@ -78,7 +83,7 @@ func TestPGXModule_StartAsync_RegistersPool(t *testing.T) {
 	h := testkit.NewHarness(t)
 	m := pkgpgx.NewModule(pkgpgx.WithDSN(dsn))
 
-	testza.AssertNil(t, m.Init(h.Ctx()))
+	testza.AssertNil(t, lakta.InitModule(h.Ctx(), m))
 	testza.AssertNil(t, m.StartAsync(h.Ctx()))
 	t.Cleanup(func() { _ = m.Shutdown(context.Background()) })
 
@@ -94,7 +99,7 @@ func TestPGXModule_StartAsync_RegistersSQLDB(t *testing.T) {
 	h := testkit.NewHarness(t)
 	m := pkgpgx.NewModule(pkgpgx.WithDSN(dsn))
 
-	testza.AssertNil(t, m.Init(h.Ctx()))
+	testza.AssertNil(t, lakta.InitModule(h.Ctx(), m))
 	testza.AssertNil(t, m.StartAsync(h.Ctx()))
 	t.Cleanup(func() { _ = m.Shutdown(context.Background()) })
 
@@ -115,7 +120,7 @@ func TestPGXModule_StartAsync_RegistersHealthCheck(t *testing.T) {
 
 	m := pkgpgx.NewModule(pkgpgx.WithDSN(dsn), pkgpgx.WithHealthCheck(true))
 
-	testza.AssertNil(t, m.Init(h.Ctx()))
+	testza.AssertNil(t, lakta.InitModule(h.Ctx(), m))
 	testza.AssertNil(t, m.StartAsync(h.Ctx()))
 
 	// Verify postgres check passes while pool is open.
@@ -128,7 +133,7 @@ func TestPGXModule_StartAsync_RegistersHealthCheck(t *testing.T) {
 
 	result = healthInstance.Measure(context.Background())
 	testza.AssertNotEqual(t, healthgo.StatusOK, result.Status)
-	testza.AssertTrue(t, len(result.Failures["postgres"]) > 0)
+	testza.AssertTrue(t, len(result.Failures["postgres-default"]) > 0)
 }
 
 func TestPGXModule_Shutdown_ClosesPool(t *testing.T) {
@@ -138,7 +143,7 @@ func TestPGXModule_Shutdown_ClosesPool(t *testing.T) {
 	h := testkit.NewHarness(t)
 	m := pkgpgx.NewModule(pkgpgx.WithDSN(dsn))
 
-	testza.AssertNil(t, m.Init(h.Ctx()))
+	testza.AssertNil(t, lakta.InitModule(h.Ctx(), m))
 	testza.AssertNil(t, m.StartAsync(h.Ctx()))
 
 	pool, err := lakta.Invoke[*pgxpool.Pool](h.Ctx())
@@ -154,4 +159,124 @@ func TestPGXModule_Shutdown_ClosesPool(t *testing.T) {
 	defer cancel()
 
 	testza.AssertNotNil(t, pool.Ping(pingCtx))
+}
+
+// unreachableDSN points at a port nothing listens on. Creating a pool does not
+// dial, so tests that stop after Init need no database.
+func unreachableDSN(database string) string {
+	return "postgres://u:p@127.0.0.1:1/" + database
+}
+
+// initPools inits one module per instance name into a shared harness context.
+func initPools(t *testing.T, names ...string) context.Context {
+	t.Helper()
+
+	h := testkit.NewHarness(t)
+	for _, name := range names {
+		m := pkgpgx.NewModule(pkgpgx.WithName(name), pkgpgx.WithDSN(unreachableDSN(name)))
+		testza.AssertNil(t, lakta.InitModule(h.Ctx(), m))
+		t.Cleanup(func() { _ = m.Shutdown(context.Background()) })
+	}
+
+	return h.Ctx()
+}
+
+func TestPGXModule_TwoInstancesInOneRuntime(t *testing.T) {
+	t.Parallel()
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	var (
+		pools lakta.Instances[*pgxpool.Pool]
+		dbs   lakta.Instances[*sql.DB]
+	)
+
+	probe := lakta.Provide(func(p lakta.Instances[*pgxpool.Pool], d lakta.Instances[*sql.DB]) *struct{} {
+		pools, dbs = p, d
+		cancel()
+		return &struct{}{}
+	})
+
+	// StartAsync has no database to reach, so the run ends in an error once
+	// Init is done; only what Init registered is under test.
+	_ = lakta.NewRuntime(
+		pkgpgx.NewModule(pkgpgx.WithName(primaryName), pkgpgx.WithDSN(unreachableDSN(primaryName))),
+		pkgpgx.NewModule(pkgpgx.WithName(replicaName), pkgpgx.WithDSN(unreachableDSN(replicaName))),
+		probe,
+	).RunContext(ctx)
+
+	testza.AssertEqual(t, []string{primaryName, replicaName}, pools.Names())
+	testza.AssertEqual(t, []string{primaryName, replicaName}, dbs.Names())
+
+	for _, name := range pools.Names() {
+		pool, err := pools.Get(name)
+		testza.AssertNil(t, err)
+		testza.AssertEqual(t, name, pool.Config().ConnConfig.Database)
+	}
+
+	primary, err := dbs.Get(primaryName)
+	testza.AssertNil(t, err)
+	replica, err := dbs.Get(replicaName)
+	testza.AssertNil(t, err)
+	testza.AssertFalse(t, primary == replica)
+}
+
+func TestPGXModule_Init_HealthCheckWithoutHealthModuleFails(t *testing.T) {
+	t.Parallel()
+
+	h := testkit.NewHarness(t)
+	m := pkgpgx.NewModule(pkgpgx.WithDSN(unreachableDSN("db")), pkgpgx.WithHealthCheck(true))
+
+	err := lakta.InitModule(h.Ctx(), m)
+	testza.AssertNotNil(t, err)
+	testza.AssertContains(t, err.Error(), "health module")
+}
+
+func TestQNamed_ResolvesThePoolOfThatName(t *testing.T) {
+	t.Parallel()
+
+	ctx := initPools(t, primaryName, replicaName)
+
+	pools, err := lakta.Invoke[lakta.Instances[*pgxpool.Pool]](ctx)
+	testza.AssertNil(t, err)
+
+	for _, name := range []string{primaryName, replicaName} {
+		pool, getErr := pools.Get(name)
+		testza.AssertNil(t, getErr)
+		testza.AssertTrue(t, pkgpgx.QNamed(ctx, name) == pkgpgx.Querier(pool))
+	}
+
+	_, err = pkgpgx.QNamed(ctx, "missing").Exec(ctx, "SELECT 1")
+	testza.AssertNotNil(t, err)
+	testza.AssertContains(t, err.Error(), `no instance "missing"`)
+}
+
+func TestQ_ResolvesTheOnlyOrDefaultPool(t *testing.T) {
+	t.Parallel()
+
+	only := initPools(t, "main")
+	pool, err := lakta.Invoke[*pgxpool.Pool](only)
+	testza.AssertNil(t, err)
+	testza.AssertTrue(t, pkgpgx.Q(only) == pkgpgx.Querier(pool))
+
+	withDefault := initPools(t, replicaName, "default")
+	pool, err = lakta.Invoke[*pgxpool.Pool](withDefault)
+	testza.AssertNil(t, err)
+	testza.AssertEqual(t, "default", pool.Config().ConnConfig.Database)
+	testza.AssertTrue(t, pkgpgx.Q(withDefault) == pkgpgx.Querier(pool))
+
+	// Neither is the default, so an unnamed helper must not guess.
+	ambiguous := initPools(t, primaryName, replicaName)
+	_, err = pkgpgx.Q(ambiguous).Exec(ambiguous, "SELECT 1")
+	testza.AssertNotNil(t, err)
+	testza.AssertContains(t, err.Error(), `none is named "default"`)
+
+	called := false
+	err = pkgpgx.WithTx(ambiguous, func(context.Context) error {
+		called = true
+		return nil
+	})
+	testza.AssertNotNil(t, err)
+	testza.AssertFalse(t, called)
 }

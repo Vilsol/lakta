@@ -50,6 +50,12 @@ modules:
 
 `pkg/logging/slog` registers `*slog.Logger` in DI and sets it as the global default via `slog.SetDefault`.
 
+`global: false` (or `slog.WithGlobal(false)`) skips `slog.SetDefault`: the instance serves its logger through DI only. Only one instance in a runtime may claim the default. A second one fails startup in its `Init`:
+
+```
+slog instances "default" and "audit" both claim the process-wide slog default: set `global: false` (or WithGlobal(false)) on one of them
+```
+
 ### Configuration Reference
 
 <ModuleConfig category="logging" type="slog" />

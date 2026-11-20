@@ -11,7 +11,6 @@ import (
 	"connectrpc.com/connect"
 	"github.com/Vilsol/lakta/pkg/config"
 	"github.com/Vilsol/lakta/pkg/lakta"
-	"github.com/knadh/koanf/v2"
 	"github.com/samber/oops"
 )
 
@@ -107,8 +106,9 @@ type Config struct {
 	// with the Interceptors() domain method.
 	ExtraInterceptors []connect.Interceptor `code_only:"WithInterceptors" koanf:"-"`
 
-	// Slots overrides or fills interceptor slots (see Slot).
-	Slots map[Slot]InterceptorFactory `code_only:"WithSlot" koanf:"-"`
+	// Slots overrides or fills interceptor slots (see Slot); each constructor
+	// is built from DI at Init.
+	Slots map[Slot]lakta.Constructor `code_only:"WithSlot" koanf:"-"`
 
 	// HTTPMiddlewares wrap the whole handler, first registered outermost. They
 	// run before connect reads the request body.
@@ -137,11 +137,6 @@ func NewDefaultConfig() Config {
 
 // NewConfig returns configuration with provided options based on defaults.
 func NewConfig(options ...Option) Config { return config.Apply(NewDefaultConfig(), options...) }
-
-// LoadFromKoanf loads configuration from koanf instance at the given path.
-func (c *Config) LoadFromKoanf(k *koanf.Koanf, path string) error {
-	return oops.Wrapf(config.UnmarshalKoanf(c, k, path), "failed to unmarshal config")
-}
 
 // AddrPort returns the parsed address and port for the server (copied from grpc/server).
 func (c *Config) AddrPort() (netip.AddrPort, error) {

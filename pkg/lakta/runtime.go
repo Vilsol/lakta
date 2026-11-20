@@ -7,7 +7,6 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
-	"reflect"
 	"runtime/debug"
 	"slices"
 	"sync"
@@ -26,14 +25,25 @@ const DefaultShutdownTimeout = 30 * time.Second
 type Runtime struct {
 	modules   []Module
 	describer Describer
+
+	ready     chan struct{}
+	readyOnce sync.Once
 }
 
-// NewRuntime creates a runtime with the given modules. Init order follows the
-// Provider/Dependent declarations; where they leave a choice, list order wins.
+// NewRuntime creates a runtime with the given modules. Init order follows what
+// the modules provide and depend on; where that leaves a choice, list order wins.
 func NewRuntime(modules ...Module) *Runtime {
 	return &Runtime{
 		modules: modules,
+		ready:   make(chan struct{}),
 	}
+}
+
+// Ready returns a channel that is closed once every module is initialized and
+// every async module has started, just before the sync modules start serving.
+// It stays open when boot fails; Run then returns the error instead.
+func (r *Runtime) Ready() <-chan struct{} {
+	return r.ready
 }
 
 // Run starts the runtime, handling SIGTERM/SIGINT for graceful shutdown.
@@ -62,11 +72,7 @@ func (r *Runtime) run(ctx context.Context) error {
 
 	// Values already in the adopted container (test doubles) satisfy required
 	// dependencies no module provides.
-	store := containerOf(ctx)
-	sorted, meta, err := sortModules(r.modules, func(t reflect.Type) bool {
-		_, seeded := store.get(t)
-		return seeded
-	})
+	sorted, meta, err := sortModules(r.modules, containerOf(ctx).has)
 	if err != nil {
 		slox.Error(ctx, "failed resolving module order", slog.Any("error", err))
 		return err
@@ -84,7 +90,10 @@ func (r *Runtime) run(ctx context.Context) error {
 
 	// Wire HotReloadable modules to the ReloadNotifier.
 	if notifier, err := Invoke[ReloadNotifier](ctx); err == nil {
-		for _, module := range initialized {
+		for order, module := range initialized {
+			if info.disabled(order) {
+				continue
+			}
 			if hr, ok := module.(HotReloadable); ok {
 				notifier.OnReload(hr.OnReload)
 			}
@@ -109,37 +118,7 @@ func (r *Runtime) run(ctx context.Context) error {
 	emitWiringReport(ctx, info)
 
 	// Phase 1: Start async modules (non-blocking setup).
-	asyncPool := pool.New().
-		WithErrors().
-		WithContext(ctx).
-		WithCancelOnError()
-
-	for order, module := range sorted {
-		name := fmt.Sprintf("%T", module)
-
-		switch m := module.(type) {
-		case AsyncModule:
-			asyncPool.Go(func(ctx context.Context) error {
-				info.setState(order, StateStarted)
-
-				if err := safeCall(func() error { return m.StartAsync(ctx) }); err != nil {
-					slox.Error(ctx, "failed starting async module",
-						slog.String("name", name), slog.Any("error", err))
-
-					return oops.With("name", name).Wrapf(err, "failed starting module")
-				}
-
-				return nil
-			})
-		case SyncModule:
-			// handled in phase 2
-		default:
-			slox.Debug(ctx, "skipping starting module without any start function",
-				slog.String("name", name))
-		}
-	}
-
-	if err := asyncPool.Wait(); err != nil {
+	if err := startAsync(ctx, sorted, info); err != nil {
 		slox.Error(ctx, "async modules failed", slog.Any("error", err))
 
 		shutdownTimeout, cancel := shutdownContext(ctx)
@@ -151,6 +130,8 @@ func (r *Runtime) run(ctx context.Context) error {
 
 		return oops.Wrapf(err, "async modules failed")
 	}
+
+	r.readyOnce.Do(func() { close(r.ready) })
 
 	// Phase 2: Start sync modules. The first sync module to return (clean OR error)
 	// records the originating cause and cancels syncCtx; siblings observe the
@@ -171,6 +152,10 @@ func (r *Runtime) run(ctx context.Context) error {
 	hasSyncModules := false
 
 	for order, module := range sorted {
+		if info.disabled(order) {
+			continue
+		}
+
 		if m, ok := module.(SyncModule); ok {
 			hasSyncModules = true
 			name := fmt.Sprintf("%T", module)
@@ -257,6 +242,46 @@ func (r *Runtime) run(ctx context.Context) error {
 	return r.shutdown(shutdownTimeout, initialized, info)
 }
 
+// startAsync runs every async module's StartAsync concurrently and waits for
+// all of them.
+func startAsync(ctx context.Context, sorted []Module, info *RuntimeInfo) error {
+	asyncPool := pool.New().
+		WithErrors().
+		WithContext(ctx).
+		WithCancelOnError()
+
+	for order, module := range sorted {
+		if info.disabled(order) {
+			continue
+		}
+
+		name := fmt.Sprintf("%T", module)
+
+		switch m := module.(type) {
+		case AsyncModule:
+			asyncPool.Go(func(ctx context.Context) error {
+				info.setState(order, StateStarted)
+
+				if err := safeCall(func() error { return m.StartAsync(ctx) }); err != nil {
+					slox.Error(ctx, "failed starting async module",
+						slog.String("name", name), slog.Any("error", err))
+
+					return oops.With("name", name).Wrapf(err, "failed starting module")
+				}
+
+				return nil
+			})
+		case SyncModule:
+			// handled in phase 2
+		default:
+			slox.Debug(ctx, "skipping starting module without any start function",
+				slog.String("name", name))
+		}
+	}
+
+	return asyncPool.Wait() //nolint:wrapcheck // each module's error is already wrapped with its name
+}
+
 // initModules initializes modules sequentially in dependency order, loading
 // config for Configurable modules first and recording state/duration in info.
 // On failure it tears down the already-initialized prefix and returns the
@@ -282,7 +307,16 @@ func (r *Runtime) initModules(ctx context.Context, sorted []Module, meta []modul
 			}
 		}
 
-		if err := checkRequired(ctx, sorted, meta, order); err != nil {
+		if d, ok := module.(Disableable); ok && !d.Enabled() {
+			slox.Debug(ctx, "module is disabled, skipping", slog.String("name", name))
+			info.setState(order, StateDisabled)
+			// Kept in the slice so an index stays the module's init order.
+			initialized = append(initialized, module)
+
+			continue
+		}
+
+		if err := checkRequired(ctx, sorted, meta, info, order); err != nil {
 			slox.Error(ctx, "module dependency was not provided", slog.String("name", name), slog.Any("error", err))
 			info.setState(order, StateFailed)
 			r.teardown(ctx, initialized, info)
@@ -291,7 +325,7 @@ func (r *Runtime) initModules(ctx context.Context, sorted []Module, meta []modul
 		}
 
 		initStart := time.Now()
-		if err := safeCall(func() error { return module.Init(ctx) }); err != nil {
+		if err := safeCall(func() error { return runInit(ctx, module, meta[order].init) }); err != nil {
 			slox.Error(ctx, "failed initializing module", slog.Any("error", err))
 			info.setState(order, StateFailed)
 			r.teardown(ctx, initialized, info)
@@ -308,45 +342,6 @@ func (r *Runtime) initModules(ctx context.Context, sorted []Module, meta []modul
 	}
 
 	return initialized, nil
-}
-
-// checkRequired verifies every required dependency of sorted[order] was
-// actually registered before its Init runs. The topo-sort only proves some
-// module declares the type in Provides(); that module may still skip it
-// (disabled by config) or register it too late (in Start).
-func checkRequired(ctx context.Context, sorted []Module, meta []moduleMeta, order int) error {
-	store := containerOf(ctx)
-
-	for _, t := range meta[order].required {
-		if _, ok := store.get(t); ok || slices.Contains(meta[order].provides, t) {
-			continue
-		}
-
-		owner := "no module"
-		for i, m := range sorted {
-			if slices.Contains(meta[i].provides, t) {
-				owner = fmt.Sprintf("%T", m)
-			}
-		}
-
-		return oops.
-			With("module", fmt.Sprintf("%T", sorted[order])).
-			With("type", t.String()).
-			Wrapf(ErrUnmetDependency, "%s requires %v, which %s declares but did not provide during Init", requirerName(sorted[order], t), t, owner)
-	}
-
-	return nil
-}
-
-// requirerName says who needs t in an unmet-dependency error: the module, or
-// the app constructor behind it when the module can tell.
-func requirerName(m Module, t reflect.Type) string {
-	if r, ok := m.(interface{ requirer(t reflect.Type) string }); ok {
-		if name := r.requirer(t); name != "" {
-			return name
-		}
-	}
-	return fmt.Sprintf("module %T", m)
 }
 
 // shutdownContext derives a fresh timeout context for shutdown. It preserves
@@ -395,6 +390,10 @@ func (r *Runtime) teardown(ctx context.Context, initialized []Module, info *Runt
 	defer cancel()
 
 	for order, module := range slices.Backward(initialized) {
+		if info.disabled(order) {
+			continue
+		}
+
 		name := fmt.Sprintf("%T", module)
 
 		if timeoutCtx.Err() != nil {
@@ -419,6 +418,10 @@ func (r *Runtime) shutdown(ctx context.Context, initialized []Module, info *Runt
 	var firstErr error
 
 	for order, module := range slices.Backward(initialized) {
+		if info.disabled(order) {
+			continue
+		}
+
 		name := fmt.Sprintf("%T", module)
 
 		if ctx.Err() != nil {
@@ -447,15 +450,6 @@ func (r *Runtime) shutdown(ctx context.Context, initialized []Module, info *Runt
 // dependency no other module Provides(). Unmet-dep errors wrap it (oops, with
 // module/type detail) so callers match via errors.Is instead of string-matching.
 var ErrUnmetDependency = errors.New("unmet module dependency")
-
-// moduleMeta is the metadata sortModules derives while building the dependency
-// graph. Threaded out (indexed parallel to the sorted slice) so describeModules
-// reuses it instead of re-calling Provides()/Dependencies().
-type moduleMeta struct {
-	provides []reflect.Type
-	required []reflect.Type
-	optional []reflect.Type
-}
 
 // Validate runs the dependency topo-sort only — no container, no Init, no side
 // effects. Catches cycles and unmet declared required deps up front.
@@ -490,113 +484,4 @@ func describeModules(sorted []Module, meta []moduleMeta) []ModuleInfo {
 	}
 
 	return infos
-}
-
-// sortModules topologically sorts modules based on Provider/Dependent declarations
-// using Kahn's algorithm. The order is stable: list order wins wherever deps allow.
-// meta[i] holds the declarations derived for sorted[i], so callers avoid a second
-// reflect pass. Unmet required deps satisfy errors.Is(err, ErrUnmetDependency).
-func sortModules(modules []Module, seeded func(reflect.Type) bool) ([]Module, []moduleMeta, error) {
-	// Build type → module index map from Provider declarations
-	typeOwner := make(map[reflect.Type]int)
-	metaByIdx := make([]moduleMeta, len(modules))
-
-	for i, m := range modules {
-		p, ok := m.(Provider)
-		if !ok {
-			continue
-		}
-
-		metaByIdx[i].provides = p.Provides()
-
-		for _, t := range metaByIdx[i].provides {
-			typeOwner[t] = i
-		}
-	}
-
-	// Build adjacency list and in-degree count
-	// edges[i] = list of module indices that must init after module i
-	edges := make([][]int, len(modules))
-	inDegree := make([]int, len(modules))
-
-	for i, m := range modules {
-		d, ok := m.(Dependent)
-		if !ok {
-			continue
-		}
-
-		required, optional := d.Dependencies()
-		metaByIdx[i].required = required
-		metaByIdx[i].optional = optional
-
-		for _, t := range required {
-			ownerIdx, found := typeOwner[t]
-			if !found {
-				if seeded != nil && seeded(t) {
-					continue
-				}
-
-				return nil, nil, oops.
-					With("module", fmt.Sprintf("%T", m)).
-					With("type", t.String()).
-					Wrapf(ErrUnmetDependency, "%s requires type %v but no module provides it", requirerName(m, t), t)
-			}
-
-			if ownerIdx == i {
-				continue
-			}
-
-			edges[ownerIdx] = append(edges[ownerIdx], i)
-			inDegree[i]++
-		}
-
-		for _, t := range optional {
-			ownerIdx, found := typeOwner[t]
-			if !found {
-				continue
-			}
-
-			if ownerIdx == i {
-				continue
-			}
-
-			edges[ownerIdx] = append(edges[ownerIdx], i)
-			inDegree[i]++
-		}
-	}
-
-	// Kahn's algorithm with the ready set ordered by list position: the next module
-	// is always the earliest-listed one whose deps are met, so the result equals the
-	// caller's list order wherever the dependency graph allows it.
-	ready := make([]int, 0, len(modules))
-
-	for i := range modules {
-		if inDegree[i] == 0 {
-			ready = append(ready, i)
-		}
-	}
-
-	sorted := make([]Module, 0, len(modules))
-	meta := make([]moduleMeta, 0, len(modules))
-
-	for len(ready) > 0 {
-		idx := ready[0]
-		ready = ready[1:]
-		sorted = append(sorted, modules[idx])
-		meta = append(meta, metaByIdx[idx])
-
-		for _, next := range edges[idx] {
-			inDegree[next]--
-			if inDegree[next] == 0 {
-				pos, _ := slices.BinarySearch(ready, next)
-				ready = slices.Insert(ready, pos, next)
-			}
-		}
-	}
-
-	if len(sorted) != len(modules) {
-		return nil, nil, oops.Errorf("cycle detected in module dependencies")
-	}
-
-	return sorted, meta, nil
 }

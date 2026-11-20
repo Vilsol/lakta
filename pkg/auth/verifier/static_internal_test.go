@@ -13,6 +13,8 @@ import (
 	"github.com/lestrrat-go/jwx/v3/jwt"
 )
 
+const testProfile config.Profile = "test"
+
 const staticSecret = "dev-only-super-secret-value" //nolint:gosec // test-only fixture secret
 
 // registryWithStatic wires one JWKS issuer plus an isolated HS256 static path.
@@ -94,7 +96,7 @@ func TestInit_StaticProfileGate_PermittedProfile(t *testing.T) {
 	m := NewModule(WithName("default"))
 	m.config.StaticKey = &StaticKey{Secret: staticSecret, Profiles: []string{"dev", "local", "test"}}
 
-	err := m.Init(h.Ctx())
+	err := lakta.InitModule(h.Ctx(), m)
 	testza.AssertNoError(t, err)
 	testza.AssertNotNil(t, m.registry.state.Load().staticKey)
 	t.Cleanup(func() { _ = m.Shutdown(context.Background()) })
@@ -107,7 +109,7 @@ func TestInit_StaticProfileGate_UnsetProfileRefused(t *testing.T) {
 	m := NewModule(WithName("default"))
 	m.config.StaticKey = &StaticKey{Secret: staticSecret}
 
-	err := m.Init(h.Ctx())
+	err := lakta.InitModule(h.Ctx(), m)
 	testza.AssertNotNil(t, err)
 }
 
@@ -118,17 +120,39 @@ func TestInit_StaticProfileGate_OutsideAllowlistRefused(t *testing.T) {
 	m := NewModule(WithName("default"))
 	m.config.StaticKey = &StaticKey{Secret: staticSecret} // defaults to [dev,local,test]
 
-	err := m.Init(h.Ctx())
+	err := lakta.InitModule(h.Ctx(), m)
 	testza.AssertNotNil(t, err)
 }
 
 func TestInit_NoStaticKey_Succeeds(t *testing.T) {
 	t.Parallel()
 	h := testkit.NewHarness(t)
-	lakta.ProvideValue(h.Ctx(), config.Profile("test"))
+	lakta.ProvideValue(h.Ctx(), testProfile)
 	m := NewModule(WithName("default"))
-	err := m.Init(h.Ctx())
+	err := lakta.InitModule(h.Ctx(), m)
 	testza.AssertNoError(t, err)
 	testza.AssertNil(t, m.registry.state.Load().staticKey)
 	t.Cleanup(func() { _ = m.Shutdown(context.Background()) })
+}
+
+func TestModule_TwoInstancesInOneRuntime(t *testing.T) {
+	t.Parallel()
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	var names []string
+
+	err := lakta.NewRuntime(
+		NewModule(WithName("internal")),
+		NewModule(WithName("partner")),
+		lakta.Provide(func() config.Profile { return testProfile }),
+		lakta.Provide(func(instances lakta.Instances[*Registry]) {
+			names = instances.Names()
+			cancel()
+		}),
+	).RunContext(ctx)
+
+	testza.AssertNoError(t, err)
+	testza.AssertEqual(t, []string{"internal", "partner"}, names)
 }

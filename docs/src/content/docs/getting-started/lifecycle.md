@@ -46,19 +46,24 @@ description: How Lakta initializes, starts, and shuts down modules.
 
 ### 1. Dependency sort
 
-Before any `Init` runs, the runtime topologically sorts all modules using their `Provider` and `Dependent` declarations (Kahn's algorithm). Modules that declare neither preserve their relative order.
+Before any `Init` runs, the runtime reads every module's `Init` signature: the parameters are the module's dependencies, the results are what it provides. It then topologically sorts the modules (Kahn's algorithm). Where the signatures leave a choice, modules keep their relative order.
 
-If a module declares a required dependency that no module provides, the runtime returns an error immediately — before any `Init` fires. This covers the parameters of constructors passed to `lakta.Provide` and to module options such as `grpcserver.WithService` and `fiberserver.WithRouter`.
+If a module requires a type that no module provides, the runtime returns an error immediately — before any `Init` fires. This covers the parameters of constructors passed to `lakta.Provide` and to module options such as `grpcserver.WithService` and `fiberserver.WithRouter`. The same step rejects a dependency cycle, a module without an `Init` method, and two modules that provide the same type under the same instance name.
 
 ### 2. Init (sequential, dependency order)
 
-Modules are initialized one at a time in the resolved order. By the time a module's `Init` runs, the modules it depends on have already run theirs. The runtime verifies this for required dependencies: if the providing module did not register the type during its `Init` (for example because it is disabled by config, or registers it later in `Start`), startup fails with an error naming both modules.
+Modules are initialized one at a time in the resolved order. By the time a module's `Init` runs, the modules it depends on have already run theirs.
 
 ```
-[sorted] config.Init() → tint.Init() → slog.Init() → otel.Init() → ...
+[sorted] config → tint → slog → otel → ...
 ```
 
-`LoadConfig` is called automatically before `Init` for any module implementing `Configurable`.
+For each module the runtime:
+
+1. calls `LoadConfig` if the module implements `Configurable`;
+2. skips the module if it implements `Enabled()` and reports `false`. A disabled module is not initialized, started or shut down, and is reported with state `disabled`;
+3. checks that every required dependency has actually been registered. If the providing module is disabled, returned nil for the type, or registers it later in `Start`, startup fails with an error naming both modules;
+4. calls `Init` with its parameters resolved from DI and registers the results (minus a trailing `error`) under the module's instance name. A nil result is not registered.
 
 ### 3. Logger injection
 
@@ -69,6 +74,8 @@ Hot-reload callbacks are also wired here for any `HotReloadable` modules.
 ### 4. StartAsync (concurrent)
 
 All `AsyncModule` implementations run concurrently. Each must return quickly — spawn goroutines inside `StartAsync`. If any returns an error, shutdown begins.
+
+When this phase succeeds the runtime closes the channel returned by `Runtime.Ready()`: every module is initialized and every async module has started. The channel stays open when boot fails. See [Runtime](/lakta/core-concepts/runtime/#readiness).
 
 ### 5. Start (concurrent)
 
@@ -82,23 +89,22 @@ On `SIGTERM`, `SIGINT`, or any start error, the runtime calls every module's `Sh
 
 ## Automatic dependency ordering
 
-Implement `Provider` and `Dependent` on a module to let the runtime determine order for you. A module must register everything it lists in `Provides()` during `Init`:
+A module's `Init` signature is its dependency declaration. There is nothing else to implement:
 
-```go
+```go compile=decl imports="context,log/slog,github.com/Vilsol/lakta/pkg/lakta,github.com/jackc/pgx/v5/pgxpool"
+type MyService struct{}
+
 type MyModule struct{}
 
-func (m *MyModule) Provides() []reflect.Type {
-    return []reflect.Type{reflect.TypeOf((*MyService)(nil))}
+func (m *MyModule) Init(ctx context.Context, pool *pgxpool.Pool, logger lakta.Optional[*slog.Logger]) (*MyService, error) {
+    return &MyService{}, nil
 }
 
-func (m *MyModule) Dependencies() (required, optional []reflect.Type) {
-    required = []reflect.Type{reflect.TypeOf((*pgxpool.Pool)(nil))}
-    optional = []reflect.Type{reflect.TypeOf((*slog.Logger)(nil))}
-    return
-}
+func (m *MyModule) Shutdown(context.Context) error { return nil }
 ```
 
-- **Required** — must be provided by another module; startup fails if missing
-- **Optional** — used if available, silently skipped if not
+- **Required** (`pool *pgxpool.Pool`) — must be provided by another module; startup fails if missing
+- **Optional** (`lakta.Optional[*slog.Logger]`) — `logger.Get()` returns the value and whether anything provides it
+- **Provided** (`*MyService`) — registered for other modules and constructors when `Init` returns
 
-Modules with no declarations are placed in the queue in their original order relative to each other. A cycle in declared dependencies causes a startup error.
+Modules whose signatures do not relate them keep their original order relative to each other. A cycle causes a startup error. See [Modules](/lakta/core-concepts/modules/) for the full contract.

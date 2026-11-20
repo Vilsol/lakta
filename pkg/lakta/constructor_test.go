@@ -86,7 +86,7 @@ func TestProvide_BuildsConstructorsInAnyOrder(t *testing.T) {
 	lakta.ProvideValue(ctx, "dsn")
 
 	m := lakta.Provide(newCtorHandlers, newCtorService, newCtorRepo)
-	testza.AssertNil(t, m.Init(ctx))
+	testza.AssertNil(t, lakta.InitModule(ctx, m))
 
 	h, err := lakta.Invoke[*ctorHandlers](ctx)
 	testza.AssertNil(t, err)
@@ -124,7 +124,7 @@ func TestProvide_DuplicateTypeFailsInit(t *testing.T) {
 	ctx := ctorCtx(t)
 	lakta.ProvideValue(ctx, "dsn")
 
-	err := lakta.Provide(newCtorRepo, newCtorRepo).Init(ctx)
+	err := lakta.InitModule(ctx, lakta.Provide(newCtorRepo, newCtorRepo))
 	testza.AssertNotNil(t, err)
 	testza.AssertContains(t, err.Error(), "already provided")
 }
@@ -202,7 +202,7 @@ func TestRuntime_RequiredDependencyDeclaredButNotProvided(t *testing.T) {
 
 	err := lakta.NewRuntime(lateProvider{}, lakta.Provide(newCtorService)).RunContext(t.Context())
 	testza.AssertTrue(t, errors.Is(err, lakta.ErrUnmetDependency))
-	testza.AssertContains(t, err.Error(), "lateProvider declares but did not provide")
+	testza.AssertContains(t, err.Error(), "lateProvider declares it but did not provide it during Init")
 }
 
 func TestRuntime_SeededValueSatisfiesRequiredDependency(t *testing.T) {

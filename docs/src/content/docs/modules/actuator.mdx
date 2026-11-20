@@ -28,7 +28,21 @@ lakta.NewRuntime(
 )
 ```
 
-Sources such as `*lakta.RuntimeInfo`, `*health.Health`, `*koanf.Koanf`, the routes registry, and the slog `LevelController` are resolved from DI during `Init`. Whatever is present is exposed; whatever is missing degrades gracefully.
+Sources such as `*lakta.RuntimeInfo`, `*health.Health`, `*koanf.Koanf`, the routes registry, and the slog `LevelController` are optional parameters of the module's `Init`. Whatever is present is exposed; whatever is missing degrades gracefully. The routes registry is the one the first fiber module provides; the actuator does not create its own, so without a fiber module in the runtime `/routes` lists no instances.
+
+### Enabled and disabled
+
+The module implements `Enabled()`, which reports the `enabled` setting after config is loaded. While it is `false` the runtime skips the module entirely: it is not initialized, started or shut down, it opens no listener and mounts nothing, and its state in `RuntimeInfo` is `disabled`. A disabled actuator in the module list has no effect on the rest of the service, so it can stay registered in every environment and be switched on by config:
+
+```yaml
+modules:
+  debug:
+    actuator:
+      default:
+        enabled: true
+```
+
+When enabled it runs as a `SyncModule` until shutdown, also in `WithMount` mode, where it has no listener of its own.
 
 ## Endpoints
 
@@ -36,7 +50,7 @@ All paths are relative to `BasePath` (default `/debug`). Endpoints marked with a
 
 | Path | Auth | Description |
 |------|------|-------------|
-| `GET /modules` | | Module metadata: init order, provides/requires, lifecycle, state |
+| `GET /modules` | | Module metadata: init order, provides/requires, lifecycle, state (`disabled` for modules switched off by config) |
 | `GET /startup` | | Init waterfall with per-module and total durations |
 | `GET /config` | | Config values (redacted); add `?provenance=1` for key origins |
 | `GET /routes` | | Registered routes across all fiber instances |
@@ -52,7 +66,7 @@ The `/vars`, `/pprof`, and `/loggers` groups can be toggled off entirely via the
 
 ### Dependency graph
 
-`/di` draws the wiring the runtime resolved, from the same `*lakta.RuntimeInfo` that backs `/modules`. Each module is a node, labelled with its Go type and its instance name when it has one. An edge points from a module to the module that provides a type it consumes and is labelled with that type: solid for a required dependency, dashed for an optional one. A type no module declares in `Provides()` draws no edge, so values registered without a declaration do not appear.
+`/di` draws the wiring the runtime resolved, from the same `*lakta.RuntimeInfo` that backs `/modules`. Each module is a node, labelled with its Go type and its instance name when it has one. An edge points from a module to the module that provides a type it consumes and is labelled with that type: solid for a required dependency, dashed for an optional one. The edges come from each module's `Init` signature and its `Provides()`/`Dependencies()` declarations. A value looked up with `lakta.Invoke` inside `Init`, or registered with `lakta.ProvideValue` without a declaration, draws no edge.
 
 The response is JSON with the chosen `format` and the rendered `graph`:
 

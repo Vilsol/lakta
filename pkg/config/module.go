@@ -3,11 +3,9 @@ package config
 import (
 	"context"
 	"log/slog"
-	"reflect"
 	"strings"
 	"sync"
 
-	"github.com/Vilsol/lakta/pkg/lakta"
 	"github.com/knadh/koanf/providers/env/v2"
 	"github.com/knadh/koanf/providers/file"
 	"github.com/knadh/koanf/providers/posflag"
@@ -18,16 +16,6 @@ import (
 
 // IsConfigModule is a marker method to identify this module as the config module.
 func (m *Module) IsConfigModule() {}
-
-// Provides returns the types this module registers in DI.
-func (m *Module) Provides() []reflect.Type {
-	return []reflect.Type{
-		reflect.TypeFor[*koanf.Koanf](),
-		reflect.TypeFor[ReloadNotifier](),
-		reflect.TypeFor[*Module](),
-		reflect.TypeFor[Profile](),
-	}
-}
 
 // Module is the configuration module that loads and provides configuration.
 type Module struct {
@@ -51,31 +39,28 @@ func NewModule(options ...Option) *Module {
 }
 
 // Init initializes the config module, loading configuration from files, env vars, and CLI flags.
-func (m *Module) Init(ctx context.Context) error {
+//
+//nolint:ireturn // ReloadNotifier is the type dependents ask for
+func (m *Module) Init(ctx context.Context) (*koanf.Koanf, ReloadNotifier, *Module, Profile, error) {
 	if err := m.loadConfigFiles(m.koanf); err != nil {
-		return oops.Wrapf(err, "failed to load config files")
+		return nil, nil, nil, "", oops.Wrapf(err, "failed to load config files")
 	}
 
 	if err := m.loadEnvVars(); err != nil {
-		return oops.Wrapf(err, "failed to load environment variables")
+		return nil, nil, nil, "", oops.Wrapf(err, "failed to load environment variables")
 	}
 
 	if err := m.loadCLIFlags(); err != nil {
-		return oops.Wrapf(err, "failed to load CLI flags")
+		return nil, nil, nil, "", oops.Wrapf(err, "failed to load CLI flags")
 	}
 
 	if err := m.applyValues(m.koanf); err != nil {
-		return oops.Wrapf(err, "failed to apply override values")
+		return nil, nil, nil, "", oops.Wrapf(err, "failed to apply override values")
 	}
 
 	m.startWatcher(ctx)
 
-	lakta.ProvideValue(ctx, m.koanf)
-	lakta.ProvideValue[ReloadNotifier](ctx, m)
-	lakta.ProvideValue(ctx, m)
-	lakta.ProvideValue(ctx, m.Profile())
-
-	return nil
+	return m.koanf, m, m, m.Profile(), nil
 }
 
 // envKeyTransform maps an environment variable name to a koanf path. A double

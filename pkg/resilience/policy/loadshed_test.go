@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/MarvinJWendt/testza"
+	"github.com/Vilsol/lakta/pkg/config"
 	"github.com/Vilsol/lakta/pkg/resilience/policy"
 	"github.com/failsafe-go/failsafe-go/adaptivelimiter"
 	"github.com/knadh/koanf/providers/confmap"
@@ -112,7 +113,7 @@ func TestPolicyBuild_LoadShedValidation(t *testing.T) {
 			testza.AssertNoError(t, k.Load(confmap.Provider(prefixed(tt.data), "."), nil))
 
 			var cfg policy.Config
-			testza.AssertNoError(t, cfg.LoadFromKoanf(k, "modules.resilience.policy.default"))
+			testza.AssertNoError(t, config.UnmarshalKoanf(&cfg, k, "modules.resilience.policy.default"))
 
 			pc := cfg.Policies["p"]
 			_, err := pc.Build()

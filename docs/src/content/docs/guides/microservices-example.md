@@ -61,7 +61,7 @@ func (s *DataServer) ListRestaurants(ctx context.Context, req *v1.ListRestaurant
 }
 ```
 
-The service also has a `migrate` subcommand that applies the embedded migrations without starting the runtime. It builds a DI context by hand with `lakta.NewContext(context.Background())`, initializes only the config module, and calls `pgx.RunMigrations`.
+The service also has a `migrate` subcommand that applies the embedded migrations without starting the runtime. It builds a DI context by hand with `lakta.NewContext(context.Background())`, initializes only the config module with `lakta.InitModule`, loads the pgx config block with `config.UnmarshalKoanf`, and calls `pgx.RunMigrations`.
 
 ## orchestrator service
 

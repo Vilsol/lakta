@@ -23,7 +23,7 @@ func initModule(t *testing.T, socket string) (context.Context, *spiffe.Module, e
 	h := testkit.NewHarness(t)
 	lakta.ProvideValue(h.Ctx(), config.Profile("test"))
 	m := spiffe.NewModule(spiffe.WithSocketPath(socket), spiffe.WithTrustDomain(trustDomain))
-	err := m.Init(h.Ctx())
+	err := lakta.InitModule(h.Ctx(), m)
 	t.Cleanup(func() { _ = m.Shutdown(context.Background()) })
 	return h.Ctx(), m, err
 }
@@ -160,7 +160,7 @@ func TestProductionGuard_RefusesLocalTrustDomain(t *testing.T) {
 	h := testkit.NewHarness(t)
 	lakta.ProvideValue(h.Ctx(), config.Profile("prod"))
 	m := spiffe.NewModule(spiffe.WithSocketPath("unix:///nonexistent.sock"), spiffe.WithTrustDomain("errs.local"))
-	testza.AssertNotNil(t, m.Init(h.Ctx()))
+	testza.AssertNotNil(t, lakta.InitModule(h.Ctx(), m))
 }
 
 // resumes reports whether a second connection resumed the first one's session.

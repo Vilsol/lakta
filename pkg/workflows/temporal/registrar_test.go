@@ -34,7 +34,7 @@ func initModule(t *testing.T, h *testkit.Harness, m *pkgtemporal.Module) error {
 	t.Helper()
 	t.Cleanup(func() { _ = m.Shutdown(context.Background()) })
 
-	return m.Init(h.Ctx()) //nolint:wrapcheck // the tests assert on the module's own error
+	return lakta.InitModule(h.Ctx(), m) //nolint:wrapcheck // the tests assert on the module's own error
 }
 
 func TestWithRegistrar_ReceivesDependencies(t *testing.T) {
@@ -99,8 +99,9 @@ func TestWithRegistrar_LegacySignatures(t *testing.T) {
 		pkgtemporal.WithRegistrar(pkgtemporal.Registrar(legacy)),
 	)
 
-	required, _ := m.Dependencies()
-	testza.AssertEqual(t, 0, len(required))
+	for _, c := range m.Constructors() {
+		testza.AssertEqual(t, 0, len(c.Dependencies()))
+	}
 	testza.AssertNil(t, lakta.NewRuntime(m).Validate())
 	testza.AssertNil(t, initModule(t, testkit.NewHarness(t), m))
 	testza.AssertEqual(t, 2, calls)

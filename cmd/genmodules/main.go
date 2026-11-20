@@ -70,7 +70,7 @@ type module struct {
 
 // qualifies reports whether a package's parsed files describe a documentable
 // module: a package-level NewDefaultConfig func plus a ConfigPath method on the
-// concrete Module type.
+// concrete Module type, written out or inherited by embedding config.Base.
 func qualifies(files []*ast.File) bool {
 	hasConfig := false
 	hasConfigPath := false
@@ -94,9 +94,48 @@ func qualifies(files []*ast.File) bool {
 				hasConfigPath = true
 			}
 		}
+
+		hasConfigPath = hasConfigPath || embedsConfigBase(f)
 	}
 
 	return hasConfig && hasConfigPath
+}
+
+// embedsConfigBase reports whether f declares a Module struct that embeds
+// config.Base[...], which supplies ConfigPath.
+func embedsConfigBase(f *ast.File) bool {
+	found := false
+
+	ast.Inspect(f, func(n ast.Node) bool {
+		spec, ok := n.(*ast.TypeSpec)
+		if !ok || spec.Name.Name != "Module" {
+			return true
+		}
+
+		st, ok := spec.Type.(*ast.StructType)
+		if !ok {
+			return false
+		}
+
+		for _, field := range st.Fields.List {
+			if len(field.Names) != 0 {
+				continue
+			}
+
+			index, ok := field.Type.(*ast.IndexExpr)
+			if !ok {
+				continue
+			}
+
+			if sel, ok := index.X.(*ast.SelectorExpr); ok && sel.Sel.Name == "Base" {
+				found = true
+			}
+		}
+
+		return false
+	})
+
+	return found
 }
 
 func receiverIsModule(recv *ast.FieldList) bool {

@@ -27,8 +27,6 @@ import (
     "time"
 
     "github.com/Vilsol/lakta/pkg/config"
-    "github.com/knadh/koanf/v2"
-    "github.com/samber/oops"
 )
 
 type Config struct {
@@ -54,10 +52,6 @@ func NewConfig(options ...Option) Config {
     return config.Apply(NewDefaultConfig(), options...)
 }
 
-func (c *Config) LoadFromKoanf(k *koanf.Koanf, path string) error {
-    return oops.Wrapf(config.UnmarshalKoanf(c, k, path), "failed to unmarshal config")
-}
-
 // Address is a domain method: it turns config fields into the value the
 // module actually needs.
 func (c *Config) Address() string {
@@ -75,7 +69,7 @@ func WithHost(host string) Option {
 }
 ```
 
-Options set defaults in code; values from the config file, environment and flags are unmarshalled on top of them by `LoadFromKoanf`. Fields that cannot come from config (functions, interfaces, the instance name) are tagged `koanf:"-"`.
+Options set defaults in code; values from the config file, environment and flags are unmarshalled on top of them before `Init`. Fields that cannot come from config (functions, interfaces, the instance name) are tagged `koanf:"-"`.
 
 ## module.go
 
@@ -84,57 +78,45 @@ package mymodule
 
 import (
     "context"
-    "reflect"
+    "log/slog"
 
     "github.com/Vilsol/lakta/pkg/config"
     "github.com/Vilsol/lakta/pkg/lakta"
-    "github.com/knadh/koanf/v2"
+    "github.com/hellofresh/health-go/v5"
 )
 
 type MyService struct {
     Address string
+
+    logger *slog.Logger
 }
 
+func (s *MyService) Ready(_ context.Context) error { return nil }
+
 type Module struct {
-    lakta.NamedBase
+    config.Base[Config]
 
     config Config
 }
 
 func NewModule(options ...Option) *Module {
-    cfg := NewConfig(options...)
-    return &Module{
-        NamedBase: lakta.NewNamedBase(cfg.Name),
-        config:    cfg,
+    m := &Module{config: NewConfig(options...)}
+    m.Base = config.NewBase("app", "mymodule", m.config.Name, &m.config)
+
+    return m
+}
+
+func (m *Module) Init(_ context.Context, logger *slog.Logger, h lakta.Optional[*health.Health]) (*MyService, error) {
+    svc := &MyService{Address: m.config.Address(), logger: logger}
+
+    if registry, ok := h.Get(); ok {
+        err := registry.Register(health.Config{Name: "mymodule-" + m.Name(), Check: svc.Ready})
+        if err != nil {
+            return nil, err
+        }
     }
-}
 
-func (m *Module) ConfigPath() string {
-    return config.ModulePath("app", "mymodule", m.config.Name)
-}
-
-func (m *Module) LoadConfig(k *koanf.Koanf) error {
-    return m.config.LoadFromKoanf(k, m.ConfigPath())
-}
-
-// DescribeConfig reports the effective config without changing the module.
-func (m *Module) DescribeConfig(k *koanf.Koanf) (any, error) {
-    cfg := m.config
-    err := cfg.LoadFromKoanf(k, m.ConfigPath())
-    return cfg, err
-}
-
-func (m *Module) Init(ctx context.Context) error {
-    lakta.ProvideValue(ctx, &MyService{Address: m.config.Address()})
-    return nil
-}
-
-func (m *Module) Provides() []reflect.Type {
-    return []reflect.Type{reflect.TypeFor[*MyService]()}
-}
-
-func (m *Module) Dependencies() (required, optional []reflect.Type) {
-    return nil, []reflect.Type{reflect.TypeFor[*koanf.Koanf]()}
+    return svc, nil
 }
 
 func (m *Module) Shutdown(_ context.Context) error {
@@ -142,13 +124,16 @@ func (m *Module) Shutdown(_ context.Context) error {
 }
 ```
 
-What each method is for:
+What each part is for:
 
-- `ConfigPath` follows the `modules.<category>.<type>.<instance>` convention; here it is `modules.app.mymodule.default`. The runtime calls `LoadConfig` before `Init` when that path exists in the loaded config, so `Init` sees the final values.
-- `DescribeConfig` loads into a copy. [Describe mode](/lakta/core-concepts/configuration/#describe-mode) uses it to print the configuration without initializing anything.
-- `Init` registers the value with `lakta.ProvideValue`. Register during `Init`, not `Start`: dependents are constructed during their own `Init`, before anything starts.
-- `Provides` lists exactly the types `Init` registers. The runtime uses it to order modules and to check that every required dependency has a provider.
-- `Dependencies` lists what the module reads from DI. `*koanf.Koanf` is optional here, which orders the module after the config module when there is one and still lets it run with defaults when there is none. Put a type in `required` when `Init` cannot work without it; startup then fails before any `Init` if nothing provides it.
+- `config.Base[Config]` supplies `Name()`, `ConfigPath()`, `LoadConfig()` and `DescribeConfig()`. `config.NewBase` binds the instance to its config path, which follows the `modules.<category>.<type>.<instance>` convention (here `modules.app.mymodule.default`), and to the struct that path is loaded into. Build it in `NewModule`, after the config, because it takes a pointer to the module's own `config` field. The runtime calls `LoadConfig` before `Init` when the path exists in the loaded config, so `Init` sees the final values. `DescribeConfig` loads into a copy; [describe mode](/lakta/core-concepts/configuration/#describe-mode) uses it to print the configuration without initializing anything.
+- `Init` is found by name, not through an interface: its signature is the module's dependency declaration. The runtime resolves each parameter from DI (a `context.Context` parameter receives the runtime context) and orders the module after whatever provides them.
+- `logger *slog.Logger` is a required dependency. If no module provides `*slog.Logger`, startup fails before any `Init` runs.
+- `h lakta.Optional[*health.Health]` is a dependency the module can run without. `Get()` returns the value and whether anything provides it. The module is still ordered after the health module when there is one.
+- The results, minus the trailing `error`, are what the module provides: `*MyService` is registered under this module's instance name. A nil result is not registered. Do the registration in `Init`, not `Start`: dependents are constructed during their own `Init`, before anything starts.
+- `Shutdown` is the only method the `lakta.Module` interface requires.
+
+A module that embeds `config.Base` is ordered after the config module automatically. There is no `Provides()` or `Dependencies()` to write; those remain only for types a signature cannot express, see [Dependency Injection](/lakta/core-concepts/dependency-injection/#module-authors).
 
 ```yaml
 modules:
@@ -165,6 +150,8 @@ Application code receives the service as a constructor parameter:
 ```go compile=skip
 lakta.NewRuntime(
     config.NewModule(config.WithConfigDirs(".")),
+    tint.NewModule(),
+    slog.NewModule(),
     mymodule.NewModule(),
     lakta.Provide(func(svc *mymodule.MyService) *Handlers { return &Handlers{svc: svc} }),
 )
@@ -188,6 +175,46 @@ func (m *Module) Shutdown(ctx context.Context) error {
 ```
 
 Build the server in `Init` and do the I/O (listening, dialing) in `Start` or `StartAsync`.
+
+The runtime shuts the service down as soon as any `Start` returns, so a `SyncModule` with nothing to serve must still block until `ctx` is done.
+
+## Letting configuration switch the module off
+
+Implement `Enabled() bool` (`lakta.Disableable`) when configuration can turn the module off:
+
+```go compile=decl imports="context"
+type Config struct {
+    Enabled bool `koanf:"enabled"`
+}
+
+type Module struct {
+    config Config
+}
+
+func (m *Module) Enabled() bool { return m.config.Enabled }
+
+func (m *Module) Init(context.Context) error { return nil }
+
+func (m *Module) Shutdown(context.Context) error { return nil }
+```
+
+The runtime asks after loading the module's config. A module that reports `false` is skipped entirely: `Init`, `Start`, `StartAsync`, `Shutdown` and the reload callbacks are never called, and its state in `RuntimeInfo` is `disabled`. Nothing it would have provided is registered. A module or constructor that requires one of those types fails startup with an error naming the disabled module:
+
+```
+constructor main.NewHandlers requires *mymodule.MyService: *mymodule.Module would provide it but is disabled: unmet module dependency
+```
+
+A dependent that can work without the module takes `lakta.Optional[*mymodule.MyService]` instead.
+
+## Supporting several instances
+
+Values are registered per instance name, so two instances of a module with different names can run in one runtime (see [Multi-instance Modules](/lakta/core-concepts/multi-instance/)). For that to work the module itself must keep its instances apart:
+
+- Build `config.Base` from the configured name, as above. It gives each instance its own config block and the name its results are registered under.
+- Put `m.Name()` in every name that has to be unique in a shared registry. A health registry rejects a second check with the same name, which is why the check above is named `"mymodule-" + m.Name()`.
+- Tell instances apart on metrics and spans with an attribute carrying `m.Name()`. Use the key `lakta.InstanceAttribute` (`lakta.instance`), as the built-in modules do: `attribute.String(lakta.InstanceAttribute, m.Name())`.
+- Keep state on the `Module` struct. A package-level variable, `sync.Once` or registry is shared by every instance.
+- Helpers that look a value up from the context should accept an instance name and use `lakta.InvokeNamed[T](ctx, name)`, as `pgx.QNamed` does.
 
 ## Accepting application constructors
 
@@ -229,9 +256,9 @@ func (m *Module) Init(ctx context.Context) error {
     return nil
 }
 
-func (m *Module) Dependencies() (required, optional []reflect.Type) {
-    return lakta.DependenciesOf(m.config.routes...), nil
-}
+// Constructors hands the routes functions to the runtime, which adds their
+// DI parameters to the module's dependencies.
+func (m *Module) Constructors() []lakta.Constructor { return m.config.routes }
 
 func (m *Module) Shutdown(context.Context) error { return nil }
 ```
@@ -249,7 +276,7 @@ mymodule.NewModule(
 The parts that matter:
 
 - `NewConstructor` panics when `fn` is not a non-variadic function. Calling it inside the option surfaces the mistake where the option is used, before anything starts. Validate the rest of the shape there too, as `WithRoutes` does for results.
-- Returning `lakta.DependenciesOf(...)` as the required dependencies is what makes the runtime initialize the providers first and reject a missing one before any `Init`.
+- `Constructors()` (`lakta.ConstructorHolder`) is what makes the runtime initialize the providers first and reject a missing one before any `Init`. Plain parameters of the functions become required dependencies of the module; `lakta.Optional[T]` and `lakta.Instances[T]` parameters only order the module after their providers.
 - `Call` returns the function's results without the trailing `error`; a non-nil error is returned as `Call`'s error.
 - For a function that runs repeatedly (a job, a per-message handler), call `Bind(ctx)` once in `Init`. It resolves the dependencies immediately and returns a function to invoke on each run.
 

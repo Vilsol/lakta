@@ -12,7 +12,6 @@ require (
 	github.com/gofiber/contrib/v3/otel v1.2.2
 	github.com/gofiber/fiber/v3 v3.4.0
 	github.com/hellofresh/health-go/v5 v5.5.5
-	github.com/knadh/koanf/v2 v2.3.5
 	github.com/samber/oops v1.23.0
 	golang.org/x/sync v0.23.0
 )
@@ -43,6 +42,7 @@ require (
 	github.com/knadh/koanf/providers/env/v2 v2.0.0 // indirect
 	github.com/knadh/koanf/providers/file v1.2.1 // indirect
 	github.com/knadh/koanf/providers/posflag v1.0.1 // indirect
+	github.com/knadh/koanf/v2 v2.3.5 // indirect
 	github.com/lithammer/fuzzysearch v1.1.8 // indirect
 	github.com/mattn/go-colorable v0.1.15 // indirect
 	github.com/mattn/go-isatty v0.0.22 // indirect

@@ -21,7 +21,7 @@ The rest of this page is about testing modules and the wiring between them.
 
 ## Harness — unit testing a module
 
-`NewHarness` creates a context that carries DI, suitable for testing a single module's `Init` in isolation.
+`NewHarness` creates a context that carries DI, suitable for testing a single module's `Init` in isolation. A module's `Init` takes its dependencies as parameters, so a test does not call it directly: `lakta.InitModule(ctx, m)` resolves the parameters from the harness's DI and registers the results, the way the runtime does.
 
 ```go
 func TestMyModule_Init(t *testing.T) {
@@ -32,6 +32,9 @@ func TestMyModule_Init(t *testing.T) {
         }}},
     })
 
+    // Init requires a *slog.Logger; give it a double.
+    testkit.WithValue(h, slog.New(slog.DiscardHandler))
+
     m := mymodule.NewModule()
 
     // The runtime calls LoadConfig before Init; with a Harness you do it yourself.
@@ -39,7 +42,7 @@ func TestMyModule_Init(t *testing.T) {
     testza.AssertNoError(t, err)
     testza.AssertNoError(t, m.LoadConfig(k))
 
-    testza.AssertNoError(t, m.Init(h.Ctx()))
+    testza.AssertNoError(t, lakta.InitModule(h.Ctx(), m))
 
     // Look up what the module registered
     svc, err := lakta.Invoke[*mymodule.MyService](h.Ctx())
@@ -48,7 +51,9 @@ func TestMyModule_Init(t *testing.T) {
 }
 ```
 
-Register any values the module reads from DI with `testkit.WithValue` before calling `Init`:
+`mymodule` is the module from [Writing a Custom Module](/lakta/guides/custom-module/): its `Init` takes a required `*slog.Logger` and an optional `*health.Health`.
+
+Register a value for every required parameter with `testkit.WithValue` before calling `InitModule`. A required parameter nothing provides makes `InitModule` return an error matching `lakta.ErrUnmetDependency`; a `lakta.Optional[T]` parameter is simply absent:
 
 ```go compile=test imports="log/slog,github.com/Vilsol/lakta/pkg/lakta,github.com/Vilsol/lakta/pkg/testkit"
 h := testkit.NewHarness(t)
@@ -65,7 +70,7 @@ _ = logger
 
 ## RuntimeHarness — integration testing
 
-`NewRuntimeHarness` starts a full `Runtime` in a goroutine and gives you a `Shutdown()` to stop it cleanly. `Shutdown` returns the runtime's error, so a wiring mistake such as a missing dependency fails the test.
+`NewRuntimeHarness` starts a full `Runtime` in a goroutine and gives you a `Shutdown()` to stop it cleanly. It returns once the runtime is ready (every module initialized, async modules started) or boot has failed. `Shutdown` returns the runtime's error, so a wiring mistake such as a missing dependency fails the test.
 
 ```go
 func TestMyModule_Start(t *testing.T) {
@@ -94,6 +99,39 @@ rh := testkit.NewRuntimeHarness(t,
     fiberserver.NewModule(fiberserver.WithRouter(registerRoutes)),
 )
 ```
+
+## Slice — a subset of modules with doubles
+
+`NewSlice` boots some modules of a service and lets `testkit.Mock` stand in for the rest. A mock satisfies a dependency like a module would, required or optional:
+
+```go compile=test imports="log/slog,github.com/Vilsol/lakta/pkg/lakta,github.com/Vilsol/lakta/pkg/testkit"
+type Greeter struct{ logger *slog.Logger }
+
+newGreeter := func(logger *slog.Logger) *Greeter { return &Greeter{logger: logger} }
+
+s := testkit.NewSlice(t, lakta.Provide(newGreeter))
+testkit.Mock(s, slog.New(slog.DiscardHandler)) // stands in for the slog module
+s.Start()
+
+// Start returns once every module is initialized, so DI is readable.
+greeter := testkit.Get[*Greeter](s)
+_ = greeter
+
+// Shutdown stops the runtime and returns its error.
+if err := s.Shutdown(); err != nil {
+    t.Fatal(err)
+}
+```
+
+`Start` runs the runtime in the background and returns when it is ready or boot has failed. A boot failure is returned by `Shutdown`.
+
+`Start` validates the slice before any `Init` runs and fails the test with a message naming what is missing. A slice that holds only `sql.NewModule()` reports:
+
+```
+slice incomplete: *sql.DB required by *sql.Module — add it, or Mock[*sql.DB](s, ...)
+```
+
+Mocking a type that a module in the slice also provides is reported as a collision. `Mock` registers under its static type; name the type to mock an interface: `testkit.Mock[v1.DataServiceClient](s, fake)`.
 
 ## Mock modules
 

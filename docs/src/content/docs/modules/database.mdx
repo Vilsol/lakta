@@ -38,11 +38,70 @@ func NewRepo(pool *pgxpool.Pool) *Repo {
 
 Creating the pool does not dial the database, so the pool can be handed out during `Init` even when the database is down. Connecting, on-start migrations and the health check registration happen in `StartAsync`; a connection failure there stops the service.
 
+With `health_check: true` the module registers a check named `postgres-<instance>` on the `*health.Health` in DI. If nothing provides one, `Init` fails: add the health module or turn `health_check` off.
+
 `pkg/db/sql` builds on the `*sql.DB`: add `sql.NewModule()` to get a `*squirrel.StatementBuilderType` in DI.
 
-## Instance name
+## Several pools
 
-`pgx.WithName("main")` selects the config block the module reads (`modules.db.pgx.main`). It does not create a separately addressable pool: DI is keyed by type, and every pgx instance registers `*pgxpool.Pool` and `*sql.DB`. A second pgx instance in the same runtime therefore fails at `Init`. See [Multi-instance Modules](/lakta/core-concepts/multi-instance/).
+`pgx.WithName("main")` selects the config block the module reads (`modules.db.pgx.main`) and is the name the pool is registered under. With a single pgx module the name does not matter to consumers: a plain `*pgxpool.Pool` or `*sql.DB` parameter resolves to the only instance.
+
+Two pgx modules with different names run in one runtime. Each registers its own `*pgxpool.Pool` and `*sql.DB`; take `lakta.Instances` of either type to pick one by name:
+
+```go compile=decl imports="github.com/Vilsol/lakta/pkg/config,github.com/Vilsol/lakta/pkg/db/drivers/pgx,github.com/Vilsol/lakta/pkg/lakta,github.com/jackc/pgx/v5/pgxpool"
+type Repo struct {
+    primary *pgxpool.Pool
+    replica *pgxpool.Pool
+}
+
+func NewRepo(pools lakta.Instances[*pgxpool.Pool]) (*Repo, error) {
+    primary, err := pools.Get("primary")
+    if err != nil {
+        return nil, err
+    }
+
+    replica, err := pools.Get("replica")
+    if err != nil {
+        return nil, err
+    }
+
+    return &Repo{primary: primary, replica: replica}, nil
+}
+
+func newRuntime() *lakta.Runtime {
+    return lakta.NewRuntime(
+        config.NewModule(),
+        pgx.NewModule(pgx.WithName("primary")),
+        pgx.NewModule(pgx.WithName("replica")),
+        lakta.Provide(NewRepo),
+    )
+}
+```
+
+```yaml
+modules:
+  db:
+    pgx:
+      primary:
+        dsn: "postgres://app@db-primary:5432/app"
+      replica:
+        dsn: "postgres://app@db-replica:5432/app"
+```
+
+A plain `*pgxpool.Pool` parameter still works when one of the instances is named `default` (a pgx module without `WithName`); it resolves to that one. With several instances and none named `default`, a plain parameter is an error that lists the instance names. Two pgx modules with the same name fail validation before anything starts. See [Multi-instance Modules](/lakta/core-concepts/multi-instance/).
+
+`sql.NewModule()` builds its statement builder from the only `*sql.DB`, or the one named `default`. `sql.WithName(name)` builds it from the `*sql.DB` of that name and registers the builder under the same name:
+
+```go compile imports="github.com/Vilsol/lakta/pkg/db/drivers/pgx,github.com/Vilsol/lakta/pkg/db/sql,github.com/Vilsol/lakta/pkg/lakta"
+lakta.NewRuntime(
+    pgx.NewModule(pgx.WithName("primary")),
+    pgx.NewModule(pgx.WithName("replica")),
+    sql.NewModule(sql.WithName("primary")),
+    sql.NewModule(sql.WithName("replica")),
+)
+```
+
+Consumers then take `lakta.Instances[*squirrel.StatementBuilderType]`.
 
 ## Migrations
 
@@ -71,9 +130,14 @@ modules:
           allow_missing: false       # apply out-of-order migrations
 ```
 
-For production, apply migrations out-of-band (e.g. an init container or a `migrate` subcommand) via `RunMigrations`, which opens its own pool and runs goose `Up`:
+For production, apply migrations out-of-band (e.g. an init container or a `migrate` subcommand) via `RunMigrations`, which opens its own pool and runs goose `Up`. Outside the runtime, load the instance's config block yourself (`k` is the `*koanf.Koanf` from the config module):
 
 ```go compile=skip
+cfg := pgx.NewConfig(pgx.WithName("main"))
+if err := config.UnmarshalKoanf(&cfg, k, config.ModulePath(config.CategoryDB, "pgx", "main")); err != nil {
+    return err
+}
+
 if err := pgx.RunMigrations(ctx, &cfg, migrationsFS); err != nil {
     return err
 }
@@ -103,7 +167,20 @@ err := pgx.WithTx(ctx, func(ctx context.Context) error {
 }, pgx.WithIsolation(pgx.Serializable), pgx.WithReadOnly())
 ```
 
-Nesting `WithTx` inside a live transaction runs the inner scope in a `SAVEPOINT`; `WithNewTx` forces a fresh top-level transaction on the pool instead. `Q`, `WithTx` and `WithNewTx` use the pool registered in DI.
+Nesting `WithTx` inside a live transaction runs the inner scope in a `SAVEPOINT`; `WithNewTx` forces a fresh top-level transaction on the pool instead.
+
+`Q`, `WithTx` and `WithNewTx` look the pool up in DI the way a plain `*pgxpool.Pool` parameter does: the only instance, else the one named `default`. With several pools, name the instance:
+
+```go compile=skip
+err := pgx.WithTxNamed(ctx, "primary", func(ctx context.Context) error {
+    _, err := pgx.QNamed(ctx, "primary").Exec(ctx, "INSERT INTO users (name) VALUES ($1)", name)
+    return err
+})
+
+rows, err := pgx.QNamed(ctx, "replica").Query(ctx, "SELECT name FROM users")
+```
+
+`QNamed(ctx, name)` returns that instance's live transaction, else its pool. `WithTxNamed` and `WithNewTxNamed` are `WithTx` and `WithNewTx` for the named instance. A transaction belongs to one instance: `QNamed(ctx, "replica")` inside a `primary` transaction returns the replica pool. For an unknown name, or an unnamed call that cannot pick a pool, `Q` and `QNamed` return a `Querier` whose every method fails with the lookup error, and the `WithTx` helpers return that error.
 
 Each transaction carries a **done flag**: once it commits or rolls back, `Q(ctx)` falls back to the pool rather than handing out the finished transaction. This guards against a goroutine detached inside `WithTx` (which copies the context values under `context.WithoutCancel`) accidentally using a completed transaction — a spawned goroutine correctly gets the pool, never the dead transaction.
 

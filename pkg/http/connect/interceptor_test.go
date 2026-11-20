@@ -132,7 +132,7 @@ func TestConnectModule_WithServiceDIResolution(t *testing.T) {
 		}),
 	)
 
-	testza.AssertNil(t, m.Init(h.Ctx()))
+	testza.AssertNil(t, lakta.InitModule(h.Ctx(), m))
 	go func() { _ = m.Start(context.Background()) }()
 	t.Cleanup(func() { _ = m.Shutdown(context.Background()) })
 	addr := testkit.WaitForAddr(t, m).String()

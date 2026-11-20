@@ -24,8 +24,10 @@ type RuntimeHarness struct {
 	err    error
 }
 
-// NewRuntimeHarness creates a Runtime with the given modules and starts it immediately.
-// t.Cleanup ensures Shutdown is called if the test does not call it explicitly.
+// NewRuntimeHarness creates a Runtime with the given modules, starts it, and returns once
+// every module is initialized and async modules have started (or boot has failed, in which
+// case Shutdown returns the error). t.Cleanup ensures Shutdown is called if the test does not
+// call it explicitly.
 func NewRuntimeHarness(t *testing.T, modules ...lakta.Module) *RuntimeHarness {
 	t.Helper()
 	return newRuntimeHarnessCtx(t, context.Background(), modules...)
@@ -48,6 +50,13 @@ func newRuntimeHarnessCtx(t *testing.T, parent context.Context, modules ...lakta
 	go func() {
 		h.done <- rt.RunContext(ctx)
 	}()
+
+	// Returning before Init has run would let a test read DI too early.
+	select {
+	case <-rt.Ready():
+	case err := <-h.done:
+		h.done <- err
+	}
 
 	t.Cleanup(func() {
 		_ = h.Shutdown()

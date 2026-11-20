@@ -3,7 +3,6 @@ package config
 import (
 	"context"
 	"log/slog"
-	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -79,32 +78,15 @@ func unmarshalAndValidate[T any](k *koanf.Koanf, path string) (*T, error) {
 	return cfg, nil
 }
 
-// Provides declares the binding so the runtime inits Bind before its dependents.
-func (m *bindModule[T]) Provides() []reflect.Type {
-	return []reflect.Type{reflect.TypeFor[*Binding[T]]()}
-}
-
-// Dependencies declares the types this module needs from DI before Init.
-func (m *bindModule[T]) Dependencies() ([]reflect.Type, []reflect.Type) {
-	return []reflect.Type{reflect.TypeFor[*koanf.Koanf]()}, []reflect.Type{reflect.TypeFor[ReloadNotifier]()}
-}
-
-func (m *bindModule[T]) Init(ctx context.Context) error {
-	k, err := lakta.Invoke[*koanf.Koanf](ctx)
-	if err != nil {
-		return oops.Wrapf(err, "failed to retrieve koanf instance")
-	}
-
+func (m *bindModule[T]) Init(k *koanf.Koanf, reloads lakta.Optional[ReloadNotifier]) (*Binding[T], error) {
 	cfg, err := unmarshalAndValidate[T](k, m.path)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	m.binding.cached.Store(cfg)
 
-	lakta.ProvideValue(ctx, m.binding)
-
-	if notifier, err := lakta.Invoke[ReloadNotifier](ctx); err == nil {
+	if notifier, ok := reloads.Get(); ok {
 		notifier.OnReload(func(k *koanf.Koanf) {
 			newCfg, err := unmarshalAndValidate[T](k, m.path)
 			if err != nil {
@@ -121,7 +103,7 @@ func (m *bindModule[T]) Init(ctx context.Context) error {
 		})
 	}
 
-	return nil
+	return m.binding, nil
 }
 
 func (m *bindModule[T]) Shutdown(_ context.Context) error {

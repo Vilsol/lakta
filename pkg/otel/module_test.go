@@ -2,8 +2,6 @@ package otel_test
 
 import (
 	"context"
-	"reflect"
-	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -13,7 +11,6 @@ import (
 	"github.com/Vilsol/lakta/pkg/otel"
 	"github.com/Vilsol/lakta/pkg/testkit"
 	"github.com/knadh/koanf/v2"
-	"github.com/prometheus/client_golang/prometheus"
 	otellog "go.opentelemetry.io/otel/log"
 	otelmetric "go.opentelemetry.io/otel/metric"
 	oteltrace "go.opentelemetry.io/otel/trace"
@@ -106,7 +103,7 @@ func TestOtelModule_DisabledRegistersNoopProviders(t *testing.T) {
 
 	h := testkit.NewHarness(t)
 	m := otel.NewModule(otel.WithEnabled(false))
-	testza.AssertNil(t, m.Init(h.Ctx()))
+	testza.AssertNil(t, lakta.InitModule(h.Ctx(), m))
 
 	tp, err := lakta.Invoke[oteltrace.TracerProvider](h.Ctx())
 	testza.AssertNil(t, err)
@@ -119,23 +116,6 @@ func TestOtelModule_DisabledRegistersNoopProviders(t *testing.T) {
 	lp, err := lakta.Invoke[otellog.LoggerProvider](h.Ctx())
 	testza.AssertNil(t, err)
 	testza.AssertNotNil(t, lp)
-}
-
-func TestOtelModule_ProvidesTypes(t *testing.T) {
-	t.Parallel()
-
-	m := otel.NewModule()
-	provides := m.Provides()
-
-	testza.AssertEqual(t, 4, len(provides))
-	testza.AssertTrue(t, containsType(provides, reflect.TypeFor[*prometheus.Registry]()))
-	testza.AssertTrue(t, containsType(provides, reflect.TypeFor[oteltrace.TracerProvider]()))
-	testza.AssertTrue(t, containsType(provides, reflect.TypeFor[otelmetric.MeterProvider]()))
-	testza.AssertTrue(t, containsType(provides, reflect.TypeFor[otellog.LoggerProvider]()))
-}
-
-func containsType(types []reflect.Type, target reflect.Type) bool {
-	return slices.Contains(types, target)
 }
 
 func TestOtelModule_DefaultConfig(t *testing.T) {

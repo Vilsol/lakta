@@ -6,6 +6,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"slices"
 	"testing"
 
 	"github.com/MarvinJWendt/testza"
@@ -109,6 +110,76 @@ func TestFiberModule_HealthPath(t *testing.T) {
 	testza.AssertEqual(t, http.StatusOK, resp.StatusCode)
 }
 
+func TestFiberModule_HealthPathWithoutHealthFailsStart(t *testing.T) {
+	t.Parallel()
+
+	m := fiberserver.NewModule(
+		fiberserver.WithHost("127.0.0.1"),
+		fiberserver.WithPort(0),
+		fiberserver.WithHealthPath("/health"),
+	)
+
+	err := testkit.NewRuntimeHarness(t, m).Shutdown()
+	testza.AssertNotNil(t, err)
+	testza.AssertContains(t, err.Error(), "failed to get health instance")
+}
+
+// registryProbe reports what the runtime registered for *RoutesRegistry.
+type registryProbe struct {
+	seen chan probedRegistry
+}
+
+type probedRegistry struct {
+	names  []string
+	shared *fiberserver.RoutesRegistry
+}
+
+func (p *registryProbe) Init(all lakta.Instances[*fiberserver.RoutesRegistry], shared *fiberserver.RoutesRegistry) error {
+	p.seen <- probedRegistry{names: all.Names(), shared: shared}
+	return nil
+}
+
+func (p *registryProbe) Shutdown(context.Context) error { return nil }
+
+func TestFiberModule_TwoInstancesShareRoutesRegistry(t *testing.T) {
+	t.Parallel()
+
+	newInstance := func(name, path string) *fiberserver.Module {
+		return fiberserver.NewModule(
+			fiberserver.WithName(name),
+			fiberserver.WithHost("127.0.0.1"),
+			fiberserver.WithPort(0),
+			fiberserver.WithRouter(func(app *fiber.App) {
+				app.Get(path, func(c fiber.Ctx) error { return c.SendString(name) })
+			}),
+		)
+	}
+
+	public := newInstance("public", "/public")
+	admin := newInstance("admin", "/admin")
+	probe := &registryProbe{seen: make(chan probedRegistry, 1)}
+
+	testkit.NewRuntimeHarness(t, probe, public, admin)
+
+	for m, path := range map[*fiberserver.Module]string{public: "/public", admin: "/admin"} {
+		status, body := get(t, m, path)
+		testza.AssertEqual(t, http.StatusOK, status)
+		testza.AssertEqual(t, m.Name(), body)
+	}
+
+	// One registry, registered by the first instance and joined by the second.
+	got := <-probe.seen
+	testza.AssertEqual(t, []string{"public"}, got.names)
+
+	snapshots := got.shared.Snapshot()
+	instances := make([]string, 0, len(snapshots))
+	for _, snapshot := range snapshots {
+		instances = append(instances, snapshot.Instance)
+	}
+	slices.Sort(instances)
+	testza.AssertEqual(t, []string{"admin", "public"}, instances)
+}
+
 type greeting struct{ msg string }
 
 const greetingMsg = "hello-di"
@@ -192,7 +263,7 @@ func TestFiberModule_RouterErrorFailsInit(t *testing.T) {
 		fiberserver.WithRouter(func(_ *fiber.App) error { return errors.New("no routes for you") }),
 	)
 
-	err := m.Init(lakta.NewContext(t.Context()))
+	err := lakta.InitModule(lakta.NewContext(t.Context()), m)
 	testza.AssertNotNil(t, err)
 	testza.AssertContains(t, err.Error(), "no routes for you")
 }

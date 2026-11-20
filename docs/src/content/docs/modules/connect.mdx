@@ -61,7 +61,18 @@ The interceptor chain is a fixed sequence of named slots (outer to inner). Every
 | `SlotValidate` | protovalidate on every request message |
 | `SlotUser` | empty; `WithInterceptors(...)` appends after it |
 
-Replace or fill a slot with `WithSlot(slot, factory)`. Factories run during `Init`, so they can resolve DI dependencies. Security interceptors must implement `WrapStreamingHandler` as well as `WrapUnary`.
+Replace or fill a slot with `WithSlot(slot, factory)`. `factory` is either:
+
+- a constructor function. It may take a `context.Context`; every other parameter is resolved from DI. It returns a `connectrpc.Interceptor`, optionally followed by an `error`. The parameter types become required dependencies of the module, so the module is initialized after their providers wherever it is listed, and a missing one fails startup before any module initializes.
+- a `connect.InterceptorFactory` (`func(ctx context.Context) (connectrpc.Interceptor, error)`), for interceptors with no dependencies.
+
+```go compile=skip
+connect.WithSlot(connect.SlotAuthz, func(rules *Rules) connectrpc.Interceptor {
+    return newAuthzInterceptor(rules)
+})
+```
+
+Constructors run during `Init`. A nil factory or a nil interceptor leaves the slot empty, and an error fails `Init`. `WithSlot` panics at the call site if `factory` has any other shape. The last `WithSlot` for a slot wins. Security interceptors must implement `WrapStreamingHandler` as well as `WrapUnary`.
 
 `WithRequiredSlots(SlotAuth, SlotAuthz)` makes `Init` fail when a listed slot holds no interceptor, and when a handler is mounted outside the slot chain: any `WithHandler` entry (pre-built or constructed), or a registrar whose path is not a protobuf service. Services built by a `WithService` constructor go through the slot chain like any other registrar. Use it so a service cannot start without its security interceptors.
 
@@ -91,7 +102,7 @@ With `WithTLSProvider` (for example `spiffe.ServerTLS()`), the server requires c
 
 ## Outbound client
 
-`pkg/http/connect/client` (`connectclient`) builds clients for service-to-service calls. The module registers a `*connectclient.Client` in DI during `Init` and declares it in `Provides()`, so a constructor can take it as a parameter. Pass `Client.HTTPClient()`, `Client.BaseURL()` and `Client.Options()` to a generated `NewXxxClient`. Every instance registers the same `*connectclient.Client` type, so a runtime can hold one instance.
+`pkg/http/connect/client` (`connectclient`) builds clients for service-to-service calls. The module's `Init` returns a `*connectclient.Client`, which is registered in DI, so a constructor can take it as a parameter. Pass `Client.HTTPClient()`, `Client.BaseURL()` and `Client.Options()` to a generated `NewXxxClient`. Each instance registers its client under its own name (`connectclient.WithName`): with one instance take a plain `*connectclient.Client`, with several take `lakta.Instances[*connectclient.Client]` and pick one by name.
 
 - **mTLS:** `WithTLSProvider(spiffe.ClientTLS("spiffe://td/ns/x/sa/dbsvc"))` accepts only the expected server.
 - **Credentials per call, fail-closed:** `AsUser(ctx)` forwards the inbound user token, `AsService(ctx)` uses OAuth2 client credentials (`token_url`, `client_id`, `client_secret_file`), `WithToken(ctx, raw)` uses an explicit token. A call without a choice fails before dialing.

@@ -72,7 +72,7 @@ func TestGRPCServer_WithService_WrongTypeFailsInit(t *testing.T) {
 		grpcserver.WithService(&healthpb.Health_ServiceDesc, newStatusSource),
 	)
 
-	err := m.Init(lakta.NewContext(t.Context()))
+	err := lakta.InitModule(lakta.NewContext(t.Context()), m)
 	testza.AssertNotNil(t, err)
 	testza.AssertContains(t, err.Error(), "does not implement")
 }

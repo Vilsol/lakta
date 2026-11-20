@@ -76,11 +76,13 @@ func setupOTelSDK(ctx context.Context, cfg Config) (otelProviders, error) {
 		return err
 	}
 
-	otel.SetErrorHandler(otel.ErrorHandlerFunc(func(handlerErr error) {
-		slog.Default().Error("OpenTelemetry internal error", slog.Any("error", handlerErr))
-	}))
+	if cfg.Global {
+		otel.SetErrorHandler(otel.ErrorHandlerFunc(func(handlerErr error) {
+			slog.Default().Error("OpenTelemetry internal error", slog.Any("error", handlerErr))
+		}))
 
-	otel.SetTextMapPropagator(propagation.NewCompositeTextMapPropagator(cfg.Propagators...))
+		otel.SetTextMapPropagator(propagation.NewCompositeTextMapPropagator(cfg.Propagators...))
+	}
 
 	res := buildResource(ctx, cfg)
 
@@ -108,7 +110,9 @@ func setupOTelSDK(ctx context.Context, cfg Config) (otelProviders, error) {
 			return otelProviders{}, tpErr
 		}
 		shutdownFuncs = append(shutdownFuncs, tp.Shutdown)
-		otel.SetTracerProvider(tp)
+		if cfg.Global {
+			otel.SetTracerProvider(tp)
+		}
 		providers.tracerProvider = tp
 	}
 
@@ -119,11 +123,14 @@ func setupOTelSDK(ctx context.Context, cfg Config) (otelProviders, error) {
 			return otelProviders{}, mpErr
 		}
 		shutdownFuncs = append(shutdownFuncs, mp.Shutdown)
-		otel.SetMeterProvider(mp)
+		if cfg.Global {
+			otel.SetMeterProvider(mp)
+		}
 		providers.meterProvider = mp
 
-		// runtime metrics goroutines stop naturally when the meterProvider shuts down
-		if rErr := runtime.Start(runtime.WithMinimumReadMemStatsInterval(cfg.RuntimeInterval)); rErr != nil {
+		// runtime metrics goroutines stop naturally when the meterProvider shuts down.
+		// The provider is passed because a non-global instance is not the global one.
+		if rErr := runtime.Start(runtime.WithMeterProvider(mp), runtime.WithMinimumReadMemStatsInterval(cfg.RuntimeInterval)); rErr != nil {
 			_ = shutdownAll(ctx)
 			return otelProviders{}, oops.Wrapf(rErr, "failed to start runtime metrics")
 		}
@@ -136,7 +143,9 @@ func setupOTelSDK(ctx context.Context, cfg Config) (otelProviders, error) {
 			return otelProviders{}, lpErr
 		}
 		shutdownFuncs = append(shutdownFuncs, lp.Shutdown)
-		global.SetLoggerProvider(lp)
+		if cfg.Global {
+			global.SetLoggerProvider(lp)
+		}
 		providers.loggerProvider = lp
 	}
 

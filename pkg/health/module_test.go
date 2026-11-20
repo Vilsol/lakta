@@ -20,7 +20,7 @@ func TestHealthModule_FailingCheckReportsDown(t *testing.T) {
 		Name:  "failing",
 		Check: func(context.Context) error { return errors.New("boom") },
 	}))
-	testza.AssertNil(t, m.Init(h.Ctx()))
+	testza.AssertNil(t, lakta.InitModule(h.Ctx(), m))
 
 	instance, err := lakta.Invoke[*healthgo.Health](h.Ctx())
 	testza.AssertNil(t, err)
@@ -38,7 +38,7 @@ func TestHealthModule_SkipOnErrCheckReportsDegraded(t *testing.T) {
 		SkipOnErr: true,
 		Check:     func(context.Context) error { return errors.New("soft fail") },
 	}))
-	testza.AssertNil(t, m.Init(h.Ctx()))
+	testza.AssertNil(t, lakta.InitModule(h.Ctx(), m))
 
 	instance, err := lakta.Invoke[*healthgo.Health](h.Ctx())
 	testza.AssertNil(t, err)
@@ -53,7 +53,7 @@ func TestHealthModule_ProvidesHealth(t *testing.T) {
 	h := testkit.NewHarness(t)
 	m := health.NewModule()
 
-	testza.AssertNil(t, m.Init(h.Ctx()))
+	testza.AssertNil(t, lakta.InitModule(h.Ctx(), m))
 
 	instance, err := lakta.Invoke[*healthgo.Health](h.Ctx())
 	testza.AssertNil(t, err)
@@ -66,7 +66,7 @@ func TestHealthModule_WithComponentName(t *testing.T) {
 	h := testkit.NewHarness(t)
 	m := health.NewModule(health.WithComponentName("my-service"), health.WithComponentVersion("1.0.0"))
 
-	testza.AssertNil(t, m.Init(h.Ctx()))
+	testza.AssertNil(t, lakta.InitModule(h.Ctx(), m))
 
 	instance, err := lakta.Invoke[*healthgo.Health](h.Ctx())
 	testza.AssertNil(t, err)
@@ -86,7 +86,7 @@ func TestHealthModule_WithCheck(t *testing.T) {
 		},
 	}))
 
-	testza.AssertNil(t, m.Init(h.Ctx()))
+	testza.AssertNil(t, lakta.InitModule(h.Ctx(), m))
 
 	instance, err := lakta.Invoke[*healthgo.Health](h.Ctx())
 	testza.AssertNil(t, err)
@@ -120,5 +120,39 @@ func TestHealthModule_NoKoanfSucceeds(t *testing.T) {
 	t.Parallel()
 
 	h := testkit.NewHarness(t)
-	testza.AssertNil(t, health.NewModule().Init(h.Ctx()))
+	testza.AssertNil(t, lakta.InitModule(h.Ctx(), health.NewModule()))
+}
+
+func TestHealthModule_TwoInstancesInOneRuntime(t *testing.T) {
+	t.Parallel()
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	var registries lakta.Instances[*healthgo.Health]
+
+	probe := lakta.Provide(func(instances lakta.Instances[*healthgo.Health]) *struct{} {
+		registries = instances
+		cancel()
+		return &struct{}{}
+	})
+
+	err := lakta.NewRuntime(
+		health.NewModule(health.WithName("live")),
+		health.NewModule(health.WithName("ready"), health.WithCheck(healthgo.Config{
+			Name:  "failing",
+			Check: func(context.Context) error { return errors.New("boom") },
+		})),
+		probe,
+	).RunContext(ctx)
+	testza.AssertNil(t, err)
+	testza.AssertEqual(t, []string{"live", "ready"}, registries.Names())
+
+	live, err := registries.Get("live")
+	testza.AssertNil(t, err)
+	testza.AssertEqual(t, healthgo.StatusOK, live.Measure(context.Background()).Status)
+
+	ready, err := registries.Get("ready")
+	testza.AssertNil(t, err)
+	testza.AssertEqual(t, healthgo.StatusUnavailable, ready.Measure(context.Background()).Status)
 }

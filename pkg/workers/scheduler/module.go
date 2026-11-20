@@ -4,7 +4,6 @@ import (
 	"context"
 	"log/slog"
 	"maps"
-	"reflect"
 	"slices"
 	"time"
 
@@ -23,7 +22,7 @@ const tracerName = "github.com/Vilsol/lakta/pkg/workers/scheduler"
 
 // Module wires a [Scheduler] into DI as an AsyncModule.
 type Module struct {
-	lakta.NamedBase
+	config.Base[Config]
 
 	config Config
 	sched  *Scheduler
@@ -31,57 +30,47 @@ type Module struct {
 
 // NewModule creates a new worker-scheduler module.
 func NewModule(options ...Option) *Module {
-	cfg := NewConfig(options...)
-	return &Module{
-		NamedBase: lakta.NewNamedBase(cfg.Name),
-		config:    cfg,
-	}
-}
+	m := &Module{config: NewConfig(options...)}
+	m.Base = config.NewBase(config.CategoryWorkers, "scheduler", m.config.Name, &m.config)
 
-// ConfigPath returns the koanf path for this module's configuration.
-func (m *Module) ConfigPath() string {
-	return config.ModulePath(config.CategoryWorkers, "scheduler", m.config.Name)
-}
-
-// LoadConfig loads configuration from koanf.
-func (m *Module) LoadConfig(k *koanf.Koanf) error {
-	return m.config.LoadFromKoanf(k, m.ConfigPath())
-}
-
-// DescribeConfig returns the config loaded from k without changing the module.
-func (m *Module) DescribeConfig(k *koanf.Koanf) (any, error) {
-	cfg := m.config
-	err := cfg.LoadFromKoanf(k, m.ConfigPath())
-	return cfg, err
+	return m
 }
 
 // Init builds the gocron scheduler, registers every merged job, and provides
 // the [Scheduler] to the injector so app modules can Register more jobs during
 // their own Init (topo-sort guarantees scheduler inits first when declared a dep).
-func (m *Module) Init(ctx context.Context) error {
+// The otel module always provides a TracerProvider (noop when disabled); the
+// tracer falls back to noop when otel is absent entirely.
+func (m *Module) Init(ctx context.Context, tp lakta.Optional[oteltrace.TracerProvider]) (*Scheduler, error) {
 	loc, err := time.LoadLocation(m.config.Timezone)
 	if err != nil {
-		return oops.Wrapf(err, "invalid scheduler timezone %q", m.config.Timezone)
+		return nil, oops.Wrapf(err, "invalid scheduler timezone %q", m.config.Timezone)
 	}
 
 	cron, err := gocron.NewScheduler(gocron.WithLocation(loc)) // verified v2.21.2: WithLocation takes *time.Location
 	if err != nil {
-		return oops.Wrapf(err, "failed to create scheduler")
+		return nil, oops.Wrapf(err, "failed to create scheduler")
+	}
+
+	var provider oteltrace.TracerProvider = nooptrace.NewTracerProvider()
+	if p, ok := tp.Get(); ok {
+		provider = p
 	}
 
 	m.sched = &Scheduler{
-		cron:   cron,
-		tracer: optionalTracer(ctx),
-		defTZ:  m.config.Timezone,
-		runCtx: context.WithoutCancel(ctx),
-		jobs:   make(map[string]gocron.Job),
-		specs:  make(map[string]JobSpec),
+		cron:     cron,
+		tracer:   provider.Tracer(tracerName),
+		instance: m.Name(),
+		defTZ:    m.config.Timezone,
+		runCtx:   context.WithoutCancel(ctx),
+		jobs:     make(map[string]gocron.Job),
+		specs:    make(map[string]JobSpec),
 	}
 
 	for name, binder := range m.config.jobBinders {
 		run, err := binder.Bind(ctx)
 		if err != nil {
-			return oops.Wrapf(err, "failed to resolve dependencies of job %q", name)
+			return nil, oops.Wrapf(err, "failed to resolve dependencies of job %q", name)
 		}
 
 		spec := m.config.CodeJobs[name]
@@ -94,13 +83,11 @@ func (m *Module) Init(ctx context.Context) error {
 
 	for name, spec := range m.config.MergedJobs() {
 		if err := m.sched.Register(name, spec); err != nil {
-			return oops.Wrapf(err, "failed to register job %q", name)
+			return nil, oops.Wrapf(err, "failed to register job %q", name)
 		}
 	}
 
-	lakta.ProvideValue(ctx, m.sched)
-
-	return nil
+	return m.sched, nil
 }
 
 // StartAsync starts the gocron scheduler (non-blocking).
@@ -110,22 +97,14 @@ func (m *Module) StartAsync(_ context.Context) error {
 	return nil
 }
 
-// Provides returns the types this module registers in DI.
-func (m *Module) Provides() []reflect.Type {
-	return []reflect.Type{
-		reflect.TypeFor[*Scheduler](),
+// Constructors returns the WithJob handlers that take DI dependencies, in job-name order.
+func (m *Module) Constructors() []lakta.Constructor {
+	constructors := make([]lakta.Constructor, 0, len(m.config.jobBinders))
+	for _, name := range slices.Sorted(maps.Keys(m.config.jobBinders)) {
+		constructors = append(constructors, m.config.jobBinders[name])
 	}
-}
 
-// Dependencies requires what WithJob handlers take from DI and declares the
-// optional types this module uses before Init. The otel module always provides
-// a TracerProvider (noop when disabled), so declaring it orders otel before the
-// scheduler; the tracer falls back to noop when otel is absent entirely.
-func (m *Module) Dependencies() ([]reflect.Type, []reflect.Type) {
-	return lakta.DependenciesOf(slices.Collect(maps.Values(m.config.jobBinders))...), []reflect.Type{
-		reflect.TypeFor[*koanf.Koanf](),
-		reflect.TypeFor[oteltrace.TracerProvider](),
-	}
+	return constructors
 }
 
 // Shutdown stops gocron (blocks until in-flight jobs finish) raced against ctx,
@@ -158,7 +137,7 @@ func (m *Module) OnReload(k *koanf.Koanf) {
 	reloaded.CodeJobs = m.config.CodeJobs
 	reloaded.jobBinders = m.config.jobBinders
 
-	if err := reloaded.LoadFromKoanf(k, m.ConfigPath()); err != nil {
+	if err := config.UnmarshalKoanf(&reloaded, k, m.ConfigPath()); err != nil {
 		slox.Error(ctx, "failed to reload scheduler config", slog.Any("error", err))
 		return
 	}
@@ -198,14 +177,4 @@ func specChanged(a, b JobSpec) bool {
 		a.Jitter != b.Jitter ||
 		a.Overlap != b.Overlap ||
 		a.enabled() != b.enabled()
-}
-
-// optionalTracer resolves a Tracer from DI's TracerProvider, or a noop tracer
-// when otel is absent.
-func optionalTracer(ctx context.Context) oteltrace.Tracer { //nolint:ireturn // oteltrace.Tracer is the library interface
-	if tp, err := lakta.Invoke[oteltrace.TracerProvider](ctx); err == nil {
-		return tp.Tracer(tracerName)
-	}
-
-	return nooptrace.NewTracerProvider().Tracer(tracerName)
 }

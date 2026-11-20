@@ -21,7 +21,7 @@ import (
 // Module builds otter caches from MergedCaches and provides the core
 // *cache.Registry via DI. Plain Module (not long-running) — no Start.
 type Module struct {
-	lakta.NamedBase
+	config.Base[Config]
 
 	config    Config
 	registry  *cache.Registry
@@ -35,37 +35,24 @@ type Module struct {
 
 // NewModule creates a new in-memory cache module.
 func NewModule(options ...Option) *Module {
-	cfg := NewConfig(options...)
-	return &Module{
-		NamedBase: lakta.NewNamedBase(cfg.Name),
-		config:    cfg,
-	}
+	m := &Module{config: NewConfig(options...)}
+	m.Base = config.NewBase(config.CategoryCache, "memory", m.config.Name, &m.config)
+
+	return m
 }
 
-// ConfigPath returns the koanf path for this module's configuration.
-func (m *Module) ConfigPath() string {
-	return config.ModulePath(config.CategoryCache, "memory", m.config.Name)
-}
-
-// LoadConfig loads configuration from koanf.
-func (m *Module) LoadConfig(k *koanf.Koanf) error {
-	return m.config.LoadFromKoanf(k, m.ConfigPath())
-}
-
-// DescribeConfig returns the config loaded from k without changing the module.
-func (m *Module) DescribeConfig(k *koanf.Koanf) (any, error) {
-	cfg := m.config
-	err := cfg.LoadFromKoanf(k, m.ConfigPath())
-	return cfg, err
-}
-
-// Init resolves the optional DI MeterProvider (noop when otel is absent), then
+// Init takes the optional DI MeterProvider (noop when otel is absent), then
 // registers a Builder per MergedCaches() entry into a fresh *cache.Registry.
 // Otter needs concrete [K,V] at build time but config only knows sizing, so each
 // Builder defers otter construction (as otter.Cache[any,any]) to the first
-// Named[K,V] call. ProvideValue lets app modules Named[K,V] it during their Init.
-func (m *Module) Init(ctx context.Context) error {
-	m.mp = optionalMeter(ctx)
+// Named[K,V] call. Providing the registry lets app modules Named[K,V] it during
+// their Init.
+func (m *Module) Init(ctx context.Context, mp lakta.Optional[otelmetric.MeterProvider]) (*cache.Registry, error) {
+	m.mp = noopmetric.NewMeterProvider()
+	if provider, ok := mp.Get(); ok {
+		m.mp = provider
+	}
+
 	m.reloadCtx = context.WithoutCancel(ctx)
 	m.registry = cache.NewRegistry()
 	m.specs = m.config.MergedCaches()
@@ -75,9 +62,7 @@ func (m *Module) Init(ctx context.Context) error {
 		m.registry.Register(name, m.builder(name))
 	}
 
-	lakta.ProvideValue(ctx, m.registry)
-
-	return nil
+	return m.registry, nil
 }
 
 // builder returns a cache.Builder that materializes the named otter cache on
@@ -93,7 +78,7 @@ func (m *Module) buildBox(name string) (*otterBox, error) {
 	spec := m.specs[name]
 	m.mu.Unlock()
 
-	b, err := buildOtter(name, spec, m.mp)
+	b, err := buildOtter(m.Name(), name, spec, m.mp)
 	if err != nil {
 		return nil, err
 	}
@@ -103,23 +88,6 @@ func (m *Module) buildBox(name string) (*otterBox, error) {
 	m.mu.Unlock()
 
 	return b, nil
-}
-
-// Provides returns the types this module registers in DI.
-func (m *Module) Provides() []reflect.Type {
-	return []reflect.Type{
-		reflect.TypeFor[*cache.Registry](),
-	}
-}
-
-// Dependencies declares the optional types this module needs from DI before Init.
-// The otel module always provides a MeterProvider (noop when disabled), so
-// declaring it orders otel before this module.
-func (m *Module) Dependencies() ([]reflect.Type, []reflect.Type) {
-	return nil, []reflect.Type{
-		reflect.TypeFor[*koanf.Koanf](),
-		reflect.TypeFor[otelmetric.MeterProvider](),
-	}
 }
 
 // Shutdown stops every built otter cache's background goroutines.
@@ -150,7 +118,7 @@ func (m *Module) OnReload(k *koanf.Koanf) {
 	reloaded.Name = m.config.Name
 	reloaded.CodeCaches = m.config.CodeCaches
 
-	if err := reloaded.LoadFromKoanf(k, m.ConfigPath()); err != nil {
+	if err := config.UnmarshalKoanf(&reloaded, k, m.ConfigPath()); err != nil {
 		slox.Error(ctx, "failed to reload cache config", slog.Any("error", err))
 		return
 	}
@@ -216,16 +184,6 @@ func onlyMaxSizeChanged(a, b Spec) bool {
 		a.RecordStats == b.RecordStats
 }
 
-// optionalMeter resolves a MeterProvider from DI, or a noop provider when otel
-// is absent entirely.
-func optionalMeter(ctx context.Context) otelmetric.MeterProvider { //nolint:ireturn // MeterProvider is the library interface
-	if mp, err := lakta.Invoke[otelmetric.MeterProvider](ctx); err == nil {
-		return mp
-	}
-
-	return noopmetric.NewMeterProvider()
-}
-
 // otterBox wraps *otter.Cache[any,any] behind the core cache seam. Keys/values
 // are boxed as any because the concrete (K,V) is unknown at build time; the
 // registry's type-identity guard keeps the boxed assertions safe. The RWMutex
@@ -238,6 +196,8 @@ type otterBox struct {
 	sizeReg otelmetric.Registration
 	spec    Spec
 	name    string
+	// instance is the owning module's name, kept so a rebuild labels its metrics the same.
+	instance string
 }
 
 func (b *otterBox) current() *otter.Cache[any, any] {
@@ -286,7 +246,7 @@ func (b *otterBox) setMaximum(spec Spec) {
 // rebuild swaps in a freshly-built otter cache (dropping all entries) for a
 // TTL/record_stats change otter cannot mutate live.
 func (b *otterBox) rebuild(spec Spec, mp otelmetric.MeterProvider) error {
-	fresh, err := buildOtter(b.name, spec, mp)
+	fresh, err := buildOtter(b.instance, b.name, spec, mp)
 	if err != nil {
 		return err
 	}
@@ -321,7 +281,7 @@ func (b *otterBox) stop() {
 // MaximumSize, TTL/TTLAccess -> the single ExpiryCalculator (TTLAccess wins when
 // both are set, as it is a superset of write-only expiry), and RecordStats ->
 // the otel-fanning statsRecorder. It then registers the size gauge callback.
-func buildOtter(name string, spec Spec, mp otelmetric.MeterProvider) (*otterBox, error) {
+func buildOtter(instance, name string, spec Spec, mp otelmetric.MeterProvider) (*otterBox, error) {
 	opts := otter.Options[any, any]{}
 	if spec.MaxSize > 0 {
 		opts.MaximumSize = spec.MaxSize
@@ -336,7 +296,7 @@ func buildOtter(name string, spec Spec, mp otelmetric.MeterProvider) (*otterBox,
 
 	var rec *statsRecorder
 	if spec.RecordStats {
-		rec = newStatsRecorder(name, mp)
+		rec = newStatsRecorder(instance, name, mp)
 		opts.StatsRecorder = rec
 	}
 
@@ -353,5 +313,5 @@ func buildOtter(name string, spec Spec, mp otelmetric.MeterProvider) (*otterBox,
 		}
 	}
 
-	return &otterBox{oc: oc, rec: rec, sizeReg: sizeReg, spec: spec, name: name}, nil
+	return &otterBox{oc: oc, rec: rec, sizeReg: sizeReg, spec: spec, name: name, instance: instance}, nil
 }

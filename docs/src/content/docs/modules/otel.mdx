@@ -32,6 +32,27 @@ lakta.NewRuntime(
 
 All four types are always registered — a no-op provider stands in where the SDK does not create one — so a constructor can always depend on them.
 
+## Process-wide state
+
+By default the module also sets the process-wide OpenTelemetry state: the global tracer, meter and logger providers, the propagator and the error handler. Instrumentation that is handed no provider reads these globals.
+
+`global: false` (or `otel.WithGlobal(false)`) leaves all of that untouched. The instance still registers its providers and registry in DI.
+
+Only one instance in a runtime may claim the globals. A second one fails startup in its `Init`:
+
+```
+otel instances "default" and "audit" both claim the process-wide OpenTelemetry globals: set `global: false` (or WithGlobal(false)) on one of them
+```
+
+```yaml
+modules:
+  otel:
+    otel:
+      default: {}
+      audit:
+        global: false
+```
+
 ## Using traces
 
 Take the `trace.TracerProvider` as a constructor parameter:

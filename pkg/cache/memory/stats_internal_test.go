@@ -38,7 +38,7 @@ func TestStats_HitsMissesToCounterAndOtel(t *testing.T) {
 	reader := sdkmetric.NewManualReader()
 	mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
 
-	b, err := buildOtter("stats", Spec{MaxSize: 1000, RecordStats: true}, mp)
+	b, err := buildOtter("default", "stats", Spec{MaxSize: 1000, RecordStats: true}, mp)
 	testza.AssertNoError(t, err)
 	t.Cleanup(b.stop)
 
@@ -65,7 +65,7 @@ func TestStats_EvictionsToCounterAndOtel(t *testing.T) {
 	reader := sdkmetric.NewManualReader()
 	mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
 
-	b, err := buildOtter("evict", Spec{MaxSize: 1, RecordStats: true}, mp)
+	b, err := buildOtter("default", "evict", Spec{MaxSize: 1, RecordStats: true}, mp)
 	testza.AssertNoError(t, err)
 	t.Cleanup(b.stop)
 
@@ -84,7 +84,7 @@ func TestStats_SizeGaugeObserved(t *testing.T) {
 	reader := sdkmetric.NewManualReader()
 	mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
 
-	b, err := buildOtter("sized", Spec{MaxSize: 1000, RecordStats: true}, mp)
+	b, err := buildOtter("default", "sized", Spec{MaxSize: 1000, RecordStats: true}, mp)
 	testza.AssertNoError(t, err)
 	t.Cleanup(b.stop)
 

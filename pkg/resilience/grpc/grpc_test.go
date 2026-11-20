@@ -37,7 +37,7 @@ func newRegistry(t *testing.T, options ...policy.Option) *policy.Registry {
 	t.Helper()
 	h := testkit.NewHarness(t)
 	m := policy.NewModule(options...)
-	testza.AssertNoError(t, m.Init(h.Ctx()))
+	testza.AssertNoError(t, lakta.InitModule(h.Ctx(), m))
 
 	reg, err := lakta.Invoke[*policy.Registry](h.Ctx())
 	testza.AssertNoError(t, err)

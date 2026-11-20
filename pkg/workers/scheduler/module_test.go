@@ -34,7 +34,7 @@ func setup(t *testing.T, data map[string]any, options ...scheduler.Option) (*sch
 	k := koanf.New(".")
 	testza.AssertNoError(t, k.Load(confmap.Provider(data, "."), nil))
 	testza.AssertNoError(t, m.LoadConfig(k))
-	testza.AssertNoError(t, m.Init(ctx))
+	testza.AssertNoError(t, lakta.InitModule(ctx, m))
 	testza.AssertNoError(t, m.StartAsync(ctx))
 	t.Cleanup(func() { _ = m.Shutdown(context.Background()) })
 
@@ -343,4 +343,25 @@ func (s *logSpy) contains(sub string) bool {
 		}
 	}
 	return false
+}
+
+func TestModule_TwoInstancesInOneRuntime(t *testing.T) {
+	t.Parallel()
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	var names []string
+
+	err := lakta.NewRuntime(
+		scheduler.NewModule(scheduler.WithName("reports")),
+		scheduler.NewModule(scheduler.WithName("cleanup")),
+		lakta.Provide(func(instances lakta.Instances[*scheduler.Scheduler]) {
+			names = instances.Names()
+			cancel()
+		}),
+	).RunContext(ctx)
+
+	testza.AssertNoError(t, err)
+	testza.AssertEqual(t, []string{"cleanup", "reports"}, names)
 }

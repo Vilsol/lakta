@@ -5,15 +5,13 @@ import (
 	"reflect"
 
 	"github.com/Vilsol/lakta/pkg/config"
-	"github.com/Vilsol/lakta/pkg/lakta"
-	"github.com/knadh/koanf/v2"
 	"github.com/samber/oops"
 	"google.golang.org/grpc"
 )
 
 // Module manages a gRPC client connection lifecycle.
 type Module struct {
-	lakta.NamedBase
+	config.Base[Config]
 
 	config Config
 	conn   *grpc.ClientConn
@@ -21,31 +19,13 @@ type Module struct {
 
 // NewModule creates a new gRPC client module with the given options.
 func NewModule(options ...Option) *Module {
-	cfg := NewConfig(options...)
-	return &Module{
-		NamedBase: lakta.NewNamedBase(cfg.Name),
-		config:    cfg,
-	}
+	m := &Module{config: NewConfig(options...)}
+	m.Base = config.NewBase(config.CategoryGRPC, "client", m.config.Name, &m.config)
+
+	return m
 }
 
-// ConfigPath returns the koanf path for this module's configuration.
-func (m *Module) ConfigPath() string {
-	return config.ModulePath(config.CategoryGRPC, "client", m.config.Name)
-}
-
-// LoadConfig loads configuration from koanf.
-func (m *Module) LoadConfig(k *koanf.Koanf) error {
-	return m.config.LoadFromKoanf(k, m.ConfigPath())
-}
-
-// DescribeConfig returns the config loaded from k without changing the module.
-func (m *Module) DescribeConfig(k *koanf.Koanf) (any, error) {
-	cfg := m.config
-	err := cfg.LoadFromKoanf(k, m.ConfigPath())
-	return cfg, err
-}
-
-// Init loads configuration, creates the gRPC connection, and registers typed clients.
+// Init creates the gRPC connection and registers typed clients.
 func (m *Module) Init(ctx context.Context) error {
 	// Create connection using config-provided options
 	dialOptions, err := m.config.DialOptions()
@@ -67,17 +47,11 @@ func (m *Module) Init(ctx context.Context) error {
 	return nil
 }
 
-// Provides declares the typed clients registered through WithClient, so their
-// consumers are ordered after this module.
+// Provides declares the typed clients registered through WithClient: their
+// types come from the option's type parameter, which Init's signature cannot
+// express.
 func (m *Module) Provides() []reflect.Type {
 	return m.config.clientTypes
-}
-
-// Dependencies declares the optional types this module needs from DI before Init.
-func (m *Module) Dependencies() ([]reflect.Type, []reflect.Type) {
-	return nil, []reflect.Type{
-		reflect.TypeFor[*koanf.Koanf](),
-	}
 }
 
 // Shutdown closes the gRPC client connection.

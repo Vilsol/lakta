@@ -10,7 +10,6 @@ import (
 	"log/slog"
 	"net"
 	"net/netip"
-	"reflect"
 	"sync"
 
 	"github.com/Vilsol/lakta/pkg/config"
@@ -26,8 +25,7 @@ import (
 
 // Module is the actuator [SyncModule].
 type Module struct {
-	lakta.NamedBase
-	lakta.SyncCtx
+	config.Base[Config]
 
 	config Config
 
@@ -38,7 +36,7 @@ type Module struct {
 
 	redactor *Redactor
 
-	// Optional dependencies resolved during Init; nil when the source is absent.
+	// Optional dependencies taken by Init; nil when the source is absent.
 	runtimeInfo     *lakta.RuntimeInfo
 	health          *health.Health
 	koanf           *koanf.Koanf
@@ -49,58 +47,40 @@ type Module struct {
 
 // NewModule creates a new actuator module.
 func NewModule(options ...Option) *Module {
-	cfg := NewConfig(options...)
-	return &Module{
-		NamedBase: lakta.NewNamedBase(cfg.Name),
-		config:    cfg,
-	}
+	m := &Module{config: NewConfig(options...)}
+	m.Base = config.NewBase(config.CategoryDebug, "actuator", m.config.Name, &m.config)
+
+	return m
 }
 
-// ConfigPath returns modules.debug.actuator.<name>.
-func (m *Module) ConfigPath() string {
-	return config.ModulePath(config.CategoryDebug, "actuator", m.config.Name)
-}
+// Enabled reports whether configuration switched the module on; the runtime
+// skips it entirely otherwise.
+func (m *Module) Enabled() bool { return m.config.Enabled }
 
-// LoadConfig loads configuration from koanf.
-func (m *Module) LoadConfig(k *koanf.Koanf) error {
-	return m.config.LoadFromKoanf(k, m.ConfigPath())
-}
-
-// DescribeConfig returns the config loaded from k without changing the module.
-func (m *Module) DescribeConfig(k *koanf.Koanf) (any, error) {
-	cfg := m.config
-	err := cfg.LoadFromKoanf(k, m.ConfigPath())
-	return cfg, err
-}
-
-// Init resolves optional sources from DI, builds the private *fiber.App (or the
+// Init takes its optional sources from DI, builds the private *fiber.App (or the
 // WithMount target), registers all endpoint handlers under BasePath, and applies
-// the fail-closed security model. No-op when Enabled is false.
-func (m *Module) Init(ctx context.Context) error {
-	if !m.config.Enabled {
-		return nil
-	}
-
+// the fail-closed security model.
+func (m *Module) Init(
+	ctx context.Context,
+	runtimeInfo lakta.Optional[*lakta.RuntimeInfo],
+	h lakta.Optional[*health.Health],
+	k lakta.Optional[*koanf.Koanf],
+	routes lakta.Optional[*fiberserver.RoutesRegistry],
+	levelController lakta.Optional[slogmod.LevelController],
+	configModule lakta.Optional[*config.Module],
+) error {
 	redactor, err := m.config.SecretRedactor()
 	if err != nil {
 		return oops.Wrapf(err, "failed to build secret redactor")
 	}
 	m.redactor = redactor
 
-	m.runtimeInfo, _ = lakta.Invoke[*lakta.RuntimeInfo](ctx)
-	m.health, _ = lakta.Invoke[*health.Health](ctx)
-	m.koanf, _ = lakta.Invoke[*koanf.Koanf](ctx)
-	m.levelController, _ = lakta.Invoke[slogmod.LevelController](ctx)
-	m.configModule, _ = lakta.Invoke[*config.Module](ctx)
-
-	// Provide-if-absent the shared routes registry so ordering vs the fiber
-	// modules does not matter (see pkg/http/fiber routes.go).
-	reg, regErr := lakta.Invoke[*fiberserver.RoutesRegistry](ctx)
-	if regErr != nil {
-		reg = fiberserver.NewRoutesRegistry()
-		lakta.ProvideValue(ctx, reg)
-	}
-	m.routes = reg
+	m.runtimeInfo, _ = runtimeInfo.Get()
+	m.health, _ = h.Get()
+	m.koanf, _ = k.Get()
+	m.routes, _ = routes.Get()
+	m.levelController, _ = levelController.Get()
+	m.configModule, _ = configModule.Get()
 
 	if secErr := m.applySecurity(ctx); secErr != nil {
 		return secErr
@@ -129,10 +109,12 @@ func (m *Module) Init(ctx context.Context) error {
 }
 
 // Start listens on Host:Port with graceful shutdown, mirroring pkg/http/fiber
-// (incl. OnPreStartupMessage suppression). No-op when Enabled is false or when
-// WithMount delegated serving to the host app.
+// (incl. OnPreStartupMessage suppression). When WithMount delegated serving to
+// the host app there is nothing to serve, but it still blocks: the runtime
+// shuts the service down as soon as any sync module returns.
 func (m *Module) Start(ctx context.Context) error {
-	if !m.config.Enabled || m.app == nil {
+	if m.app == nil {
+		<-ctx.Done()
 		return nil
 	}
 
@@ -166,19 +148,6 @@ func (m *Module) Shutdown(ctx context.Context) error {
 		return nil
 	}
 	return oops.Wrapf(m.app.ShutdownWithContext(ctx), "failed to shutdown actuator server")
-}
-
-// Dependencies declares no required deps; all optional so the module degrades to
-// 501/empty when a source is absent.
-func (m *Module) Dependencies() ([]reflect.Type, []reflect.Type) {
-	return nil, []reflect.Type{
-		reflect.TypeFor[*koanf.Koanf](),
-		reflect.TypeFor[*lakta.RuntimeInfo](),
-		reflect.TypeFor[*health.Health](),
-		reflect.TypeFor[slogmod.LevelController](),
-		reflect.TypeFor[*config.Module](),
-		reflect.TypeFor[*fiberserver.RoutesRegistry](),
-	}
 }
 
 // Addr returns the listener's network address, or nil before Start.

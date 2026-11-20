@@ -24,7 +24,7 @@ func noExporters() map[string]string {
 func TestExportersNone_KeepsRecordingSpansAndPrometheus(t *testing.T) {
 	h := testkit.NewHarness(t)
 	m := otel.NewModule(otel.WithExporters(noExporters()))
-	testza.AssertNil(t, m.Init(h.Ctx()))
+	testza.AssertNil(t, lakta.InitModule(h.Ctx(), m))
 	t.Cleanup(func() { _ = m.Shutdown(context.Background()) })
 
 	tp, err := lakta.Invoke[oteltrace.TracerProvider](h.Ctx())
@@ -57,7 +57,7 @@ func TestExportersNone_KeepsRecordingSpansAndPrometheus(t *testing.T) {
 func TestExportersNone_ShutdownDoesNotWaitOnCollector(t *testing.T) {
 	h := testkit.NewHarness(t)
 	m := otel.NewModule(otel.WithExporters(noExporters()))
-	testza.AssertNil(t, m.Init(h.Ctx()))
+	testza.AssertNil(t, lakta.InitModule(h.Ctx(), m))
 
 	start := time.Now()
 	testza.AssertNil(t, m.Shutdown(context.Background()))
@@ -68,7 +68,7 @@ func TestExportersNone_ShutdownDoesNotWaitOnCollector(t *testing.T) {
 func TestDisabled_StillProvidesRegistry(t *testing.T) {
 	h := testkit.NewHarness(t)
 	m := otel.NewModule(otel.WithEnabled(false))
-	testza.AssertNil(t, m.Init(h.Ctx()))
+	testza.AssertNil(t, lakta.InitModule(h.Ctx(), m))
 
 	reg, err := lakta.Invoke[*prometheus.Registry](h.Ctx())
 	testza.AssertNil(t, err)
@@ -79,5 +79,37 @@ func TestDisabled_StillProvidesRegistry(t *testing.T) {
 func TestUnknownExporterRejected(t *testing.T) {
 	h := testkit.NewHarness(t)
 	m := otel.NewModule(otel.WithExporters(map[string]string{"traces": "zipkin"}), otel.WithRequired(true))
-	testza.AssertNotNil(t, m.Init(h.Ctx()))
+	testza.AssertNotNil(t, lakta.InitModule(h.Ctx(), m))
+}
+
+//nolint:paralleltest // setup mutates OTel globals
+func TestOtelModule_TwoInstancesInOneRuntime(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	var (
+		registries lakta.Instances[*prometheus.Registry]
+		tracers    lakta.Instances[oteltrace.TracerProvider]
+	)
+
+	probe := lakta.Provide(func(r lakta.Instances[*prometheus.Registry], tp lakta.Instances[oteltrace.TracerProvider]) *struct{} {
+		registries, tracers = r, tp
+		cancel()
+		return &struct{}{}
+	})
+
+	err := lakta.NewRuntime(
+		otel.NewModule(otel.WithName("app"), otel.WithExporters(noExporters())),
+		otel.NewModule(otel.WithName("audit"), otel.WithExporters(noExporters()), otel.WithGlobal(false)),
+		probe,
+	).RunContext(ctx)
+	testza.AssertNil(t, err)
+	testza.AssertEqual(t, []string{"app", "audit"}, registries.Names())
+	testza.AssertEqual(t, []string{"app", "audit"}, tracers.Names())
+
+	app, err := registries.Get("app")
+	testza.AssertNil(t, err)
+	audit, err := registries.Get("audit")
+	testza.AssertNil(t, err)
+	testza.AssertFalse(t, app == audit)
 }

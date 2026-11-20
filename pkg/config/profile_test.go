@@ -27,7 +27,7 @@ func TestProfile_PrecedenceOverlay(t *testing.T) {
 
 	ctx := setupModuleCtx(t)
 	m := NewModule(WithConfigDirs(dir), WithProfile("prod"))
-	testza.AssertNil(t, m.Init(ctx))
+	testza.AssertNil(t, lakta.InitModule(ctx, m))
 
 	k := m.Koanf()
 	// profile overlays base (last-wins)
@@ -47,7 +47,7 @@ func TestProfile_LaktaProfileEnvDefault(t *testing.T) {
 	ctx := setupModuleCtx(t)
 	// No WithProfile: Profile defaults from LAKTA_PROFILE.
 	m := NewModule(WithConfigDirs(dir))
-	testza.AssertNil(t, m.Init(ctx))
+	testza.AssertNil(t, lakta.InitModule(ctx, m))
 
 	testza.AssertEqual(t, "prod", m.Koanf().String("shared"))
 }
@@ -63,7 +63,7 @@ func TestProfile_WithProfileBeatsEnv(t *testing.T) {
 	ctx := setupModuleCtx(t)
 	// WithProfile overrides the LAKTA_PROFILE default (prod) -> dev overlay applies.
 	m := NewModule(WithConfigDirs(dir), WithProfile("dev"))
-	testza.AssertNil(t, m.Init(ctx))
+	testza.AssertNil(t, lakta.InitModule(ctx, m))
 
 	testza.AssertEqual(t, "dev", m.Koanf().String("shared"))
 }
@@ -83,7 +83,7 @@ func TestProfile_FullStackPrecedence(t *testing.T) {
 		WithEnvPrefix("LAKTATESTPROF_"),
 		WithArgs([]string{"--port=4"}),
 	)
-	testza.AssertNil(t, m.Init(ctx))
+	testza.AssertNil(t, lakta.InitModule(ctx, m))
 
 	// base(1) < profile(2) < env(3) < flag(4)
 	testza.AssertEqual(t, "4", m.Koanf().String("port"))
@@ -99,7 +99,7 @@ func TestProfile_NoProfileLoadsOnlyBase(t *testing.T) {
 	ctx := setupModuleCtx(t)
 	// Empty Profile: overlay is not consulted, base wins.
 	m := NewModule(WithConfigDirs(dir))
-	testza.AssertNil(t, m.Init(ctx))
+	testza.AssertNil(t, lakta.InitModule(ctx, m))
 
 	testza.AssertEqual(t, "base", m.Koanf().String("shared"))
 }
@@ -114,7 +114,7 @@ func TestProfile_MissingOverlayNoError(t *testing.T) {
 	ctx := setupModuleCtx(t)
 	m := NewModule(WithConfigDirs(dir), WithProfile("prod"))
 	// Missing overlay is skipped like a missing base file — no error.
-	testza.AssertNil(t, m.Init(ctx))
+	testza.AssertNil(t, lakta.InitModule(ctx, m))
 	testza.AssertEqual(t, "base", m.Koanf().String("shared"))
 }
 
@@ -128,7 +128,7 @@ func TestProfile_HotReloadOverlay(t *testing.T) {
 	ctx := lakta.NewContext(context.Background())
 
 	m := NewModule(WithConfigDirs(dir), WithProfile("prod"))
-	testza.AssertNil(t, m.Init(ctx))
+	testza.AssertNil(t, lakta.InitModule(ctx, m))
 	testza.AssertEqual(t, "prod", m.Koanf().String("shared"))
 
 	// Profile file must be in the watched/reloaded set.

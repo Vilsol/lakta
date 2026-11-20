@@ -53,7 +53,7 @@ func TestGRPCClientModule_Init(t *testing.T) {
 		grpcclient.WithInsecure(true),
 	)
 
-	testza.AssertNil(t, m.Init(h.Ctx()))
+	testza.AssertNil(t, lakta.InitModule(h.Ctx(), m))
 	testza.AssertNil(t, m.Shutdown(context.Background()))
 }
 
@@ -68,7 +68,7 @@ func TestGRPCClientModule_WithClient_RegistersInDI(t *testing.T) {
 		grpcclient.WithClient(healthpb.NewHealthClient),
 	)
 
-	testza.AssertNil(t, m.Init(h.Ctx()))
+	testza.AssertNil(t, lakta.InitModule(h.Ctx(), m))
 	t.Cleanup(func() { _ = m.Shutdown(context.Background()) })
 
 	client, err := lakta.Invoke[healthpb.HealthClient](h.Ctx())
@@ -87,7 +87,7 @@ func TestGRPCClientModule_MakesRPCCall(t *testing.T) {
 		grpcclient.WithClient(healthpb.NewHealthClient),
 	)
 
-	testza.AssertNil(t, m.Init(h.Ctx()))
+	testza.AssertNil(t, lakta.InitModule(h.Ctx(), m))
 	t.Cleanup(func() { _ = m.Shutdown(context.Background()) })
 
 	client, err := lakta.Invoke[healthpb.HealthClient](h.Ctx())
@@ -131,6 +131,68 @@ func TestGRPCClientModule_ProvidesClientToConstructor(t *testing.T) {
 	resp, err := hc.client.Check(context.Background(), &healthpb.HealthCheckRequest{})
 	testza.AssertNil(t, err)
 	testza.AssertEqual(t, healthpb.HealthCheckResponse_SERVING, resp.GetStatus())
+}
+
+type ordersClient struct{ conn grpc.ClientConnInterface }
+
+func newOrdersClient(conn grpc.ClientConnInterface) *ordersClient { return &ordersClient{conn: conn} }
+
+type billingClient struct{ conn grpc.ClientConnInterface }
+
+func newBillingClient(conn grpc.ClientConnInterface) *billingClient {
+	return &billingClient{conn: conn}
+}
+
+func TestGRPCClientModule_TwoInstancesWithDifferentClientTypes(t *testing.T) {
+	t.Parallel()
+
+	newInstance := func(name string, typed grpcclient.Option) *grpcclient.Module {
+		return grpcclient.NewModule(
+			grpcclient.WithName(name),
+			grpcclient.WithTarget("127.0.0.1:1"), // never dialled
+			grpcclient.WithInsecure(true),
+			typed,
+			grpcclient.WithClient(healthpb.NewHealthClient),
+		)
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	var (
+		orders  *ordersClient
+		billing *billingClient
+		shared  lakta.Instances[healthpb.HealthClient]
+	)
+
+	probe := testkit.NewMockModule()
+	probe.OnInit = func(ctx context.Context) error {
+		var err error
+
+		// A type only one instance registers resolves without naming it.
+		orders, err = lakta.Invoke[*ordersClient](ctx)
+		testza.AssertNil(t, err)
+		billing, err = lakta.Invoke[*billingClient](ctx)
+		testza.AssertNil(t, err)
+
+		shared, err = lakta.Invoke[lakta.Instances[healthpb.HealthClient]](ctx)
+		testza.AssertNil(t, err)
+
+		cancel() // nothing blocks in Start, so this ends the run once every module is up
+		return nil
+	}
+
+	err := lakta.NewRuntime(
+		newInstance("orders", grpcclient.WithClient(newOrdersClient)),
+		newInstance("billing", grpcclient.WithClient(newBillingClient)),
+		probe,
+	).RunContext(ctx)
+	testza.AssertNil(t, err)
+
+	testza.AssertNotNil(t, orders)
+	testza.AssertNotNil(t, billing)
+	testza.AssertTrue(t, orders.conn != billing.conn)
+	testza.AssertEqual(t, []string{"billing", "orders"}, shared.Names())
 }
 
 func TestGRPCClientModule_ConfigPath(t *testing.T) {

@@ -15,8 +15,6 @@ import (
 
 var (
 	_ lakta.Module        = (*Module)(nil)
-	_ lakta.Provider      = (*Module)(nil)
-	_ lakta.Dependent     = (*Module)(nil)
 	_ lakta.Configurable  = (*Module)(nil)
 	_ lakta.HotReloadable = (*Module)(nil)
 )
@@ -57,7 +55,7 @@ func TestSlogModule_InitProvidesLogger(t *testing.T) {
 	h = withRecordingHandler(h)
 
 	m := NewModule()
-	testza.AssertNil(t, m.Init(h.Ctx()))
+	testza.AssertNil(t, lakta.InitModule(h.Ctx(), m))
 
 	logger, err := lakta.Invoke[*slog.Logger](h.Ctx())
 	testza.AssertNil(t, err)
@@ -70,7 +68,9 @@ func TestSlogModule_InitWithoutHandlerFails(t *testing.T) {
 	h := testkit.NewHarness(t) // no slog.Handler in DI
 	m := NewModule()
 
-	testza.AssertNotNil(t, m.Init(h.Ctx()))
+	err := lakta.InitModule(h.Ctx(), m)
+	testza.AssertNotNil(t, err)
+	testza.AssertContains(t, err.Error(), "handler module")
 }
 
 //nolint:paralleltest // Module.Init mutates the global slog default; serial by design
@@ -79,7 +79,7 @@ func TestSlogModule_InitWithoutKoanfSucceeds(t *testing.T) {
 	h = withRecordingHandler(h)
 
 	m := NewModule()
-	testza.AssertNil(t, m.Init(h.Ctx()))
+	testza.AssertNil(t, lakta.InitModule(h.Ctx(), m))
 }
 
 //nolint:paralleltest // Module.Init mutates the global slog default; serial by design
@@ -89,7 +89,7 @@ func TestSlogModule_DefaultLevelFiltersDebug(t *testing.T) {
 	h = testkit.WithValue[slog.Handler](h, upstream)
 
 	m := NewModule()
-	testza.AssertNil(t, m.Init(h.Ctx()))
+	testza.AssertNil(t, lakta.InitModule(h.Ctx(), m))
 
 	// Default level is info; debug records must not reach the upstream handler.
 	var pcs [1]uintptr
@@ -119,7 +119,7 @@ func TestSlogModule_ConfigLevelFromKoanf(t *testing.T) {
 	k, err := lakta.Invoke[*koanf.Koanf](h.Ctx())
 	testza.AssertNil(t, err)
 	testza.AssertNil(t, m.LoadConfig(k))
-	testza.AssertNil(t, m.Init(h.Ctx()))
+	testza.AssertNil(t, lakta.InitModule(h.Ctx(), m))
 
 	var pcs [1]uintptr
 	runtime.Callers(1, pcs[:])
@@ -146,7 +146,7 @@ func TestSlogModule_ReloadUpdatesLevel(t *testing.T) {
 	k, err := lakta.Invoke[*koanf.Koanf](h.Ctx())
 	testza.AssertNil(t, err)
 	testza.AssertNil(t, m.LoadConfig(k))
-	testza.AssertNil(t, m.Init(h.Ctx()))
+	testza.AssertNil(t, lakta.InitModule(h.Ctx(), m))
 
 	// Reload with level=error; after this, info records should be dropped.
 	newK := koanf.New(".")
@@ -226,7 +226,7 @@ func TestSlogModule_ValidateLevelPrefixes_KnownPrefix(t *testing.T) {
 	k, err := lakta.Invoke[*koanf.Koanf](h.Ctx())
 	testza.AssertNil(t, err)
 	testza.AssertNil(t, m.LoadConfig(k))
-	testza.AssertNil(t, m.Init(h.Ctx()))
+	testza.AssertNil(t, lakta.InitModule(h.Ctx(), m))
 }
 
 //nolint:paralleltest // Module.Init mutates the global slog default; serial by design
@@ -253,5 +253,5 @@ func TestSlogModule_ValidateLevelPrefixes_UnknownPrefix(t *testing.T) {
 	k, err := lakta.Invoke[*koanf.Koanf](h.Ctx())
 	testza.AssertNil(t, err)
 	testza.AssertNil(t, m.LoadConfig(k))
-	testza.AssertNil(t, m.Init(h.Ctx()))
+	testza.AssertNil(t, lakta.InitModule(h.Ctx(), m))
 }

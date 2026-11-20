@@ -8,6 +8,7 @@ import (
 	"net/netip"
 	"reflect"
 	"slices"
+	"strings"
 	"sync"
 
 	"github.com/Vilsol/lakta/pkg/config"
@@ -16,7 +17,7 @@ import (
 	"github.com/Vilsol/slox"
 	"github.com/grpc-ecosystem/go-grpc-middleware/v2/interceptors/logging"
 	"github.com/grpc-ecosystem/go-grpc-middleware/v2/interceptors/recovery"
-	"github.com/knadh/koanf/v2"
+	"github.com/hellofresh/health-go/v5"
 	"github.com/samber/oops"
 	"go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc"
 	"golang.org/x/sync/errgroup"
@@ -27,13 +28,14 @@ import (
 
 // Module manages a gRPC server lifecycle.
 type Module struct {
-	lakta.NamedBase
+	config.Base[Config]
 	lakta.SyncCtx
 
 	config Config
 
 	server   *grpc.Server
 	addrPort netip.AddrPort
+	health   *health.Health
 
 	mu          sync.Mutex
 	listener    net.Listener
@@ -58,32 +60,29 @@ func (m *Module) serveContext() context.Context {
 
 // NewModule creates a new gRPC server module with the given options.
 func NewModule(options ...Option) *Module {
-	cfg := NewConfig(options...)
-	return &Module{
-		NamedBase: lakta.NewNamedBase(cfg.Name),
-		config:    cfg,
-	}
+	m := &Module{config: NewConfig(options...)}
+	m.Base = config.NewBase(config.CategoryGRPC, "server", m.config.Name, &m.config)
+
+	return m
 }
 
-// ConfigPath returns the koanf path for this module's configuration.
-func (m *Module) ConfigPath() string {
-	return config.ModulePath(config.CategoryGRPC, "server", m.config.Name)
+// Constructors returns the service and interceptor constructors, whose
+// parameters the runtime resolves before Init.
+func (m *Module) Constructors() []lakta.Constructor {
+	// Sorted because map order is random and module metadata must be stable across runs.
+	constructors := slices.SortedFunc(maps.Values(m.config.serviceConstructors), func(a, b lakta.Constructor) int {
+		return strings.Compare(a.Name(), b.Name())
+	})
+	constructors = append(constructors, m.config.UnaryInterceptors...)
+
+	return append(constructors, m.config.StreamInterceptors...)
 }
 
-// LoadConfig loads configuration from koanf.
-func (m *Module) LoadConfig(k *koanf.Koanf) error {
-	return m.config.LoadFromKoanf(k, m.ConfigPath())
-}
+// Init creates the gRPC server with interceptors. The health registry, when
+// one is provided, answers the gRPC health check.
+func (m *Module) Init(ctx context.Context, h lakta.Optional[*health.Health]) error {
+	m.health, _ = h.Get()
 
-// DescribeConfig returns the config loaded from k without changing the module.
-func (m *Module) DescribeConfig(k *koanf.Koanf) (any, error) {
-	cfg := m.config
-	err := cfg.LoadFromKoanf(k, m.ConfigPath())
-	return cfg, err
-}
-
-// Init loads configuration and creates the gRPC server with interceptors.
-func (m *Module) Init(ctx context.Context) error {
 	// The request context keeps its metadata, deadline, peer and cancellation;
 	// joining adds the injector and logger, and serveCtx's shutdown cancellation.
 	contextInjector := func(ctx context.Context, req any, _ *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
@@ -182,7 +181,7 @@ func (m *Module) Init(ctx context.Context) error {
 // Start begins listening and serving gRPC requests.
 func (m *Module) Start(ctx context.Context) error {
 	if m.config.HealthCheck {
-		healthpb.RegisterHealthServer(m.server, newHealthServer(ctx))
+		healthpb.RegisterHealthServer(m.server, newHealthServer(m.health))
 	}
 
 	listener, err := (&net.ListenConfig{}).Listen(ctx, "tcp", m.addrPort.String())
@@ -216,18 +215,6 @@ func (m *Module) Start(ctx context.Context) error {
 	}
 
 	return nil
-}
-
-// Dependencies declares the optional types this module needs from DI before Init.
-func (m *Module) Dependencies() ([]reflect.Type, []reflect.Type) {
-	constructors := slices.Collect(maps.Values(m.config.serviceConstructors))
-	constructors = append(constructors, m.config.UnaryInterceptors...)
-	constructors = append(constructors, m.config.StreamInterceptors...)
-	required := lakta.DependenciesOf(constructors...)
-
-	return required, []reflect.Type{
-		reflect.TypeFor[*koanf.Koanf](),
-	}
 }
 
 // constructInterceptors builds the user interceptors from DI, in registration order.

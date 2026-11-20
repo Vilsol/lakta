@@ -16,10 +16,10 @@ import (
 )
 
 var (
-	_ lakta.SyncModule   = (*Module)(nil)
-	_ lakta.Configurable = (*Module)(nil)
-	_ lakta.NamedModule  = (*Module)(nil)
-	_ lakta.Dependent    = (*Module)(nil)
+	_ lakta.SyncModule        = (*Module)(nil)
+	_ lakta.Configurable      = (*Module)(nil)
+	_ lakta.NamedModule       = (*Module)(nil)
+	_ lakta.ConstructorHolder = (*Module)(nil)
 )
 
 func injectRuntimeCtx(m *Module, ctx context.Context) {
@@ -42,7 +42,7 @@ func TestStart_DoesNotStopServerOnContextCancel(t *testing.T) {
 		}),
 	)
 	injectRuntimeCtx(m, ctx)
-	testza.AssertNoError(t, m.Init(ctx))
+	testza.AssertNoError(t, lakta.InitModule(ctx, m))
 
 	startCtx, cancelStart := context.WithCancel(ctx)
 	startErr := make(chan error, 1)

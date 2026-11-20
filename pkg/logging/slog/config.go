@@ -7,8 +7,6 @@ import (
 	"strings"
 
 	"github.com/Vilsol/lakta/pkg/config"
-	"github.com/knadh/koanf/v2"
-	"github.com/samber/oops"
 )
 
 // Log level string representations.
@@ -36,8 +34,11 @@ type Config struct {
 	// Levels defines a map of per-package log level overrides.
 	Levels map[string]string `koanf:"levels"`
 
-	// GlobalDefault indicates whether the logger should be set as the default globally.
-	GlobalDefault bool `koanf:"global_default"`
+	// Global makes this instance's logger the process-wide slog default, which
+	// code logging without a context or an injected logger writes to. Only one
+	// instance in a runtime may claim it: set it to false on the others, which
+	// then serve their logger through DI only.
+	Global bool `koanf:"global"`
 
 	// Format selects a built-in output handler: "json" (stdlib JSON with keys
 	// time, level, message) or "text" (tint, for local development). Empty uses
@@ -63,21 +64,16 @@ type Config struct {
 // NewDefaultConfig returns default configuration
 func NewDefaultConfig() Config {
 	return Config{
-		Name:          config.DefaultInstanceName,
-		Level:         levelInfo,
-		GlobalDefault: true,
-		Writer:        os.Stdout,
+		Name:   config.DefaultInstanceName,
+		Level:  levelInfo,
+		Global: true,
+		Writer: os.Stdout,
 	}
 }
 
 // NewConfig returns configuration with provided options based on defaults.
 func NewConfig(options ...Option) Config {
 	return config.Apply(NewDefaultConfig(), options...)
-}
-
-// LoadFromKoanf loads configuration from koanf instance at the given path.
-func (c *Config) LoadFromKoanf(k *koanf.Koanf, path string) error {
-	return oops.Wrapf(config.UnmarshalKoanf(c, k, path), "failed to unmarshal config")
 }
 
 // ParseLevel parses the string level into slog.Level.
@@ -128,6 +124,12 @@ func WithLevel(level string) Option {
 // WithLevels sets per-package log level overrides.
 func WithLevels(levels map[string]string) Option {
 	return func(m *Config) { m.Levels = levels }
+}
+
+// WithGlobal controls whether this instance's logger becomes the process-wide
+// slog default (default true). At most one instance in a runtime may.
+func WithGlobal(global bool) Option {
+	return func(m *Config) { m.Global = global }
 }
 
 // WithFormat selects a built-in output handler ("json" or "text").

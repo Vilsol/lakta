@@ -10,7 +10,7 @@ import ModuleCodeOnly from '../../../components/ModuleCodeOnly.astro';
 
 ## Setup
 
-Pass `WithClient` a proto-generated constructor (`func(grpc.ClientConnInterface) T`). The typed client `T` is registered in DI during `Init` and declared in the module's `Provides()`, so other modules and constructors can depend on it. The raw connection is not registered.
+Pass `WithClient` a proto-generated constructor (`func(grpc.ClientConnInterface) T`). The typed client `T` is registered in DI during `Init`, under the module's instance name, so other modules and constructors can depend on it. The raw connection is not registered.
 
 ```go compile=skip
 lakta.NewRuntime(
@@ -62,7 +62,7 @@ The same works for a gRPC service constructor passed to `grpcserver.WithService`
 
 ## Multiple connections
 
-Each instance needs a name and its own config block. DI is keyed by type, so each instance must register a different client interface; two instances registering the same interface fail at `Init`.
+Each instance needs a name and its own config block. Instances that register different client interfaces are consumed as plain parameters, as above.
 
 ```go compile=skip
 grpcclient.NewModule(
@@ -86,6 +86,8 @@ modules:
         target: "orchestrator-svc:50052"
         insecure: true
 ```
+
+Two instances may also register the same client interface, for example two targets of one service. Each is registered under its instance name; a consumer takes `lakta.Instances[v1.DataServiceClient]` and picks one with `Get("name")`. A plain `v1.DataServiceClient` parameter is then an error unless one of the instances is named `default`.
 
 See [Multi-instance Modules](/lakta/core-concepts/multi-instance/) for the full pattern.
 

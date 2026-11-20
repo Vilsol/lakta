@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/MarvinJWendt/testza"
+	"github.com/Vilsol/lakta/pkg/lakta"
 	"github.com/fsnotify/fsnotify"
 	"github.com/knadh/koanf/v2"
 )
@@ -262,7 +263,7 @@ func TestStartWatcher_WithConfigFileCallsFactory(t *testing.T) {
 	m.watcherFactory = func() (fileWatcher, error) { return mock, nil }
 
 	// Init discovers the file, then startWatcher calls the factory.
-	testza.AssertNil(t, m.Init(ctx))
+	testza.AssertNil(t, lakta.InitModule(ctx, m))
 
 	testza.AssertEqual(t, 1, len(mock.Added))
 }
@@ -280,7 +281,7 @@ func TestStartWatcher_FactoryErrorDoesNotFailInit(t *testing.T) {
 	}
 
 	// Factory failure is only a warning — Init must still succeed.
-	testza.AssertNil(t, m.Init(ctx))
+	testza.AssertNil(t, lakta.InitModule(ctx, m))
 }
 
 func TestStartWatcher_AddErrorDoesNotFailInit(t *testing.T) {
@@ -297,5 +298,5 @@ func TestStartWatcher_AddErrorDoesNotFailInit(t *testing.T) {
 	m.watcherFactory = func() (fileWatcher, error) { return mock, nil }
 
 	// Add failure is only a warning — Init must still succeed.
-	testza.AssertNil(t, m.Init(ctx))
+	testza.AssertNil(t, lakta.InitModule(ctx, m))
 }

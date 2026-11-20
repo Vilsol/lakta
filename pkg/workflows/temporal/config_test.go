@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/MarvinJWendt/testza"
+	"github.com/Vilsol/lakta/pkg/config"
 	pkgtemporal "github.com/Vilsol/lakta/pkg/workflows/temporal"
 	"github.com/knadh/koanf/v2"
 	"go.temporal.io/sdk/interceptor"
@@ -14,7 +15,7 @@ import (
 	"google.golang.org/grpc/credentials"
 )
 
-func TestConfig_LoadFromKoanf(t *testing.T) {
+func TestConfig_UnmarshalKoanf(t *testing.T) {
 	t.Parallel()
 
 	const path = "modules.workflows.temporal.default"
@@ -26,7 +27,7 @@ func TestConfig_LoadFromKoanf(t *testing.T) {
 	testza.AssertNil(t, k.Set(path+".insecure", true))
 
 	cfg := pkgtemporal.NewDefaultConfig()
-	testza.AssertNil(t, cfg.LoadFromKoanf(k, path))
+	testza.AssertNil(t, config.UnmarshalKoanf(&cfg, k, path))
 
 	testza.AssertEqual(t, "temporal.example:7233", cfg.Target)
 	testza.AssertEqual(t, "orders", cfg.TaskQueue)

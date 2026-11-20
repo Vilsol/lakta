@@ -31,7 +31,7 @@ func setup(t *testing.T, data map[string]any, options ...policy.Option) *policy.
 	k := koanf.New(".")
 	testza.AssertNoError(t, k.Load(confmap.Provider(data, "."), nil))
 	testza.AssertNoError(t, m.LoadConfig(k))
-	testza.AssertNoError(t, m.Init(h.Ctx()))
+	testza.AssertNoError(t, lakta.InitModule(h.Ctx(), m))
 
 	reg, err := lakta.Invoke[*policy.Registry](h.Ctx())
 	testza.AssertNoError(t, err)
@@ -194,7 +194,7 @@ func TestModule_InitFailsOnEmptyPolicy(t *testing.T) {
 	}, "."), nil))
 	testza.AssertNoError(t, m.LoadConfig(k))
 
-	testza.AssertNotNil(t, m.Init(h.Ctx()))
+	testza.AssertNotNil(t, lakta.InitModule(h.Ctx(), m))
 }
 
 func TestModule_InitFailsOnInvalidRetry(t *testing.T) {
@@ -207,11 +207,32 @@ func TestModule_InitFailsOnInvalidRetry(t *testing.T) {
 	}, "."), nil))
 	testza.AssertNoError(t, m.LoadConfig(k))
 
-	testza.AssertNotNil(t, m.Init(h.Ctx()))
+	testza.AssertNotNil(t, lakta.InitModule(h.Ctx(), m))
 }
 
 func TestModule_ConfigPath(t *testing.T) {
 	t.Parallel()
 	testza.AssertEqual(t, "modules.resilience.policy.default", policy.NewModule().ConfigPath())
 	testza.AssertEqual(t, "modules.resilience.policy.custom", policy.NewModule(policy.WithName("custom")).ConfigPath())
+}
+
+func TestModule_TwoInstancesInOneRuntime(t *testing.T) {
+	t.Parallel()
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	var names []string
+
+	err := lakta.NewRuntime(
+		policy.NewModule(policy.WithName("inbound")),
+		policy.NewModule(policy.WithName("outbound")),
+		lakta.Provide(func(instances lakta.Instances[*policy.Registry]) {
+			names = instances.Names()
+			cancel()
+		}),
+	).RunContext(ctx)
+
+	testza.AssertNoError(t, err)
+	testza.AssertEqual(t, []string{"inbound", "outbound"}, names)
 }

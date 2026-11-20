@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/MarvinJWendt/testza"
+	"github.com/Vilsol/lakta/pkg/lakta"
 )
 
 func TestProvenanceSnapshot(t *testing.T) {
@@ -27,7 +28,7 @@ func TestProvenanceSnapshot(t *testing.T) {
 		WithConfigName("lakta"),
 		WithArgs([]string{"--flagkey=flagval"}),
 	)
-	testza.AssertNil(t, m.Init(ctx))
+	testza.AssertNil(t, lakta.InitModule(ctx, m))
 
 	// A key present only in the merged koanf (set outside any layer) is default.
 	testza.AssertNil(t, m.koanf.Set("synthetic", "x"))

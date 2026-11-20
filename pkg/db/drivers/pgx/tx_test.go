@@ -25,7 +25,7 @@ func setupTxTest(t *testing.T) (context.Context, *pgxpool.Pool) {
 	h := testkit.NewHarness(t)
 	m := pkgpgx.NewModule(pkgpgx.WithDSN(dsn))
 
-	testza.AssertNil(t, m.Init(h.Ctx()))
+	testza.AssertNil(t, lakta.InitModule(h.Ctx(), m))
 	testza.AssertNil(t, m.StartAsync(h.Ctx()))
 	t.Cleanup(func() { _ = m.Shutdown(context.Background()) })
 
@@ -208,4 +208,72 @@ func TestWithNewTx_ForcesFreshTopLevel(t *testing.T) {
 
 	testza.AssertEqual(t, 0, poolCount(t, ctx, poolConn, 20)) // outer rolled back
 	testza.AssertEqual(t, 1, poolCount(t, ctx, poolConn, 21)) // new tx committed independently
+}
+
+// setupNamedTxTest wires one pgx module per name against a single Postgres
+// container, so instances are told apart by their transactions, not their data.
+func setupNamedTxTest(t *testing.T, names ...string) context.Context {
+	t.Helper()
+
+	dsn := startPostgresContainer(t)
+	h := testkit.NewHarness(t)
+
+	for _, name := range names {
+		m := pkgpgx.NewModule(pkgpgx.WithName(name), pkgpgx.WithDSN(dsn))
+		testza.AssertNil(t, lakta.InitModule(h.Ctx(), m))
+		testza.AssertNil(t, m.StartAsync(h.Ctx()))
+		t.Cleanup(func() { _ = m.Shutdown(context.Background()) })
+	}
+
+	_, err := pkgpgx.QNamed(h.Ctx(), names[0]).Exec(h.Ctx(), "CREATE TABLE items (id int PRIMARY KEY)")
+	testza.AssertNil(t, err)
+
+	return h.Ctx()
+}
+
+func namedCount(t *testing.T, ctx context.Context, name string) int {
+	t.Helper()
+	var n int
+	testza.AssertNil(t, pkgpgx.QNamed(ctx, name).QueryRow(ctx, "SELECT count(*) FROM items").Scan(&n))
+	return n
+}
+
+func TestWithTxNamed_ScopedToItsInstance(t *testing.T) {
+	t.Parallel()
+
+	ctx := setupNamedTxTest(t, "primary", "replica")
+	errRollback := errors.New("roll back")
+
+	err := pkgpgx.WithTxNamed(ctx, "replica", func(ctx context.Context) error {
+		_, err := pkgpgx.QNamed(ctx, "replica").Exec(ctx, "INSERT INTO items (id) VALUES (1)")
+		testza.AssertNil(t, err)
+
+		// The replica's tx sees its own write; the primary is not in it.
+		testza.AssertEqual(t, 1, namedCount(t, ctx, "replica"))
+		testza.AssertEqual(t, 0, namedCount(t, ctx, "primary"))
+
+		return errRollback
+	})
+	testza.AssertErrorIs(t, err, errRollback)
+	testza.AssertEqual(t, 0, namedCount(t, ctx, "replica"))
+}
+
+func TestWithTx_SharedWithNamedHelpersOfTheOnlyInstance(t *testing.T) {
+	t.Parallel()
+
+	ctx := setupNamedTxTest(t, "main")
+	errRollback := errors.New("roll back")
+
+	err := pkgpgx.WithTx(ctx, func(ctx context.Context) error {
+		_, err := pkgpgx.QNamed(ctx, "main").Exec(ctx, "INSERT INTO items (id) VALUES (1)")
+		testza.AssertNil(t, err)
+
+		var n int
+		testza.AssertNil(t, pkgpgx.Q(ctx).QueryRow(ctx, "SELECT count(*) FROM items").Scan(&n))
+		testza.AssertEqual(t, 1, n)
+
+		return errRollback
+	})
+	testza.AssertErrorIs(t, err, errRollback)
+	testza.AssertEqual(t, 0, namedCount(t, ctx, "main"))
 }

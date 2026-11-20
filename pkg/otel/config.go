@@ -5,8 +5,6 @@ import (
 	"time"
 
 	"github.com/Vilsol/lakta/pkg/config"
-	"github.com/knadh/koanf/v2"
-	"github.com/samber/oops"
 	"go.opentelemetry.io/otel/propagation"
 	sdklog "go.opentelemetry.io/otel/sdk/log"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
@@ -70,6 +68,13 @@ type Config struct {
 	// failures are logged and the app continues with noop providers.
 	Required bool `koanf:"required"`
 
+	// Global makes this instance set the process-wide OpenTelemetry tracer, meter
+	// and logger providers, propagator and error handler, which instrumentation
+	// reads when it is handed no provider. Only one instance in a runtime may
+	// claim them: set it to false on the others, which then serve their providers
+	// through DI only.
+	Global bool `koanf:"global"`
+
 	// Signals lists which telemetry signals to enable: "traces", "metrics", "logs".
 	Signals []string `koanf:"signals"`
 
@@ -107,6 +112,7 @@ func NewDefaultConfig() Config {
 		RuntimeInterval: time.Second,
 		Enabled:         true,
 		Required:        false,
+		Global:          true,
 		Signals:         []string{signalTraces, signalMetrics, signalLogs},
 		Propagators:     []propagation.TextMapPropagator{propagation.TraceContext{}, propagation.Baggage{}},
 	}
@@ -115,11 +121,6 @@ func NewDefaultConfig() Config {
 // NewConfig returns configuration with provided options based on defaults.
 func NewConfig(options ...Option) Config {
 	return config.Apply(NewDefaultConfig(), options...)
-}
-
-// LoadFromKoanf loads configuration from koanf instance at the given path.
-func (c *Config) LoadFromKoanf(k *koanf.Koanf, path string) error {
-	return oops.Wrapf(config.UnmarshalKoanf(c, k, path), "failed to unmarshal config")
 }
 
 // Option configures the Module.
@@ -193,6 +194,12 @@ func WithEnabled(enabled bool) Option {
 // WithRequired makes telemetry setup failures fatal instead of fail-open.
 func WithRequired(required bool) Option {
 	return func(m *Config) { m.Required = required }
+}
+
+// WithGlobal controls whether this instance sets the process-wide OpenTelemetry
+// state (default true). At most one instance in a runtime may.
+func WithGlobal(global bool) Option {
+	return func(m *Config) { m.Global = global }
 }
 
 // WithSignals sets which telemetry signals to enable ("traces", "metrics", "logs").

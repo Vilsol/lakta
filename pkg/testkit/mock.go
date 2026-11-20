@@ -123,7 +123,7 @@ func (m *MockProviderModule) Init(ctx context.Context) error {
 		zero := reflect.MakeFunc(reflect.FuncOf(nil, []reflect.Type{t}, false), func([]reflect.Value) []reflect.Value {
 			return []reflect.Value{reflect.Zero(t)}
 		})
-		if err := lakta.Provide(zero.Interface()).Init(ctx); err != nil {
+		if err := lakta.InitModule(ctx, lakta.Provide(zero.Interface())); err != nil {
 			return fmt.Errorf("%w", err)
 		}
 	}

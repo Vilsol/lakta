@@ -124,10 +124,10 @@ The client is lazy, so holding it does not require Temporal to be reachable at s
 
 ## Lazy connection and readiness
 
-`Init` never contacts Temporal: it builds a lazy client and checks the registrars on a throwaway worker. `Start` keeps trying to start the worker with backoff (1 s doubling to 30 s), so the service stays live while Temporal is down.
+`Init` never contacts Temporal: it builds a lazy client and checks the registrars on a throwaway worker. It takes `*slog.Logger`, the OpenTelemetry tracer and meter providers and `*health.Health` from DI when a module provides them. Without them it uses the context logger and the global providers, and registers no readiness check. `Start` keeps trying to start the worker with backoff (1 s doubling to 30 s), so the service stays live while Temporal is down.
 
-- Readiness (registered on `*health.Health` when present) passes only after the worker has started (which validates the namespace) and while periodic `CheckHealth` calls succeed.
-- Metrics: `temporal_worker_connected` (1/0) and `temporal_dial_failures`.
+- Readiness (registered on `*health.Health` when present, as `temporal-<instance>`) passes only after the worker has started (which validates the namespace) and while periodic `CheckHealth` calls succeed.
+- Metrics: `temporal_worker_connected` (1/0) and `temporal_dial_failures`. Both carry a `lakta.instance` attribute (`lakta.InstanceAttribute`) with the module's instance name, so several Temporal modules can be told apart.
 - `enabled: false` turns the worker off; `Start` then only waits for shutdown. The lazy `client.Client` is still registered, so modules and constructors that take it start normally, and it connects only if something uses it.
 - On shutdown the worker stops (finishing in-flight tasks within the deadline) before the client closes.
 

@@ -497,7 +497,7 @@
         },
         "enabled": {
           "type": "boolean",
-          "description": "enabled gates the whole module; when false Init/Start are no-ops. Default false"
+          "description": "enabled gates the whole module; when false the runtime skips it. Default false"
         },
         "endpoints": {
           "type": "object",
@@ -797,9 +797,9 @@
             "text"
           ]
         },
-        "global_default": {
+        "global": {
           "type": "boolean",
-          "description": "globalDefault indicates whether the logger should be set as the default globally",
+          "description": "global makes this instance's logger the process-wide slog default, which",
           "default": true
         },
         "level": {
@@ -858,6 +858,11 @@
           "additionalProperties": {
             "type": "string"
           }
+        },
+        "global": {
+          "type": "boolean",
+          "description": "global makes this instance set the process-wide OpenTelemetry tracer, meter",
+          "default": true
         },
         "headers": {
           "type": "object",

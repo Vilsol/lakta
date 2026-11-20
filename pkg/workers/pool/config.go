@@ -4,8 +4,6 @@ import (
 	"maps"
 
 	"github.com/Vilsol/lakta/pkg/config"
-	"github.com/knadh/koanf/v2"
-	"github.com/samber/oops"
 )
 
 // Config represents configuration for the worker pool [Module]
@@ -32,11 +30,6 @@ func NewDefaultConfig() Config {
 // NewConfig returns configuration with provided options based on defaults.
 func NewConfig(options ...Option) Config {
 	return config.Apply(NewDefaultConfig(), options...)
-}
-
-// LoadFromKoanf loads configuration from koanf instance at the given path.
-func (c *Config) LoadFromKoanf(k *koanf.Koanf, path string) error {
-	return oops.Wrapf(config.UnmarshalKoanf(c, k, path), "failed to unmarshal config")
 }
 
 // MergedPools combines code-registered and config-defined pools; config wins

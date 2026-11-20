@@ -126,6 +126,19 @@ policy.NewModule(
 )
 ```
 
+## Metrics
+
+The module creates its instruments on the `metric.MeterProvider` from DI, or on the global provider when no module provides one.
+
+| Metric | Type | Attributes |
+|--------|------|------------|
+| `resilience.shed.total` | counter | `policy`, `primitive` (`adaptive_limiter` or `bulkhead`), `lakta.instance` |
+| `resilience.hedge.total` | counter | `policy`, `lakta.instance` |
+| `resilience.limit` | gauge | `policy`, `lakta.instance` |
+| `resilience.inflight` | gauge | `policy`, `lakta.instance` |
+
+`lakta.instance` (`lakta.InstanceAttribute`) is the module's instance name, so two policy modules with a policy of the same name stay apart. Only policies defined in config are instrumented, and the two gauges exist for policies with an `adaptive_limiter`.
+
 ## Configuration Reference
 
 <ModuleConfig category="resilience" type="policy" />

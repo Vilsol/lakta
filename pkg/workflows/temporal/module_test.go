@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/MarvinJWendt/testza"
+	"github.com/Vilsol/lakta/pkg/lakta"
 	"github.com/Vilsol/lakta/pkg/testkit"
 	pkgtemporal "github.com/Vilsol/lakta/pkg/workflows/temporal"
 )
@@ -26,5 +27,5 @@ func TestTemporalModule_Init_RequiresTaskQueue(t *testing.T) {
 
 	h := testkit.NewHarness(t)
 	m := pkgtemporal.NewModule()
-	testza.AssertNotNil(t, m.Init(h.Ctx()))
+	testza.AssertNotNil(t, lakta.InitModule(h.Ctx(), m))
 }

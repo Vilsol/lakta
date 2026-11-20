@@ -6,7 +6,6 @@ import (
 	"log/slog"
 	"net"
 	"net/netip"
-	"reflect"
 	"sync"
 
 	"github.com/Vilsol/lakta/pkg/config"
@@ -17,14 +16,13 @@ import (
 	"github.com/gofiber/fiber/v3/middleware/adaptor"
 	"github.com/gofiber/fiber/v3/middleware/recover"
 	"github.com/hellofresh/health-go/v5"
-	"github.com/knadh/koanf/v2"
 	"github.com/samber/oops"
 	"golang.org/x/sync/errgroup"
 )
 
 // Module manages a Fiber HTTP server lifecycle.
 type Module struct {
-	lakta.NamedBase
+	config.Base[Config]
 	lakta.SyncCtx
 
 	config Config
@@ -32,6 +30,7 @@ type Module struct {
 	server   *fiber.App
 	addrPort netip.AddrPort
 	routes   *RoutesRegistry
+	health   *health.Health
 
 	mu       sync.Mutex
 	listener net.Listener
@@ -39,32 +38,20 @@ type Module struct {
 
 // NewModule creates a new Fiber HTTP server module with the given options.
 func NewModule(options ...Option) *Module {
-	cfg := NewConfig(options...)
-	return &Module{
-		NamedBase: lakta.NewNamedBase(cfg.Name),
-		config:    cfg,
-	}
+	m := &Module{config: NewConfig(options...)}
+	m.Base = config.NewBase(config.CategoryHTTP, "fiber", m.config.Name, &m.config)
+
+	return m
 }
 
-// ConfigPath returns the koanf path for this module's configuration.
-func (m *Module) ConfigPath() string {
-	return config.ModulePath(config.CategoryHTTP, "fiber", m.config.Name)
-}
+// Constructors returns the routers, whose parameters the runtime resolves
+// before Init.
+func (m *Module) Constructors() []lakta.Constructor { return m.config.Routers }
 
-// LoadConfig loads configuration from koanf.
-func (m *Module) LoadConfig(k *koanf.Koanf) error {
-	return m.config.LoadFromKoanf(k, m.ConfigPath())
-}
-
-// DescribeConfig returns the config loaded from k without changing the module.
-func (m *Module) DescribeConfig(k *koanf.Koanf) (any, error) {
-	cfg := m.config
-	err := cfg.LoadFromKoanf(k, m.ConfigPath())
-	return cfg, err
-}
-
-// Init loads configuration, creates the Fiber app, and registers middleware and routes.
-func (m *Module) Init(ctx context.Context) error {
+// Init creates the Fiber app and registers middleware and routes. The first
+// fiber instance to init provides the shared *RoutesRegistry; later instances
+// return nil and join it.
+func (m *Module) Init(ctx context.Context, h lakta.Optional[*health.Health]) (*RoutesRegistry, error) {
 	app := fiber.New(m.config.ToFiberConfig())
 
 	app.Hooks().OnPreStartupMessage(func(msgData *fiber.PreStartupMessageData) error {
@@ -82,32 +69,29 @@ func (m *Module) Init(ctx context.Context) error {
 
 	for _, router := range m.config.Routers {
 		if _, err := router.Call(ctx, app); err != nil {
-			return oops.Wrapf(err, "failed to register routes")
+			return nil, oops.Wrapf(err, "failed to register routes")
 		}
 	}
 
 	m.server = app
-
-	// Provide-if-absent a single shared routes registry: a type can only be
-	// provided once, so the first fiber instance to init seeds the one
-	// registry and every instance appends its snapshot at Start. Guarded for
-	// bare test contexts that carry no injector.
-	if lakta.HasInjector(ctx) {
-		reg, regErr := lakta.Invoke[*RoutesRegistry](ctx)
-		if regErr != nil {
-			reg = NewRoutesRegistry()
-			lakta.ProvideValue(ctx, reg)
-		}
-		m.routes = reg
-	}
+	m.health, _ = h.Get()
 
 	addrPort, err := m.config.AddrPort()
 	if err != nil {
-		return oops.Wrapf(err, "failed to parse host address")
+		return nil, oops.Wrapf(err, "failed to parse host address")
 	}
 	m.addrPort = addrPort
 
-	return nil
+	// Looked up here instead of taken as a parameter: every fiber instance
+	// declares the registry, so depending on it would make two of them a cycle.
+	if shared, sharedErr := lakta.Invoke[*RoutesRegistry](ctx); sharedErr == nil {
+		m.routes = shared
+		return nil, nil // a nil result declines to provide a second registry
+	}
+
+	m.routes = NewRoutesRegistry()
+
+	return m.routes, nil
 }
 
 // joinRuntimeContext extends the request context with the runtime one, so DI
@@ -131,11 +115,10 @@ func (m *Module) joinRuntimeContext(c fiber.Ctx) error {
 // Start begins listening and serving HTTP requests.
 func (m *Module) Start(ctx context.Context) error {
 	if m.config.HealthPath != "" {
-		h, err := lakta.Invoke[*health.Health](ctx)
-		if err != nil {
-			return oops.Wrapf(err, "failed to get health instance")
+		if m.health == nil {
+			return oops.Errorf("failed to get health instance: health_path is set but no *health.Health is provided")
 		}
-		m.server.Get(m.config.HealthPath, adaptor.HTTPHandlerFunc(h.HandlerFunc))
+		m.server.Get(m.config.HealthPath, adaptor.HTTPHandlerFunc(m.health.HandlerFunc))
 	}
 
 	// Routes are fully registered by now; publish this instance's snapshot to
@@ -189,14 +172,6 @@ func (m *Module) Start(ctx context.Context) error {
 	}
 
 	return nil
-}
-
-// Dependencies declares what this module needs from DI before Init: whatever
-// its routers take as parameters, and optionally the config.
-func (m *Module) Dependencies() ([]reflect.Type, []reflect.Type) {
-	return lakta.DependenciesOf(m.config.Routers...), []reflect.Type{
-		reflect.TypeFor[*koanf.Koanf](),
-	}
 }
 
 // Shutdown gracefully drains in-flight requests, honoring the context deadline.

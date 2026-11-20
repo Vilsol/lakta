@@ -19,8 +19,6 @@ var (
 	_ lakta.Module       = (*Module)(nil)
 	_ lakta.Configurable = (*Module)(nil)
 	_ lakta.NamedModule  = (*Module)(nil)
-	_ lakta.Dependent    = (*Module)(nil)
-	_ lakta.Provider     = (*Module)(nil)
 )
 
 func TestBuildInfoAttrs_VCSPresentInGitRepo(t *testing.T) {
@@ -68,7 +66,7 @@ func TestInit_FailOpenWhenSetupErrorsAndNotRequired(t *testing.T) {
 		}),
 	)
 
-	testza.AssertNoError(t, m.Init(h.Ctx()))
+	testza.AssertNoError(t, lakta.InitModule(h.Ctx(), m))
 }
 
 func TestInit_FatalWhenSetupErrorsAndRequired(t *testing.T) {
@@ -82,7 +80,7 @@ func TestInit_FatalWhenSetupErrorsAndRequired(t *testing.T) {
 		}),
 	)
 
-	testza.AssertNotNil(t, m.Init(h.Ctx()))
+	testza.AssertNotNil(t, lakta.InitModule(h.Ctx(), m))
 }
 
 //nolint:paralleltest // real setupOTelSDK mutates global OTel state; runs serially
@@ -94,7 +92,7 @@ func TestInit_RegistersRealProvidersInDI(t *testing.T) {
 		WithTraceExporter(tracetest.NewInMemoryExporter()),
 	)
 
-	testza.AssertNil(t, m.Init(h.Ctx()))
+	testza.AssertNil(t, lakta.InitModule(h.Ctx(), m))
 	t.Cleanup(func() { _ = m.Shutdown(context.Background()) })
 
 	// The enabled signal registers the real SDK tracer provider...

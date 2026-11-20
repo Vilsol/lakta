@@ -41,6 +41,7 @@ const (
 	StateStarted                        // Start/StartAsync goroutine entered
 	StateStopped                        // Shutdown returned
 	StateFailed                         // Init returned an error
+	StateDisabled                       // switched off by config; never initialized
 )
 
 func (s ModuleState) String() string {
@@ -53,6 +54,8 @@ func (s ModuleState) String() string {
 		return "stopped"
 	case StateFailed:
 		return "failed"
+	case StateDisabled:
+		return "disabled"
 	case StatePending:
 		return "pending"
 	default:
@@ -113,6 +116,18 @@ func (ri *RuntimeInfo) setState(order int, s ModuleState) {
 		return
 	}
 	ri.modules[order].State = s
+}
+
+// disabled reports whether the module at order was switched off by config.
+func (ri *RuntimeInfo) disabled(order int) bool {
+	if ri == nil {
+		return false
+	}
+
+	ri.mu.Lock()
+	defer ri.mu.Unlock()
+
+	return order >= 0 && order < len(ri.modules) && ri.modules[order].State == StateDisabled
 }
 
 // setInitDuration records how long the module at order took to Init.

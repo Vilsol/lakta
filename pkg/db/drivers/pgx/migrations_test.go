@@ -136,7 +136,7 @@ func TestMigrations_RunOnStartOffByDefault(t *testing.T) {
 	h := testkit.NewHarness(t)
 	m := pkgpgx.NewModule(pkgpgx.WithDSN(dsn), pkgpgx.WithMigrations(fsys))
 
-	testza.AssertNil(t, m.Init(h.Ctx()))
+	testza.AssertNil(t, lakta.InitModule(h.Ctx(), m))
 	testza.AssertNil(t, m.StartAsync(h.Ctx()))
 	t.Cleanup(func() { _ = m.Shutdown(context.Background()) })
 
@@ -170,7 +170,7 @@ func TestMigrations_RunOnStartOn(t *testing.T) {
 		pkgpgx.WithHealthCheck(true),
 	)
 
-	testza.AssertNil(t, m.Init(h.Ctx()))
+	testza.AssertNil(t, lakta.InitModule(h.Ctx(), m))
 	testza.AssertNil(t, m.StartAsync(h.Ctx()))
 	t.Cleanup(func() { _ = m.Shutdown(context.Background()) })
 
@@ -270,7 +270,7 @@ func TestMigrations_NilFSStartAsync(t *testing.T) {
 	h := testkit.NewHarness(t)
 	m := pkgpgx.NewModule(pkgpgx.WithDSN(dsn), pkgpgx.WithMigrationsRunOnStart(true))
 
-	testza.AssertNil(t, m.Init(h.Ctx()))
+	testza.AssertNil(t, lakta.InitModule(h.Ctx(), m))
 	testza.AssertNil(t, m.StartAsync(h.Ctx()))
 	t.Cleanup(func() { _ = m.Shutdown(context.Background()) })
 

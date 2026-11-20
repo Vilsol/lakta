@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/MarvinJWendt/testza"
+	"github.com/Vilsol/lakta/pkg/lakta"
 	"github.com/Vilsol/lakta/pkg/testkit"
 )
 
@@ -18,7 +19,7 @@ func TestLevelControllerSetLevelLetsDebugPass(t *testing.T) {
 	h = testkit.WithValue[slog.Handler](h, upstream)
 
 	m := NewModule()
-	testza.AssertNil(t, m.Init(h.Ctx()))
+	testza.AssertNil(t, lakta.InitModule(h.Ctx(), m))
 
 	var pcs [1]uintptr
 	runtime.Callers(1, pcs[:])
@@ -43,7 +44,7 @@ func TestLevelControllerPreservesPerPackageRules(t *testing.T) {
 
 	pkg := laktaModule + "/pkg/logging/slog"
 	m := NewModule(WithLevel(levelError), WithLevels(map[string]string{pkg: levelDebug}))
-	testza.AssertNil(t, m.Init(h.Ctx()))
+	testza.AssertNil(t, lakta.InitModule(h.Ctx(), m))
 
 	// Change the default level; the per-package debug override must survive.
 	m.SetLevel(slog.LevelWarn)

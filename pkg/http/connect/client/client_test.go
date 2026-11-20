@@ -98,7 +98,7 @@ func (e *env) client(t *testing.T, opts ...connectclient.Option) *connectclient.
 	}, opts...)
 	m := connectclient.NewModule(opts...)
 	h := testkit.NewHarness(t)
-	testza.AssertNil(t, m.Init(h.Ctx()))
+	testza.AssertNil(t, lakta.InitModule(h.Ctx(), m))
 	return m.Client()
 }
 
@@ -225,7 +225,7 @@ func TestInit_TLSProviderRequiresHTTPS(t *testing.T) {
 		connectclient.WithBaseURL("http://dbsvc.errs.svc:8080"),
 		connectclient.WithTLSProvider(func(context.Context) (*tls.Config, error) { return &tls.Config{MinVersion: tls.VersionTLS12}, nil }),
 	)
-	testza.AssertNotNil(t, m.Init(testkit.NewHarness(t).Ctx()), "a bearer token must never go out over plain HTTP")
+	testza.AssertNotNil(t, lakta.InitModule(testkit.NewHarness(t).Ctx(), m), "a bearer token must never go out over plain HTTP")
 }
 
 func TestInit_ProductionRequiresTLS(t *testing.T) {
@@ -233,7 +233,7 @@ func TestInit_ProductionRequiresTLS(t *testing.T) {
 	h := testkit.NewHarness(t)
 	lakta.ProvideValue(h.Ctx(), config.Profile("prod"))
 	m := connectclient.NewModule(connectclient.WithBaseURL("https://dbsvc.errs.svc:8080"))
-	testza.AssertNotNil(t, m.Init(h.Ctx()))
+	testza.AssertNotNil(t, lakta.InitModule(h.Ctx(), m))
 }
 
 func TestAsService_TokenEndpointHangBounded(t *testing.T) {
@@ -303,4 +303,36 @@ func TestStream_DeadlineCappedAtMax(t *testing.T) {
 	ms, err := strconv.Atoi(e.down.last().Get("Connect-Timeout-Ms"))
 	testza.AssertNil(t, err)
 	testza.AssertTrue(t, ms > 0 && ms <= 2000, ms)
+}
+
+func TestTwoInstances_ResolveByName(t *testing.T) {
+	t.Parallel()
+
+	users := connectclient.NewModule(connectclient.WithName("users"), connectclient.WithBaseURL("http://users.test"))
+	billing := connectclient.NewModule(connectclient.WithName("billing"), connectclient.WithBaseURL("http://billing.test"))
+
+	h := testkit.NewHarness(t)
+	lakta.ProvideValue(h.Ctx(), config.Profile("test"))
+
+	ctx, cancel := context.WithCancel(h.Ctx())
+	defer cancel()
+
+	var clients lakta.Instances[*connectclient.Client]
+	probe := testkit.NewMockModule()
+	probe.OnInit = func(ctx context.Context) error {
+		var err error
+		clients, err = lakta.Invoke[lakta.Instances[*connectclient.Client]](ctx)
+		testza.AssertNil(t, err)
+		cancel() // nothing blocks in Start, so this ends the run once every module is up
+		return nil
+	}
+
+	testza.AssertNil(t, lakta.NewRuntime(users, billing, probe).RunContext(ctx))
+	testza.AssertEqual(t, []string{"billing", "users"}, clients.Names())
+
+	for name, m := range map[string]*connectclient.Module{"users": users, "billing": billing} {
+		got, err := clients.Get(name)
+		testza.AssertNil(t, err)
+		testza.AssertTrue(t, got == m.Client())
+	}
 }

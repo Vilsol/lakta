@@ -7,7 +7,6 @@ require (
 	github.com/Vilsol/lakta v0.5.1
 	github.com/Vilsol/lakta/pkg/testkit v0.5.1
 	github.com/hellofresh/health-go/v5 v5.5.5
-	github.com/knadh/koanf/v2 v2.3.5
 	github.com/samber/oops v1.23.0
 )
 
@@ -32,6 +31,7 @@ require (
 	github.com/knadh/koanf/providers/env/v2 v2.0.0 // indirect
 	github.com/knadh/koanf/providers/file v1.2.1 // indirect
 	github.com/knadh/koanf/providers/posflag v1.0.1 // indirect
+	github.com/knadh/koanf/v2 v2.3.5 // indirect
 	github.com/lithammer/fuzzysearch v1.1.8 // indirect
 	github.com/mattn/go-runewidth v0.0.23 // indirect
 	github.com/mitchellh/copystructure v1.2.0 // indirect

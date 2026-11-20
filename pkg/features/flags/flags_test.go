@@ -30,7 +30,7 @@ func setup(t *testing.T, data map[string]any) (context.Context, *flags.Flags, *f
 	h := testkit.NewHarness(t)
 	m := flags.NewModule()
 	testza.AssertNoError(t, m.LoadConfig(loadKoanf(t, data)))
-	testza.AssertNoError(t, m.Init(h.Ctx()))
+	testza.AssertNoError(t, lakta.InitModule(h.Ctx(), m))
 
 	f, err := lakta.Invoke[*flags.Flags](h.Ctx())
 	testza.AssertNoError(t, err)
@@ -194,7 +194,7 @@ func TestModule_InitFailsOnInvalidRollout(t *testing.T) {
 		prefix + "bad.rollout": 101,
 	})))
 
-	testza.AssertNotNil(t, m.Init(h.Ctx()))
+	testza.AssertNotNil(t, lakta.InitModule(h.Ctx(), m))
 }
 
 func TestModule_InitFailsOnObjectWithoutValue(t *testing.T) {
@@ -205,7 +205,7 @@ func TestModule_InitFailsOnObjectWithoutValue(t *testing.T) {
 		prefix + "bad.rollout": 50,
 	})))
 
-	testza.AssertNotNil(t, m.Init(h.Ctx()))
+	testza.AssertNotNil(t, lakta.InitModule(h.Ctx(), m))
 }
 
 func TestModule_ConfigPath(t *testing.T) {
@@ -218,9 +218,30 @@ func TestModule_ProvidesDeclaresFlagsType(t *testing.T) {
 	t.Parallel()
 	h := testkit.NewHarness(t)
 	m := flags.NewModule()
-	testza.AssertNoError(t, m.Init(h.Ctx()))
+	testza.AssertNoError(t, lakta.InitModule(h.Ctx(), m))
 
 	f, err := lakta.Invoke[*flags.Flags](h.Ctx())
 	testza.AssertNoError(t, err)
 	testza.AssertNotNil(t, f)
+}
+
+func TestModule_TwoInstancesInOneRuntime(t *testing.T) {
+	t.Parallel()
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	var names []string
+
+	err := lakta.NewRuntime(
+		flags.NewModule(flags.WithName("product")),
+		flags.NewModule(flags.WithName("ops")),
+		lakta.Provide(func(instances lakta.Instances[*flags.Flags]) {
+			names = instances.Names()
+			cancel()
+		}),
+	).RunContext(ctx)
+
+	testza.AssertNoError(t, err)
+	testza.AssertEqual(t, []string{"ops", "product"}, names)
 }

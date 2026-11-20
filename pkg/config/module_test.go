@@ -4,7 +4,6 @@ import (
 	"context"
 	"os"
 	"path/filepath"
-	"reflect"
 	"testing"
 
 	"github.com/MarvinJWendt/testza"
@@ -12,10 +11,7 @@ import (
 	"github.com/knadh/koanf/v2"
 )
 
-var (
-	_ lakta.Module   = (*Module)(nil)
-	_ lakta.Provider = (*Module)(nil)
-)
+var _ lakta.Module = (*Module)(nil)
 
 func setupModuleCtx(t *testing.T) context.Context {
 	t.Helper()
@@ -28,7 +24,7 @@ func TestConfigModule_ProvidesKoanf(t *testing.T) {
 	ctx := setupModuleCtx(t)
 	m := NewModule(WithConfigDirs("/nonexistent"))
 
-	testza.AssertNil(t, m.Init(ctx))
+	testza.AssertNil(t, lakta.InitModule(ctx, m))
 
 	k, err := lakta.Invoke[*koanf.Koanf](ctx)
 	testza.AssertNil(t, err)
@@ -41,7 +37,7 @@ func TestConfigModule_ProvidesReloadNotifier(t *testing.T) {
 	ctx := setupModuleCtx(t)
 	m := NewModule(WithConfigDirs("/nonexistent"))
 
-	testza.AssertNil(t, m.Init(ctx))
+	testza.AssertNil(t, lakta.InitModule(ctx, m))
 
 	n, err := lakta.Invoke[ReloadNotifier](ctx)
 	testza.AssertNil(t, err)
@@ -55,7 +51,7 @@ func TestConfigModule_EnvVarOverride(t *testing.T) {
 	ctx := setupModuleCtx(t)
 	m := NewModule(WithConfigDirs("/nonexistent"), WithEnvPrefix("LAKTATEST_"))
 
-	testza.AssertNil(t, m.Init(ctx))
+	testza.AssertNil(t, lakta.InitModule(ctx, m))
 
 	k, err := lakta.Invoke[*koanf.Koanf](ctx)
 	testza.AssertNil(t, err)
@@ -71,7 +67,7 @@ func TestConfigModule_EnvVarSnakeCaseField(t *testing.T) {
 	ctx := setupModuleCtx(t)
 	m := NewModule(WithConfigDirs("/nonexistent"), WithEnvPrefix("LAKTATESTSNAKE_"))
 
-	testza.AssertNil(t, m.Init(ctx))
+	testza.AssertNil(t, lakta.InitModule(ctx, m))
 
 	k, err := lakta.Invoke[*koanf.Koanf](ctx)
 	testza.AssertNil(t, err)
@@ -92,7 +88,7 @@ func TestConfigModule_CLIFlagOverride(t *testing.T) {
 		WithArgs([]string{"--some.key=override"}),
 	)
 
-	testza.AssertNil(t, m.Init(ctx))
+	testza.AssertNil(t, lakta.InitModule(ctx, m))
 
 	k, err := lakta.Invoke[*koanf.Koanf](ctx)
 	testza.AssertNil(t, err)
@@ -105,7 +101,7 @@ func TestConfigModule_NoConfigFilesOK(t *testing.T) {
 	ctx := setupModuleCtx(t)
 	m := NewModule(WithConfigDirs("/nonexistent/path/that/does/not/exist"))
 
-	testza.AssertNil(t, m.Init(ctx))
+	testza.AssertNil(t, lakta.InitModule(ctx, m))
 }
 
 func TestConfigModule_ReloadFiresCallbacks(t *testing.T) {
@@ -113,7 +109,7 @@ func TestConfigModule_ReloadFiresCallbacks(t *testing.T) {
 
 	ctx := setupModuleCtx(t)
 	m := NewModule(WithConfigDirs("/nonexistent"))
-	testza.AssertNil(t, m.Init(ctx))
+	testza.AssertNil(t, lakta.InitModule(ctx, m))
 
 	var received *koanf.Koanf
 	m.OnReload(func(k *koanf.Koanf) {
@@ -130,7 +126,7 @@ func TestConfigModule_ReloadUpdatesKoanf(t *testing.T) {
 	ctx := setupModuleCtx(t)
 	m := NewModule(WithConfigDirs("/nonexistent"), WithEnvPrefix("LAKTATESTNOTSET_"))
 
-	testza.AssertNil(t, m.Init(ctx))
+	testza.AssertNil(t, lakta.InitModule(ctx, m))
 
 	original := m.Koanf()
 	testza.AssertNil(t, m.reload())
@@ -195,13 +191,25 @@ func TestParseFlag_NoEquals(t *testing.T) {
 func TestConfigModule_Provides(t *testing.T) {
 	t.Parallel()
 
-	m := NewModule()
-	types := m.Provides()
-	testza.AssertEqual(t, 4, len(types))
-	testza.AssertTrue(t, types[0] == reflect.TypeFor[*koanf.Koanf]())
-	testza.AssertTrue(t, types[1] == reflect.TypeFor[ReloadNotifier]())
-	testza.AssertTrue(t, types[2] == reflect.TypeFor[*Module]())
-	testza.AssertTrue(t, types[3] == reflect.TypeFor[Profile]())
+	ctx := setupModuleCtx(t)
+	m := NewModule(WithConfigDirs("/nonexistent"), WithProfile("staging"))
+	testza.AssertNil(t, lakta.InitModule(ctx, m))
+
+	k, err := lakta.Invoke[*koanf.Koanf](ctx)
+	testza.AssertNil(t, err)
+	testza.AssertTrue(t, k == m.Koanf())
+
+	notifier, err := lakta.Invoke[ReloadNotifier](ctx)
+	testza.AssertNil(t, err)
+	testza.AssertTrue(t, notifier == ReloadNotifier(m))
+
+	self, err := lakta.Invoke[*Module](ctx)
+	testza.AssertNil(t, err)
+	testza.AssertTrue(t, self == m)
+
+	profile, err := lakta.Invoke[Profile](ctx)
+	testza.AssertNil(t, err)
+	testza.AssertEqual(t, Profile("staging"), profile)
 }
 
 func TestUnmarshalKoanf(t *testing.T) {
@@ -228,7 +236,7 @@ func TestConfigModule_LoadsYAMLFile(t *testing.T) {
 
 	ctx := setupModuleCtx(t)
 	m := NewModule(WithConfigDirs(dir))
-	testza.AssertNil(t, m.Init(ctx))
+	testza.AssertNil(t, lakta.InitModule(ctx, m))
 
 	k, err := lakta.Invoke[*koanf.Koanf](ctx)
 	testza.AssertNil(t, err)
@@ -243,7 +251,7 @@ func TestConfigModule_LoadsJSONFile(t *testing.T) {
 
 	ctx := setupModuleCtx(t)
 	m := NewModule(WithConfigDirs(dir))
-	testza.AssertNil(t, m.Init(ctx))
+	testza.AssertNil(t, lakta.InitModule(ctx, m))
 
 	k, err := lakta.Invoke[*koanf.Koanf](ctx)
 	testza.AssertNil(t, err)
@@ -258,7 +266,7 @@ func TestConfigModule_LoadsTOMLFile(t *testing.T) {
 
 	ctx := setupModuleCtx(t)
 	m := NewModule(WithConfigDirs(dir))
-	testza.AssertNil(t, m.Init(ctx))
+	testza.AssertNil(t, lakta.InitModule(ctx, m))
 
 	k, err := lakta.Invoke[*koanf.Koanf](ctx)
 	testza.AssertNil(t, err)
@@ -273,7 +281,7 @@ func TestConfigModule_InvalidConfigFileReturnsError(t *testing.T) {
 
 	ctx := setupModuleCtx(t)
 	m := NewModule(WithConfigDirs(dir))
-	testza.AssertNotNil(t, m.Init(ctx))
+	testza.AssertNotNil(t, lakta.InitModule(ctx, m))
 }
 
 func TestConfigModule_Reload_FileGoneReturnsError(t *testing.T) {
@@ -285,7 +293,7 @@ func TestConfigModule_Reload_FileGoneReturnsError(t *testing.T) {
 
 	ctx := setupModuleCtx(t)
 	m := NewModule(WithConfigDirs(dir))
-	testza.AssertNil(t, m.Init(ctx))
+	testza.AssertNil(t, lakta.InitModule(ctx, m))
 
 	testza.AssertNil(t, os.Remove(cfgPath))
 	testza.AssertNotNil(t, m.reload())
@@ -301,7 +309,7 @@ func TestConfigModule_Reload_WithCLIFlags(t *testing.T) {
 		WithEnvPrefix("LAKTATESTFLAGR_"),
 		WithArgs([]string{"--key=override"}),
 	)
-	testza.AssertNil(t, m.Init(ctx))
+	testza.AssertNil(t, lakta.InitModule(ctx, m))
 	testza.AssertNil(t, m.reload())
 
 	testza.AssertEqual(t, "override", m.Koanf().String("key"))
@@ -317,7 +325,7 @@ func TestConfigModule_CLIFlags_UnknownFlagPath(t *testing.T) {
 		WithConfigDirs("/nonexistent"),
 		WithArgs([]string{"--", "--unregistered.key=injected"}),
 	)
-	testza.AssertNil(t, m.Init(ctx))
+	testza.AssertNil(t, lakta.InitModule(ctx, m))
 
 	k, err := lakta.Invoke[*koanf.Koanf](ctx)
 	testza.AssertNil(t, err)
@@ -333,7 +341,7 @@ func TestConfigModule_CLIFlags_IntType(t *testing.T) {
 
 	ctx := setupModuleCtx(t)
 	m := NewModule(WithConfigDirs(dir), WithArgs([]string{"--workers=8"}))
-	testza.AssertNil(t, m.Init(ctx))
+	testza.AssertNil(t, lakta.InitModule(ctx, m))
 
 	k, err := lakta.Invoke[*koanf.Koanf](ctx)
 	testza.AssertNil(t, err)
@@ -348,7 +356,7 @@ func TestConfigModule_CLIFlags_BoolType(t *testing.T) {
 
 	ctx := setupModuleCtx(t)
 	m := NewModule(WithConfigDirs(dir), WithArgs([]string{"--debug=true"}))
-	testza.AssertNil(t, m.Init(ctx))
+	testza.AssertNil(t, lakta.InitModule(ctx, m))
 
 	k, err := lakta.Invoke[*koanf.Koanf](ctx)
 	testza.AssertNil(t, err)

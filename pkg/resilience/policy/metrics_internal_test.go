@@ -6,7 +6,6 @@ import (
 
 	"github.com/MarvinJWendt/testza"
 	"github.com/failsafe-go/failsafe-go"
-	"go.opentelemetry.io/otel"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 )
@@ -45,15 +44,12 @@ func int64Gauge(agg metricdata.Aggregation) int64 {
 	return g.DataPoints[0].Value
 }
 
-//nolint:paralleltest // mutates the global otel MeterProvider; must not run beside parallel tests
 func TestPolicyMetrics_ShedAndGauges(t *testing.T) {
+	t.Parallel()
 	reader := sdkmetric.NewManualReader()
 	mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
-	prev := otel.GetMeterProvider()
-	otel.SetMeterProvider(mp)
-	t.Cleanup(func() { otel.SetMeterProvider(prev) })
 
-	pm := newPolicyMetrics()
+	pm := newPolicyMetrics("default", mp)
 	testza.AssertNotNil(t, pm)
 
 	pc := PolicyConfig{AdaptiveLimiter: &AdaptiveLimiterConfig{Min: 1, Max: 1, Initial: 1}}

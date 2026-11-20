@@ -11,16 +11,17 @@ import (
 	"github.com/MarvinJWendt/testza"
 	"github.com/Vilsol/lakta/pkg/lakta"
 	"github.com/Vilsol/lakta/pkg/testkit"
+	"github.com/hellofresh/health-go/v5"
 	"go.temporal.io/sdk/client"
 	"go.temporal.io/sdk/worker"
 )
 
 var (
-	_ lakta.SyncModule   = (*Module)(nil)
-	_ lakta.Configurable = (*Module)(nil)
-	_ lakta.NamedModule  = (*Module)(nil)
-	_ lakta.Provider     = (*Module)(nil)
-	_ lakta.Dependent    = (*Module)(nil)
+	_ lakta.SyncModule        = (*Module)(nil)
+	_ lakta.Configurable      = (*Module)(nil)
+	_ lakta.NamedModule       = (*Module)(nil)
+	_ lakta.Provider          = (*Module)(nil)
+	_ lakta.ConstructorHolder = (*Module)(nil)
 )
 
 type fakeWorker struct{ stopped atomic.Bool }
@@ -50,7 +51,7 @@ func TestInit_DoesNotDial(t *testing.T) {
 	m := NewModule(WithTarget("127.0.0.1:1"), WithTaskQueue("q"))
 
 	start := time.Now()
-	testza.AssertNil(t, m.Init(h.Ctx()))
+	testza.AssertNil(t, lakta.InitModule(h.Ctx(), m))
 	testza.AssertTrue(t, time.Since(start) < time.Second)
 	testza.AssertNotNil(t, m.client)
 	testza.AssertNil(t, m.Shutdown(context.Background()))
@@ -62,14 +63,14 @@ func TestInit_RegistrarErrorFails(t *testing.T) {
 	m := NewModule(WithTarget("127.0.0.1:1"), WithTaskQueue("q"), WithRegistrar(func(context.Context, worker.Worker) error {
 		return errors.New("bad registration")
 	}))
-	testza.AssertNotNil(t, m.Init(h.Ctx()))
+	testza.AssertNotNil(t, lakta.InitModule(h.Ctx(), m))
 }
 
 func TestStart_RetriesUntilWorkerStartsThenReadyFollowsHealth(t *testing.T) {
 	t.Parallel()
 	h := testkit.NewHarness(t)
 	m := NewModule(WithTarget("127.0.0.1:1"), WithTaskQueue("q"), withHealthInterval(20*time.Millisecond), withBackoff(10*time.Millisecond))
-	testza.AssertNil(t, m.Init(h.Ctx()))
+	testza.AssertNil(t, lakta.InitModule(h.Ctx(), m))
 
 	var attempts atomic.Int32
 	var healthy atomic.Bool
@@ -111,7 +112,7 @@ func TestStart_DisabledBlocksUntilCancelled(t *testing.T) {
 	t.Parallel()
 	h := testkit.NewHarness(t)
 	m := NewModule(WithEnabled(false))
-	testza.AssertNil(t, m.Init(h.Ctx()))
+	testza.AssertNil(t, lakta.InitModule(h.Ctx(), m))
 
 	ctx, cancel := context.WithCancel(h.Ctx())
 	done := make(chan error, 1)
@@ -131,7 +132,7 @@ func TestShutdown_WithoutStartDoesNotHang(t *testing.T) {
 	t.Parallel()
 	h := testkit.NewHarness(t)
 	m := NewModule(WithTarget("127.0.0.1:1"), WithTaskQueue("q"))
-	testza.AssertNil(t, m.Init(h.Ctx()))
+	testza.AssertNil(t, lakta.InitModule(h.Ctx(), m))
 
 	start := time.Now()
 	testza.AssertNil(t, m.Shutdown(context.Background()))
@@ -142,7 +143,7 @@ func TestStart_FatalWorkerErrorMakesNotReadyAndRestarts(t *testing.T) {
 	t.Parallel()
 	h := testkit.NewHarness(t)
 	m := NewModule(WithTarget("127.0.0.1:1"), WithTaskQueue("q"), withHealthInterval(20*time.Millisecond), withBackoff(10*time.Millisecond))
-	testza.AssertNil(t, m.Init(h.Ctx()))
+	testza.AssertNil(t, lakta.InitModule(h.Ctx(), m))
 
 	var attempts atomic.Int32
 	fatal := make(chan func(error), 2)
@@ -177,10 +178,41 @@ func TestInit_DisabledStillRegistersClient(t *testing.T) {
 	t.Parallel()
 	h := testkit.NewHarness(t)
 	m := NewModule(WithEnabled(false))
-	testza.AssertNil(t, m.Init(h.Ctx()))
+	testza.AssertNil(t, lakta.InitModule(h.Ctx(), m))
 	t.Cleanup(func() { _ = m.Shutdown(context.Background()) })
 
 	c, err := lakta.Invoke[client.Client](h.Ctx())
 	testza.AssertNil(t, err)
 	testza.AssertNotNil(t, c)
+}
+
+func TestModule_TwoInstancesInOneRuntime(t *testing.T) {
+	t.Parallel()
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	newInstance := func(name string) *Module {
+		m := NewModule(WithName(name), WithTarget("127.0.0.1:1"), WithTaskQueue("q"))
+		m.startWorker = func(context.Context, func(error)) (stopper, error) { return &fakeWorker{}, nil }
+		m.checkHealth = func(context.Context) error { return nil }
+		return m
+	}
+
+	var names []string
+
+	// The health registry rejects duplicate check names, so this also proves
+	// each instance registers its own.
+	err := lakta.NewRuntime(
+		newInstance("orders"),
+		newInstance("billing"),
+		lakta.Provide(func() (*health.Health, error) { return health.New() }),
+		lakta.Provide(func(instances lakta.Instances[client.Client]) {
+			names = instances.Names()
+			cancel()
+		}),
+	).RunContext(ctx)
+
+	testza.AssertNil(t, err)
+	testza.AssertEqual(t, []string{"billing", "orders"}, names)
 }

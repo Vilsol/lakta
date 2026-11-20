@@ -3,7 +3,6 @@ package grpcserver
 import (
 	"context"
 
-	"github.com/Vilsol/lakta/pkg/lakta"
 	"github.com/hellofresh/health-go/v5"
 	"google.golang.org/grpc/codes"
 	healthpb "google.golang.org/grpc/health/grpc_health_v1"
@@ -13,22 +12,21 @@ import (
 type healthServer struct {
 	healthpb.UnimplementedHealthServer
 
-	runtimeContext context.Context //nolint:containedctx
+	health *health.Health // nil when nothing provides a registry
 }
 
-func newHealthServer(ctx context.Context) *healthServer {
-	return &healthServer{runtimeContext: ctx}
+func newHealthServer(h *health.Health) *healthServer {
+	return &healthServer{health: h}
 }
 
 func (s *healthServer) Check(ctx context.Context, _ *healthpb.HealthCheckRequest) (*healthpb.HealthCheckResponse, error) {
-	h, err := lakta.Invoke[*health.Health](s.runtimeContext)
-	if err != nil {
+	if s.health == nil {
 		return &healthpb.HealthCheckResponse{
 			Status: healthpb.HealthCheckResponse_NOT_SERVING,
 		}, nil
 	}
 
-	result := h.Measure(ctx)
+	result := s.health.Measure(ctx)
 	if result.Status == health.StatusOK {
 		return &healthpb.HealthCheckResponse{
 			Status: healthpb.HealthCheckResponse_SERVING,

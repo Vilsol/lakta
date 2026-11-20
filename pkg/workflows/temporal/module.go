@@ -11,9 +11,9 @@ import (
 	"github.com/Vilsol/lakta/pkg/lakta"
 	"github.com/Vilsol/slox"
 	"github.com/hellofresh/health-go/v5"
-	"github.com/knadh/koanf/v2"
 	"github.com/samber/oops"
 	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
 	otelmetric "go.opentelemetry.io/otel/metric"
 	oteltrace "go.opentelemetry.io/otel/trace"
 	"go.temporal.io/sdk/client"
@@ -27,6 +27,9 @@ const (
 	defaultBackoff        = time.Second
 	maxBackoff            = 30 * time.Second
 	healthCheckTimeout    = 5 * time.Second
+
+	// tracerName is the name the Temporal interceptor uses for its own default tracer.
+	tracerName = "temporal-sdk-go"
 )
 
 // stopper is the part of worker.Worker the run loop needs after a successful start.
@@ -38,7 +41,7 @@ type stopper interface{ Stop() }
 // started and while periodic health checks pass; it exports
 // temporal_worker_connected and temporal_dial_failures.
 type Module struct {
-	lakta.NamedBase
+	config.Base[Config]
 
 	config Config
 	client client.Client
@@ -57,72 +60,66 @@ type Module struct {
 	stopped  chan struct{}
 
 	dialFailures otelmetric.Int64Counter
+	// metricAttrs tells instances apart on the otherwise identical metrics.
+	metricAttrs otelmetric.MeasurementOption
 }
 
 // NewModule creates a new Temporal module.
 func NewModule(options ...Option) *Module {
-	cfg := NewConfig(options...)
 	m := &Module{
-		NamedBase: lakta.NewNamedBase(cfg.Name),
-		config:    cfg,
-		stopped:   make(chan struct{}),
+		config:  NewConfig(options...),
+		stopped: make(chan struct{}),
 	}
+	m.Base = config.NewBase(config.CategoryWorkflows, "temporal", m.config.Name, &m.config)
 	m.startWorker = m.defaultStartWorker
 	m.checkHealth = m.defaultCheckHealth
 	return m
 }
 
-// ConfigPath returns the koanf path for this module's configuration.
-func (m *Module) ConfigPath() string {
-	return config.ModulePath(config.CategoryWorkflows, "temporal", m.config.Name)
-}
-
-// LoadConfig loads configuration from koanf.
-func (m *Module) LoadConfig(k *koanf.Koanf) error {
-	return m.config.LoadFromKoanf(k, m.ConfigPath())
-}
-
-// DescribeConfig returns the config loaded from k without changing the module.
-func (m *Module) DescribeConfig(k *koanf.Koanf) (any, error) {
-	cfg := m.config
-	err := cfg.LoadFromKoanf(k, m.ConfigPath())
-	return cfg, err
-}
-
-// Provides returns the types this module registers in DI.
+// Provides declares the client, which Init registers itself instead of
+// returning: it has to be in DI before the registrars run.
 func (m *Module) Provides() []reflect.Type {
 	return []reflect.Type{
 		reflect.TypeFor[client.Client](),
 	}
 }
 
-// Dependencies requires what the registrars take from DI and declares what the
-// module uses when present, so it initializes after logging, telemetry and the
-// health container.
-func (m *Module) Dependencies() ([]reflect.Type, []reflect.Type) {
-	return lakta.DependenciesOf(m.config.Registrars...), []reflect.Type{
-		reflect.TypeFor[*koanf.Koanf](),
-		reflect.TypeFor[*slog.Logger](),
-		reflect.TypeFor[oteltrace.TracerProvider](),
-		reflect.TypeFor[otelmetric.MeterProvider](),
-		reflect.TypeFor[*health.Health](),
-	}
+// Constructors returns the registrars, whose dependencies the module needs.
+func (m *Module) Constructors() []lakta.Constructor {
+	return m.config.Registrars
 }
 
 // Init builds the lazy client and checks that the registrars succeed on a
-// throwaway worker. It never contacts Temporal.
-func (m *Module) Init(ctx context.Context) error {
+// throwaway worker. It never contacts Temporal. Logging, telemetry and the
+// health container are used when present, each falling back to its global.
+func (m *Module) Init(
+	ctx context.Context,
+	logger lakta.Optional[*slog.Logger],
+	tp lakta.Optional[oteltrace.TracerProvider],
+	mp lakta.Optional[otelmetric.MeterProvider],
+	h lakta.Optional[*health.Health],
+) error {
 	if m.config.Enabled && m.config.TaskQueue == "" {
 		return oops.Errorf("task queue is required in temporal configuration")
 	}
 
-	tracing, err := opentelemetry.NewTracingInterceptor(opentelemetry.TracerOptions{})
+	var tracerOptions opentelemetry.TracerOptions
+	if provider, ok := tp.Get(); ok {
+		tracerOptions.Tracer = provider.Tracer(tracerName)
+	}
+
+	tracing, err := opentelemetry.NewTracingInterceptor(tracerOptions)
 	if err != nil {
 		return oops.Wrapf(err, "failed to create tracing interceptor")
 	}
 	m.tracing = tracing
 
-	m.client, err = client.NewLazyClient(m.config.ClientOptions(slox.From(ctx), []interceptor.ClientInterceptor{tracing}))
+	clientLogger := slox.From(ctx)
+	if l, ok := logger.Get(); ok {
+		clientLogger = l
+	}
+
+	m.client, err = client.NewLazyClient(m.config.ClientOptions(clientLogger, []interceptor.ClientInterceptor{tracing}))
 	if err != nil {
 		return oops.Wrapf(err, "failed to create Temporal client")
 	}
@@ -144,7 +141,7 @@ func (m *Module) Init(ctx context.Context) error {
 		}
 	}
 
-	if err := m.registerTelemetry(ctx); err != nil {
+	if err := m.registerTelemetry(mp, h); err != nil {
 		m.client.Close()
 		return err
 	}
@@ -152,12 +149,13 @@ func (m *Module) Init(ctx context.Context) error {
 	return nil
 }
 
-func (m *Module) registerTelemetry(ctx context.Context) error {
+func (m *Module) registerTelemetry(mp lakta.Optional[otelmetric.MeterProvider], h lakta.Optional[*health.Health]) error {
 	provider := otel.GetMeterProvider()
-	if mp, err := lakta.Invoke[otelmetric.MeterProvider](ctx); err == nil {
-		provider = mp
+	if p, ok := mp.Get(); ok {
+		provider = p
 	}
 	meter := provider.Meter("github.com/Vilsol/lakta/pkg/workflows/temporal")
+	m.metricAttrs = otelmetric.WithAttributes(attribute.String(lakta.InstanceAttribute, m.Name()))
 
 	var err error
 	m.dialFailures, err = meter.Int64Counter("temporal_dial_failures",
@@ -166,22 +164,28 @@ func (m *Module) registerTelemetry(ctx context.Context) error {
 		return oops.Wrapf(err, "failed to create dial failure counter")
 	}
 
-	_, err = meter.Int64ObservableGauge("temporal_worker_connected",
-		otelmetric.WithDescription("1 while the Temporal worker runs and Temporal answers health checks."),
-		otelmetric.WithInt64Callback(func(ctx context.Context, o otelmetric.Int64Observer) error {
-			if m.Ready(ctx) == nil {
-				o.Observe(1)
-			} else {
-				o.Observe(0)
-			}
-			return nil
-		}))
+	connected, err := meter.Int64ObservableGauge("temporal_worker_connected",
+		otelmetric.WithDescription("1 while the Temporal worker runs and Temporal answers health checks."))
 	if err != nil {
 		return oops.Wrapf(err, "failed to create worker gauge")
 	}
 
-	if h, herr := lakta.Invoke[*health.Health](ctx); herr == nil {
-		if rerr := h.Register(health.Config{Name: "temporal-" + m.config.Name, Check: m.Ready}); rerr != nil {
+	// Registered on the meter, not at creation: the SDK drops creation-time
+	// callbacks for an instrument a previous instance already created.
+	_, err = meter.RegisterCallback(func(ctx context.Context, o otelmetric.Observer) error {
+		if m.Ready(ctx) == nil {
+			o.ObserveInt64(connected, 1, m.metricAttrs)
+		} else {
+			o.ObserveInt64(connected, 0, m.metricAttrs)
+		}
+		return nil
+	}, connected)
+	if err != nil {
+		return oops.Wrapf(err, "failed to register worker gauge callback")
+	}
+
+	if checks, ok := h.Get(); ok {
+		if rerr := checks.Register(health.Config{Name: "temporal-" + m.Name(), Check: m.Ready}); rerr != nil {
 			return oops.Wrapf(rerr, "failed to register readiness check")
 		}
 	}
@@ -240,7 +244,7 @@ func (m *Module) Start(ctx context.Context) error {
 
 		m.failures.Add(1)
 		if m.dialFailures != nil {
-			m.dialFailures.Add(ctx, 1)
+			m.dialFailures.Add(ctx, 1, m.metricAttrs)
 		}
 		slox.Warn(ctx, "temporal worker failed to start, retrying",
 			slog.Any("error", err), slog.Duration("retry_in", backoff))

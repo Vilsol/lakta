@@ -3,7 +3,6 @@ package slog
 import (
 	"context"
 	"log/slog"
-	"reflect"
 	"runtime"
 	"runtime/debug"
 	"strings"
@@ -20,7 +19,7 @@ import (
 
 // Module configures and provides a slog.Logger with stack rewriting and per-package level filtering.
 type Module struct {
-	lakta.NamedBase
+	config.Base[Config]
 
 	logger       *slog.Logger
 	runtimeFrame runtime.Frame
@@ -51,33 +50,21 @@ func NewModule(options ...Option) *Module {
 		f = next
 	}
 
-	cfg := NewConfig(options...)
-	return &Module{
-		NamedBase:    lakta.NewNamedBase(cfg.Name),
-		runtimeFrame: f,
-		config:       cfg,
+	m := &Module{runtimeFrame: f, config: NewConfig(options...)}
+	m.Base = config.NewBase(config.CategoryLogging, "slog", m.config.Name, &m.config)
+
+	return m
+}
+
+// Init creates the slog.Logger with stack rewriting and level filtering. The
+// handler is optional in the signature because only an empty Format needs one.
+//
+//nolint:ireturn // LevelController is the type dependents ask for
+func (m *Module) Init(ctx context.Context, provided lakta.Optional[slog.Handler]) (*slog.Logger, LevelController, error) {
+	if err := m.claimGlobal(ctx); err != nil {
+		return nil, nil, err
 	}
-}
 
-// ConfigPath returns the koanf path for this module's configuration.
-func (m *Module) ConfigPath() string {
-	return config.ModulePath(config.CategoryLogging, "slog", m.config.Name)
-}
-
-// LoadConfig loads configuration from koanf.
-func (m *Module) LoadConfig(k *koanf.Koanf) error {
-	return m.config.LoadFromKoanf(k, m.ConfigPath())
-}
-
-// DescribeConfig returns the config loaded from k without changing the module.
-func (m *Module) DescribeConfig(k *koanf.Koanf) (any, error) {
-	cfg := m.config
-	err := cfg.LoadFromKoanf(k, m.ConfigPath())
-	return cfg, err
-}
-
-// Init creates the slog.Logger with stack rewriting, level filtering, and registers it in DI.
-func (m *Module) Init(ctx context.Context) error {
 	m.config.ParseLevel()
 	m.config.ParseLevels()
 
@@ -85,12 +72,15 @@ func (m *Module) Init(ctx context.Context) error {
 
 	handler, err := m.config.builtinHandler()
 	if err != nil {
-		return oops.Wrapf(err, "failed to build log handler")
+		return nil, nil, oops.Wrapf(err, "failed to build log handler")
 	}
 	if handler == nil {
-		handler, err = lakta.Invoke[slog.Handler](ctx)
-		if err != nil {
-			return oops.Wrapf(err, "no log format set and no slog.Handler provided")
+		var ok bool
+		if handler, ok = provided.Get(); !ok {
+			return nil, nil, oops.Errorf(
+				"no log format set and no slog.Handler provided: set format to %q or %q, or add a handler module such as logging/tint",
+				FormatJSON, FormatText,
+			)
 		}
 	}
 
@@ -105,10 +95,41 @@ func (m *Module) Init(ctx context.Context) error {
 		newStackRewriter(ctx, m.filter, m.runtimeFrame),
 	)
 
-	lakta.ProvideValue(ctx, m.logger)
-	lakta.ProvideValue[LevelController](ctx, m)
+	if m.config.Global {
+		slog.SetDefault(m.logger)
+	}
 
-	slog.SetDefault(m.logger)
+	return m.logger, m, nil
+}
+
+// globalClaim is registered in DI by the instance that owns the process-wide
+// slog default. It stays undeclared and unexported: nothing may depend on it,
+// it only lets a second claimant find the first.
+type globalClaim struct{}
+
+// claimGlobal fails when another instance already owns the slog default, which
+// the later Init would otherwise silently replace.
+func (m *Module) claimGlobal(ctx context.Context) error {
+	if !m.config.Global || !lakta.HasInjector(ctx) {
+		return nil
+	}
+
+	claims, err := lakta.Invoke[lakta.Instances[globalClaim]](ctx)
+	if err != nil {
+		return oops.Wrapf(err, "failed to look up the owner of the slog default")
+	}
+
+	if owners := claims.Names(); len(owners) > 0 {
+		return oops.
+			With("instance", m.Name()).
+			With("claimed_by", owners[0]).
+			Errorf(
+				"slog instances %q and %q both claim the process-wide slog default: set `global: false` (or WithGlobal(false)) on one of them",
+				owners[0], m.Name(),
+			)
+	}
+
+	lakta.ProvideValue(ctx, globalClaim{})
 
 	return nil
 }
@@ -117,7 +138,7 @@ func (m *Module) OnReload(k *koanf.Koanf) {
 	cfg := NewDefaultConfig()
 	path := m.ConfigPath()
 	if k.Exists(path) {
-		if err := cfg.LoadFromKoanf(k, path); err != nil {
+		if err := config.UnmarshalKoanf(&cfg, k, path); err != nil {
 			slog.Error("failed to reload logging config", slog.Any("error", err))
 			return
 		}
@@ -171,23 +192,6 @@ func prefixMatchesAnyModule(prefix string, modulePaths []string) bool {
 		}
 	}
 	return false
-}
-
-// Provides returns the types this module registers in DI.
-func (m *Module) Provides() []reflect.Type {
-	return []reflect.Type{
-		reflect.TypeFor[*slog.Logger](),
-		reflect.TypeFor[LevelController](),
-	}
-}
-
-// Dependencies declares the types this module needs from DI before Init.
-func (m *Module) Dependencies() ([]reflect.Type, []reflect.Type) {
-	// slog.Handler is optional: a built-in Format needs none.
-	return nil, []reflect.Type{
-		reflect.TypeFor[slog.Handler](),
-		reflect.TypeFor[*koanf.Koanf](),
-	}
 }
 
 // Shutdown is a no-op for this module.

@@ -5,7 +5,6 @@ import (
 	"errors"
 	"log/slog"
 	"reflect"
-	"slices"
 	"strings"
 	"testing"
 
@@ -98,21 +97,30 @@ func Mock[T any](s *Slice, v T) *Slice {
 
 // --- lifecycle ---
 
-// Validate runs the two pre-boot checks and returns the first failure: unmet
-// declared deps (against every module's Provides() plus seeded mocks), cycles
+// Validate runs the pre-boot checks and returns the first failure: unmet
+// required deps (against what every module provides plus seeded mocks), cycles
 // (delegated to Runtime.Validate, ignoring its unmet-dep verdict), and mock/module
-// collisions (a seeded type a module-under-test also Provides()).
+// collisions (a seeded type a module-under-test also provides).
 func (s *Slice) Validate() error {
-	satisfiable := s.satisfiableTypes()
-	for _, m := range s.modules {
-		d, ok := m.(lakta.Dependent)
-		if !ok {
-			continue
-		}
+	wiring := make([]lakta.Wiring, len(s.modules))
+	provided := make(map[reflect.Type]lakta.Module, len(s.modules))
 
-		required, _ := d.Dependencies()
-		for _, t := range required {
-			if _, ok := satisfiable[t]; !ok {
+	for i, m := range s.modules {
+		w, err := lakta.WiringOf(m)
+		if err != nil {
+			return oops.Wrapf(err, "describing slice module %T", m)
+		}
+		wiring[i] = w
+
+		for _, t := range w.Provides {
+			provided[t] = m
+		}
+	}
+
+	for i, m := range s.modules {
+		for _, t := range wiring[i].Required {
+			_, seeded := s.seeded[t]
+			if _, ok := provided[t]; !ok && !seeded {
 				return oops.Errorf(sliceIncompleteFmt, t, reflect.TypeOf(m), t)
 			}
 		}
@@ -125,7 +133,7 @@ func (s *Slice) Validate() error {
 	}
 
 	for t := range s.seeded {
-		if owner := s.moduleProviding(t); owner != nil {
+		if owner, ok := provided[t]; ok {
 			return oops.Errorf(mockCollisionFmt, t, reflect.TypeOf(owner))
 		}
 	}
@@ -149,41 +157,6 @@ func (s *Slice) Start() *Slice {
 // Shutdown delegates to the underlying RuntimeHarness.Shutdown.
 func (s *Slice) Shutdown() error {
 	return s.harness.Shutdown()
-}
-
-// satisfiableTypes returns every type any module-under-test Provides() plus every
-// Mock type.
-func (s *Slice) satisfiableTypes() map[reflect.Type]struct{} {
-	out := make(map[reflect.Type]struct{}, len(s.seeded))
-	for t := range s.seeded {
-		out[t] = struct{}{}
-	}
-
-	for _, m := range s.modules {
-		if p, ok := m.(lakta.Provider); ok {
-			for _, t := range p.Provides() {
-				out[t] = struct{}{}
-			}
-		}
-	}
-
-	return out
-}
-
-// moduleProviding returns the module-under-test that Provides() t, or nil.
-func (s *Slice) moduleProviding(t reflect.Type) lakta.Module { //nolint:ireturn
-	for _, m := range s.modules {
-		p, ok := m.(lakta.Provider)
-		if !ok {
-			continue
-		}
-
-		if slices.Contains(p.Provides(), t) {
-			return m
-		}
-	}
-
-	return nil
 }
 
 // --- access ---

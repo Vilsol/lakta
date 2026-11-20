@@ -12,7 +12,7 @@ Generated docs cannot drift: names and defaults come from the config structs, en
 Your modules already qualify if they follow the standard module contract:
 
 - a package-level `NewDefaultConfig()`,
-- `ConfigPath()` on `*Module` (the `lakta.Configurable` half),
+- `ConfigPath()` on `*Module` (the `lakta.Configurable` half; embedding `config.Base` supplies it),
 - `koanf` struct tags (plus optional `required`/`enum` tags).
 
 Field doc comments on the `Config` struct become the field descriptions, and `WithXxx` option doc comments document code-only options. Source must be resolvable via `go list` (module cache, `replace`, or workspace — any normal build environment).

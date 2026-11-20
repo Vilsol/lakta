@@ -144,7 +144,7 @@ func TestGuards_ProductionProfile(t *testing.T) {
 		h := testkit.NewHarness(t)
 		lakta.ProvideValue(h.Ctx(), config.Profile(""))
 		m := &Module{config: cfg}
-		err := m.Init(h.Ctx())
+		err := lakta.InitModule(h.Ctx(), m)
 		testza.AssertNotNil(t, err, name)
 		_ = m.Shutdown(context.Background())
 	}
@@ -161,6 +161,6 @@ func TestGuards_DevProfileAllowsHTTP(t *testing.T) {
 			},
 		},
 	}
-	testza.AssertNoError(t, m.Init(h.Ctx()))
+	testza.AssertNoError(t, lakta.InitModule(h.Ctx(), m))
 	t.Cleanup(func() { _ = m.Shutdown(context.Background()) })
 }

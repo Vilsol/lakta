@@ -32,10 +32,7 @@ func (m *provideModule) Init(ctx context.Context) error {
 		var blocked []Constructor
 
 		for _, c := range pending {
-			ready := !slices.ContainsFunc(c.deps, func(t reflect.Type) bool {
-				_, ok := store.get(t)
-				return !ok
-			})
+			ready := !slices.ContainsFunc(c.deps, func(t reflect.Type) bool { return !store.has(t) })
 			if !ready {
 				blocked = append(blocked, c)
 				continue
@@ -88,8 +85,14 @@ func (m *provideModule) Provides() []reflect.Type {
 // provides itself, so the runtime only orders it after external providers.
 func (m *provideModule) Dependencies() ([]reflect.Type, []reflect.Type) {
 	own := m.Provides()
-	required := slices.DeleteFunc(DependenciesOf(m.constructors...), func(t reflect.Type) bool {
+	required := slices.DeleteFunc(dependenciesOf(m.constructors...), func(t reflect.Type) bool {
 		return slices.Contains(own, t)
 	})
-	return required, nil
+
+	var optional []reflect.Type
+	for _, c := range m.constructors {
+		optional = append(optional, c.optional...)
+	}
+
+	return required, optional
 }

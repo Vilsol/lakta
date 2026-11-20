@@ -9,7 +9,6 @@ cmd/apicheck (run in CI) fails when a tracked package exports a top-level symbol
 that is neither documented below nor listed here. Add a new public symbol to a
 table above, or to this list with a reason.
 
-pkg/lakta: Provider, Dependent (advanced module-authoring interfaces for init ordering)
 pkg/config: Apply, Config, NewConfig, NewDefaultConfig (low-level/boilerplate config-module internals)
 -->
 
@@ -20,28 +19,39 @@ pkg/config: Apply, Config, NewConfig, NewDefaultConfig (low-level/boilerplate co
 |--------|-------------|
 | `NewRuntime(modules ...Module) *Runtime` | Create and run the service |
 | `Runtime.Run()` | Start the runtime, block until shutdown |
-| `Runtime.Validate() error` | Pre-flight dependency-graph check (cycles, unmet declared deps); no side effects |
-| `ErrUnmetDependency` | Sentinel for unmet declared required deps; match via `errors.Is` |
+| `Runtime.Ready() <-chan struct{}` | Closed once every module is initialized and every async module has started, just before sync modules start serving; stays open when boot fails |
+| `Runtime.Validate() error` | Pre-flight dependency-graph check (cycles, unmet required deps, a module without `Init`, two modules providing one type under one instance name); no side effects |
+| `ErrUnmetDependency` | Sentinel for unmet required deps; match via `errors.Is` |
 | `RuntimeInfo` | Live module-metadata registry the runtime provides in DI; read via `Snapshot()` |
 | `RuntimeInfo.Snapshot() []ModuleInfo` | Deep-copied point-in-time view of module metadata/state |
 | `ModuleInfo` | Per-module metadata: name, type, init order, provides/requires/optional, lifecycle, state, init duration |
 | `LifecycleKind` | Module lifecycle class: `init`/`sync`/`async` |
-| `ModuleState` | Furthest lifecycle stage: `pending`/`initialized`/`started`/`stopped`/`failed` |
-| `Module` | Interface: `Init(ctx) error`, `Shutdown(ctx) error` |
+| `ModuleState` | Furthest lifecycle stage: `pending`/`initialized`/`started`/`stopped`/`failed`/`disabled` (`StateDisabled`) |
+| `Module` | Interface: `Shutdown(ctx) error`. A module also has a method named `Init`, found by the runtime: its parameters are resolved from DI and its results (minus a trailing `error`) are registered under the module's instance name |
 | `SyncModule` | Adds `Start(ctx) error` |
 | `AsyncModule` | Adds `StartAsync(ctx) error` |
 | `Configurable` | Adds `ConfigPath() string`, `LoadConfig(*koanf.Koanf) error` |
-| `NamedModule` | Adds `Name() string` |
-| `NamedBase` | Embed to satisfy `NamedModule` |
+| `Disableable` | Adds `Enabled() bool`; a module reporting `false` after its config is loaded is not initialized, started or shut down |
+| `Provider` | Adds `Provides() []reflect.Type`, for provided types the `Init` signature cannot express |
+| `Dependent` | Adds `Dependencies() (required, optional []reflect.Type)`, for dependencies the `Init` signature cannot express |
+| `ConstructorHolder` | Adds `Constructors() []Constructor`; the runtime adds those constructors' dependencies to the module's own |
+| `NamedModule` | Adds `Name() string`, the instance name the module's values are registered under (`DefaultInstance`, `"default"`, when absent or empty) |
+| `NamedBase` | Embed to satisfy `NamedModule` in a module without configuration; configurable modules embed `config.Base` instead |
 | `NewNamedBase(name string) NamedBase` | Constructor for `NamedBase` |
+| `InstanceAttribute` | Telemetry attribute key (`lakta.instance`) modules put their instance name under on metrics and spans |
+| `InitModule(ctx, m Module) error` | Run a module's `Init` the way the runtime does (parameters from DI, results registered); for tests and one-off commands |
+| `WiringOf(m Module) (Wiring, error)` | What a module provides and depends on, derived without initializing anything |
+| `Wiring` | `Provides`, `Required`, `Optional` type lists returned by `WiringOf` |
 | `SyncCtx` | Embed to get `RuntimeCtx() context.Context` in `Start` |
 | `Provide(constructors ...any) Module` | Module that builds app values from constructor functions; parameters are resolved from DI by type and results (minus a trailing `error`) are registered |
-| `Constructor` | A function whose parameters are resolved from DI when called (`Name`, `Dependencies`, `Provides`, `Call`, `Bind`) |
+| `Constructor` | A function whose parameters are resolved from DI when called (`Name`, `Dependencies`, `OptionalDependencies`, `Provides`, `Call`, `Bind`) |
 | `NewConstructor(fn any, supplied ...reflect.Type) Constructor` | Wrap a function as a `Constructor`; for module options that accept app functions. `supplied` lists parameter types the module passes to `Call` itself |
-| `DependenciesOf(constructors ...Constructor) []reflect.Type` | Deduplicated, sorted parameter types, for a module's `Dependencies()` |
-| `ProvideValue[T](ctx, value)` | Register a value in DI under type `T`; modules call it in `Init` |
-| `Invoke[T](ctx) (T, error)` | Look up a value by type from the DI in the context (ad-hoc lookups; prefer constructor parameters) |
+| `Optional[T]` | Parameter type for a dependency that may be absent; `Get() (T, bool)` |
+| `Instances[T]` | Parameter type giving every instance of `T` by instance name; `Get(name) (T, error)`, `Names() []string` |
+| `ProvideValue[T](ctx, value)` | Register a value in DI under type `T` for the module instance whose `Init` is running; for types an `Init` result cannot express |
+| `Invoke[T](ctx) (T, error)` | Look up a value by type from the DI in the context: the only instance, else the one named `default` (ad-hoc lookups; prefer constructor parameters) |
 | `MustInvoke[T](ctx) T` | `Invoke` that panics when the value is missing |
+| `InvokeNamed[T](ctx, name string) (T, string, error)` | Look up the `T` of one instance without allocating; returns the resolved instance name. An empty name resolves like `Invoke` |
 | `ProvidedTypes(ctx) []reflect.Type` | Every type registered in the DI container, sorted by name |
 | `NewContext(parent) context.Context` | Context carrying a fresh, empty DI container, for one-off commands and tests that run without a runtime |
 | `JoinContext(base, request) (context.Context, context.CancelFunc)` | Request context extended with the runtime context's values and cancellation; for transport authors |
@@ -71,7 +81,9 @@ pkg/config: Apply, Config, NewConfig, NewDefaultConfig (low-level/boilerplate co
 | `Get[T](ctx) *T` | Read the current bound value (atomic, zero-alloc) |
 | `GetBinding[T](ctx) *Binding[T]` | Access the binding to register `OnChange` callbacks |
 | `ModulePath(category, type, instance string) string` | Generate a `modules.<category>.<type>.<instance>` path |
-| `UnmarshalKoanf[C](c *C, k *koanf.Koanf, path string) error` | Decode a config sub-tree into a typed struct (used in `LoadConfig`) |
+| `Base[C]` | Embed in a configurable module to get `Name()`, `ConfigPath()`, `LoadConfig()` and `DescribeConfig()` |
+| `NewBase[C](category, moduleType, name string, cfg *C) Base[C]` | Bind a module instance to `modules.<category>.<moduleType>.<name>` and to the config struct loaded from it |
+| `UnmarshalKoanf[C](c *C, k *koanf.Koanf, path string) error` | Decode a config sub-tree into a typed struct (what `Base.LoadConfig` calls) |
 | `Passthrough[T]` | `map[string]any` field type that captures extra keys for raw passthrough |
 | `TLS` | Embeddable file-path TLS config (`cert_file`/`key_file`/`ca_file`/`client_ca_file`/`client_auth`); builds server/client `*tls.Config` |
 | `Validatable` | Adds `Validate() error`; bound configs are validated on load/reload |
@@ -91,7 +103,7 @@ pkg/config: Apply, Config, NewConfig, NewDefaultConfig (low-level/boilerplate co
 | `Harness.Ctx() context.Context` | Access the test context |
 | `WithValue[T](h, v) *Harness` | Register a value in the harness's DI (free generic function) |
 | `Harness.Notifier() *ReloadNotifier` | Shared reload notifier, for `FireReload` in tests |
-| `NewRuntimeHarness(t, modules...) *RuntimeHarness` | Full runtime in goroutine |
+| `NewRuntimeHarness(t, modules...) *RuntimeHarness` | Full runtime in goroutine; returns once the runtime is ready or boot has failed |
 | `RuntimeHarness.Shutdown()` | Gracefully stop the runtime |
 | `NewMockModule() *MockModule` | Basic module mock |
 | `NewMockSyncModule() *MockSyncModule` | SyncModule mock with `BlockStart chan` |
@@ -104,8 +116,8 @@ pkg/config: Apply, Config, NewConfig, NewDefaultConfig (low-level/boilerplate co
 | `Slice.WithConfig(map) *Slice` | Preset koanf config + `ReloadNotifier` |
 | `Slice.WithTestLogger() *Slice` | Bridge slog records to `t.Log` |
 | `Mock[T](s, v) *Slice` | Seed a double for a dependency no module in the slice provides, required or optional (free generic function) |
-| `Slice.Validate() error` | Pre-boot check: unmet declared deps + mock/module collisions |
-| `Slice.Start() *Slice` | Validate then boot the runtime with the pre-seeded DI context |
+| `Slice.Validate() error` | Pre-boot check: unmet required deps (from `lakta.WiringOf`) + mock/module collisions |
+| `Slice.Start() *Slice` | Validate then boot the runtime with the pre-seeded DI context; returns once the runtime is ready or boot has failed |
 | `Slice.Shutdown() error` | Gracefully stop the sliced runtime |
 | `Get[T](s) T` | Look up `T` in the slice's DI or `t.Fatal` (free generic function) |
 | `Slice.Ctx() context.Context` | Context carrying the slice's DI |

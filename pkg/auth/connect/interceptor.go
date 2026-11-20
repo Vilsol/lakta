@@ -1,5 +1,5 @@
 // Package authconnect verifies bearer JWTs on Connect calls. New returns a
-// factory for the connect module's SlotAuth:
+// constructor for the connect module's SlotAuth:
 //
 //	connect.WithSlot(connect.SlotAuth, authconnect.New(authconnect.WithPublicProcedures(isPublic)))
 //
@@ -18,9 +18,7 @@ import (
 
 	"connectrpc.com/connect"
 	"github.com/Vilsol/lakta/pkg/auth/verifier"
-	"github.com/Vilsol/lakta/pkg/lakta"
 	"github.com/Vilsol/lakta/pkg/security"
-	"github.com/samber/oops"
 )
 
 type options struct {
@@ -41,24 +39,21 @@ func WithRegistry(r *verifier.Registry) Option {
 	return func(o *options) { o.registry = r }
 }
 
-// New returns a connect slot factory; it resolves *verifier.Registry from DI
-// during the connect module's Init unless WithRegistry is given.
-func New(opts ...Option) func(ctx context.Context) (connect.Interceptor, error) {
+// New returns a constructor for connect.WithSlot. Its *verifier.Registry
+// parameter makes the connect module depend on the verifier, wherever the two
+// are listed; with WithRegistry the constructor takes no parameters.
+func New(opts ...Option) any {
 	o := options{public: func(string) bool { return false }}
 	for _, opt := range opts {
 		opt(&o)
 	}
 
-	return func(ctx context.Context) (connect.Interceptor, error) {
-		reg := o.registry
-		if reg == nil {
-			var err error
-			reg, err = lakta.Invoke[*verifier.Registry](ctx)
-			if err != nil {
-				return nil, oops.Wrapf(err, "authconnect: no *verifier.Registry in DI")
-			}
-		}
-		return &interceptor{registry: reg, public: o.public}, nil
+	if o.registry != nil {
+		return func() connect.Interceptor { return &interceptor{registry: o.registry, public: o.public} }
+	}
+
+	return func(reg *verifier.Registry) connect.Interceptor {
+		return &interceptor{registry: reg, public: o.public}
 	}
 }
 

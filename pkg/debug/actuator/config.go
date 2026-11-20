@@ -6,7 +6,6 @@ import (
 
 	"github.com/Vilsol/lakta/pkg/config"
 	"github.com/gofiber/fiber/v3"
-	"github.com/knadh/koanf/v2"
 	"github.com/samber/oops"
 )
 
@@ -53,7 +52,7 @@ type Config struct {
 	// Name is the instance name.
 	Name string `koanf:"-"`
 
-	// Enabled gates the whole module; when false Init/Start are no-ops. Default false.
+	// Enabled gates the whole module; when false the runtime skips it. Default false.
 	Enabled bool `koanf:"enabled"`
 
 	// Host to bind the private actuator listener. Default 127.0.0.1.
@@ -103,11 +102,6 @@ func NewDefaultConfig() Config {
 
 // NewConfig returns configuration with provided options based on defaults.
 func NewConfig(options ...Option) Config { return config.Apply(NewDefaultConfig(), options...) }
-
-// LoadFromKoanf loads configuration from koanf at the given path.
-func (c *Config) LoadFromKoanf(k *koanf.Koanf, path string) error {
-	return oops.Wrapf(config.UnmarshalKoanf(c, k, path), "failed to unmarshal config")
-}
 
 // SecretRedactor compiles the default key patterns plus RedactPatterns into a
 // ready Redactor honoring ShowValues.

@@ -72,13 +72,13 @@ func runMigrate() error {
 		config.WithConfigDirs(".", "./config"),
 		config.WithArgs(os.Args[2:]),
 	)
-	if err := cfgModule.Init(ctx); err != nil {
+	if err := lakta.InitModule(ctx, cfgModule); err != nil {
 		slox.Error(ctx, "failed to load config", slog.Any("error", err))
 		return err
 	}
 
 	cfg := pgx.NewConfig(pgx.WithName(pgxInstance))
-	if err := cfg.LoadFromKoanf(cfgModule.Koanf(), config.ModulePath(config.CategoryDB, "pgx", pgxInstance)); err != nil {
+	if err := config.UnmarshalKoanf(&cfg, cfgModule.Koanf(), config.ModulePath(config.CategoryDB, "pgx", pgxInstance)); err != nil {
 		slox.Error(ctx, "failed to load pgx config", slog.Any("error", err))
 		return err
 	}

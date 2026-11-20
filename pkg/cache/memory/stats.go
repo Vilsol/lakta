@@ -3,6 +3,7 @@ package memory
 import (
 	"context"
 
+	"github.com/Vilsol/lakta/pkg/lakta"
 	"github.com/maypok86/otter/v2/stats" // verified v2.3.0
 	"go.opentelemetry.io/otel/attribute"
 	otelmetric "go.opentelemetry.io/otel/metric"
@@ -34,7 +35,7 @@ type statsRecorder struct {
 // newStatsRecorder builds the recorder (embedding a fresh stats.Counter) plus
 // otel instruments off the provided MeterProvider. Instrument construction
 // errors yield usable no-op instruments, so they are ignored.
-func newStatsRecorder(name string, mp otelmetric.MeterProvider) *statsRecorder {
+func newStatsRecorder(instance, name string, mp otelmetric.MeterProvider) *statsRecorder {
 	meter := mp.Meter(meterName)
 	hits, _ := meter.Int64Counter("cache_hits_total")
 	misses, _ := meter.Int64Counter("cache_misses_total")
@@ -42,10 +43,13 @@ func newStatsRecorder(name string, mp otelmetric.MeterProvider) *statsRecorder {
 	size, _ := meter.Int64ObservableGauge("cache_size")
 
 	return &statsRecorder{
-		Counter:   stats.NewCounter(),
-		name:      name,
-		meter:     meter,
-		attrs:     otelmetric.WithAttributes(attribute.String("cache", name)),
+		Counter: stats.NewCounter(),
+		name:    name,
+		meter:   meter,
+		attrs: otelmetric.WithAttributes(
+			attribute.String("cache", name),
+			attribute.String(lakta.InstanceAttribute, instance),
+		),
 		hits:      hits,
 		misses:    misses,
 		evictions: evictions,

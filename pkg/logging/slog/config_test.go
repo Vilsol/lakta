@@ -81,5 +81,5 @@ func TestConfig_NewDefaultConfig(t *testing.T) {
 	c := NewDefaultConfig()
 	testza.AssertEqual(t, config.DefaultInstanceName, c.Name)
 	testza.AssertEqual(t, levelInfo, c.Level)
-	testza.AssertTrue(t, c.GlobalDefault)
+	testza.AssertTrue(t, c.Global)
 }

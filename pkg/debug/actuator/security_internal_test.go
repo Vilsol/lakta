@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/MarvinJWendt/testza"
+	"github.com/Vilsol/lakta/pkg/lakta"
 	"github.com/Vilsol/lakta/pkg/testkit"
 	"github.com/gofiber/fiber/v3"
 )
@@ -18,7 +19,7 @@ func initModule(t *testing.T, opts ...Option) (*Module, error) {
 	t.Helper()
 	h := testkit.NewHarness(t)
 	act := NewModule(opts...)
-	return act, act.Init(h.Ctx())
+	return act, lakta.InitModule(h.Ctx(), act) //nolint:wrapcheck // tests assert on the module's own error
 }
 
 func TestSecurityNonLoopbackNoAuthRefuses(t *testing.T) {
@@ -35,7 +36,7 @@ func TestSecurityNonLoopbackAllowInsecureStarts(t *testing.T) {
 	act.config.AllowInsecure = true
 
 	h := testkit.NewHarness(t)
-	err := act.Init(h.Ctx())
+	err := lakta.InitModule(h.Ctx(), act)
 	testza.AssertNoError(t, err)
 }
 
@@ -82,7 +83,7 @@ func TestSecurityLoggersUnconditionalEvenAllowInsecure(t *testing.T) {
 	act.config.AllowInsecure = true
 
 	h := testkit.NewHarness(t)
-	testza.AssertNoError(t, act.Init(h.Ctx()))
+	testza.AssertNoError(t, lakta.InitModule(h.Ctx(), act))
 
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/debug/loggers", nil)
 	resp, testErr := act.app.Test(req)

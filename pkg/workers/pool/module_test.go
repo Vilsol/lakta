@@ -22,7 +22,7 @@ func setup(t *testing.T, data map[string]any, options ...pool.Option) (*pool.Reg
 	k := koanf.New(".")
 	testza.AssertNoError(t, k.Load(confmap.Provider(data, "."), nil))
 	testza.AssertNoError(t, m.LoadConfig(k))
-	testza.AssertNoError(t, m.Init(h.Ctx()))
+	testza.AssertNoError(t, lakta.InitModule(h.Ctx(), m))
 	t.Cleanup(func() { _ = m.Shutdown(context.Background()) })
 
 	reg, err := lakta.Invoke[*pool.Registry](h.Ctx())
@@ -100,4 +100,25 @@ func TestModule_ShutdownClosesAllPools(t *testing.T) {
 		err = p.Submit(t.Context(), func(_ context.Context) error { return nil })
 		testza.AssertErrorIs(t, err, pool.ErrPoolClosed)
 	}
+}
+
+func TestModule_TwoInstancesInOneRuntime(t *testing.T) {
+	t.Parallel()
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	var names []string
+
+	err := lakta.NewRuntime(
+		pool.NewModule(pool.WithName("io")),
+		pool.NewModule(pool.WithName("cpu")),
+		lakta.Provide(func(instances lakta.Instances[*pool.Registry]) {
+			names = instances.Names()
+			cancel()
+		}),
+	).RunContext(ctx)
+
+	testza.AssertNoError(t, err)
+	testza.AssertEqual(t, []string{"cpu", "io"}, names)
 }

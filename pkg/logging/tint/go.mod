@@ -8,7 +8,6 @@ require (
 	github.com/Vilsol/lakta/pkg/testkit v0.5.1
 	github.com/knadh/koanf/v2 v2.3.5
 	github.com/lmittmann/tint v1.2.0
-	github.com/samber/oops v1.23.0
 )
 
 require (
@@ -42,6 +41,7 @@ require (
 	github.com/samber/do/v2 v2.1.0 // indirect
 	github.com/samber/go-type-to-string v1.8.0 // indirect
 	github.com/samber/lo v1.53.0 // indirect
+	github.com/samber/oops v1.23.0 // indirect
 	github.com/sergi/go-diff v1.4.0 // indirect
 	github.com/sourcegraph/conc v0.3.0 // indirect
 	github.com/spf13/pflag v1.0.10 // indirect

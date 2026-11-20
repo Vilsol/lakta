@@ -16,8 +16,10 @@ import (
 // trailing error) are what it provides.
 type Constructor struct {
 	fn         reflect.Value
+	name       string
 	in         []reflect.Type
 	deps       []reflect.Type
+	optional   []reflect.Type
 	supplied   []reflect.Type
 	out        []reflect.Type
 	returnsErr bool
@@ -34,17 +36,35 @@ func NewConstructor(fn any, supplied ...reflect.Type) Constructor {
 		panic(fmt.Sprintf("lakta: constructor must be a function, got %T", fn))
 	}
 
-	t := v.Type()
-	if t.IsVariadic() {
-		panic(fmt.Sprintf("lakta: constructor %T must not be variadic", fn))
+	c, err := newConstructor(v, runtime.FuncForPC(v.Pointer()).Name(), supplied)
+	if err != nil {
+		panic(fmt.Sprintf("lakta: %v", err))
 	}
 
-	c := Constructor{fn: v, in: slices.Collect(t.Ins()), supplied: supplied, out: slices.Collect(t.Outs())}
+	return c
+}
+
+func newConstructor(fn reflect.Value, name string, supplied []reflect.Type) (Constructor, error) {
+	t := fn.Type()
+	if t.IsVariadic() {
+		return Constructor{}, oops.Errorf("%s must not be variadic", name)
+	}
+
+	c := Constructor{fn: fn, name: name, in: slices.Collect(t.Ins()), supplied: supplied, out: slices.Collect(t.Outs())}
 
 	for _, in := range c.in {
-		if in != reflect.TypeFor[context.Context]() && !slices.Contains(supplied, in) {
-			c.deps = append(c.deps, in)
+		if !c.fromDI(in) {
+			continue
 		}
+
+		// Optional and Instances depend on their underlying type only for
+		// ordering: the function still runs when nothing provides it.
+		if wrapper, ok := reflect.Zero(in).Interface().(wrapperType); ok {
+			c.optional = append(c.optional, wrapper.wrapped())
+			continue
+		}
+
+		c.deps = append(c.deps, in)
 	}
 
 	if n := len(c.out); n > 0 && c.out[n-1] == reflect.TypeFor[error]() {
@@ -52,16 +72,22 @@ func NewConstructor(fn any, supplied ...reflect.Type) Constructor {
 		c.out = c.out[:n-1]
 	}
 
-	return c
+	return c, nil
+}
+
+func (c Constructor) fromDI(t reflect.Type) bool {
+	return t != reflect.TypeFor[context.Context]() && !slices.Contains(c.supplied, t)
 }
 
 // Name returns the function's qualified name, e.g. "main.NewServer".
-func (c Constructor) Name() string {
-	return runtime.FuncForPC(c.fn.Pointer()).Name()
-}
+func (c Constructor) Name() string { return c.name }
 
-// Dependencies returns the parameter types resolved from DI, in declaration order.
+// Dependencies returns the parameter types that must be provided, in declaration order.
 func (c Constructor) Dependencies() []reflect.Type { return c.deps }
+
+// OptionalDependencies returns the types behind Optional and Instances
+// parameters: the function runs without them, but after their providers.
+func (c Constructor) OptionalDependencies() []reflect.Type { return c.optional }
 
 // Provides returns the result types, excluding a trailing error.
 func (c Constructor) Provides() []reflect.Type { return c.out }
@@ -75,7 +101,7 @@ func (c Constructor) Call(ctx context.Context, supplied ...any) ([]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	return c.invoke(ctx, resolved, supplied)
+	return c.invoke(ctx, resolved, supplied, true)
 }
 
 // Bind resolves the DI parameters now and returns a function that invokes the
@@ -89,7 +115,7 @@ func (c Constructor) Bind(ctx context.Context) (func(ctx context.Context, suppli
 	}
 
 	return func(ctx context.Context, supplied ...any) ([]any, error) {
-		return c.invoke(ctx, resolved, supplied)
+		return c.invoke(ctx, resolved, supplied, true)
 	}, nil
 }
 
@@ -99,18 +125,21 @@ func (c Constructor) resolve(ctx context.Context) ([]reflect.Value, error) {
 	resolved := make([]reflect.Value, len(c.in))
 
 	for i, t := range c.in {
-		if !slices.Contains(c.deps, t) {
+		if !c.fromDI(t) {
 			continue
 		}
 
 		// Looked up only when there is a DI parameter, so a function without
 		// any runs on a context that carries no DI.
-		v, ok := containerOf(ctx).get(t)
+		v, ok, err := resolve(ctx, t)
+		if err != nil {
+			return nil, oops.With("constructor", c.name).Wrapf(err, "%s cannot resolve its %v parameter", c.name, t)
+		}
 		if !ok {
 			return nil, oops.
-				With("constructor", c.Name()).
+				With("constructor", c.name).
 				With("type", t.String()).
-				Wrapf(ErrUnmetDependency, "constructor %s needs %v but nothing provides it", c.Name(), t)
+				Wrapf(ErrUnmetDependency, "constructor %s needs %v but nothing provides it", c.name, t)
 		}
 
 		resolved[i] = reflect.New(t).Elem()
@@ -122,7 +151,9 @@ func (c Constructor) resolve(ctx context.Context) ([]reflect.Value, error) {
 	return resolved, nil
 }
 
-func (c Constructor) invoke(ctx context.Context, resolved []reflect.Value, supplied []any) ([]any, error) {
+// invoke calls the function. wrap adds the constructor's name to a returned
+// error; module Init errors skip it because the runtime names the module.
+func (c Constructor) invoke(ctx context.Context, resolved []reflect.Value, supplied []any, wrap bool) ([]any, error) {
 	args := slices.Clone(resolved)
 
 	for i, t := range c.in {
@@ -137,7 +168,7 @@ func (c Constructor) invoke(ctx context.Context, resolved []reflect.Value, suppl
 
 		idx := slices.IndexFunc(supplied, func(s any) bool { return s != nil && reflect.TypeOf(s).AssignableTo(t) })
 		if idx < 0 {
-			return nil, oops.With("constructor", c.Name()).Errorf("constructor %s was not supplied its %v parameter", c.Name(), t)
+			return nil, oops.With("constructor", c.name).Errorf("constructor %s was not supplied its %v parameter", c.name, t)
 		}
 		args[i] = reflect.ValueOf(supplied[idx])
 	}
@@ -146,7 +177,10 @@ func (c Constructor) invoke(ctx context.Context, resolved []reflect.Value, suppl
 
 	if c.returnsErr {
 		if err, _ := results[len(results)-1].Interface().(error); err != nil {
-			return nil, oops.With("constructor", c.Name()).Wrapf(err, "constructor %s failed", c.Name())
+			if !wrap {
+				return nil, err
+			}
+			return nil, oops.With("constructor", c.name).Wrapf(err, "constructor %s failed", c.name)
 		}
 		results = results[:len(results)-1]
 	}
@@ -159,9 +193,9 @@ func (c Constructor) invoke(ctx context.Context, resolved []reflect.Value, suppl
 	return out, nil
 }
 
-// DependenciesOf returns the deduplicated parameter types of all constructors,
-// sorted by name so module metadata is stable across runs.
-func DependenciesOf(constructors ...Constructor) []reflect.Type {
+// dependenciesOf returns the deduplicated required parameter types of all
+// constructors, sorted by name so module metadata is stable across runs.
+func dependenciesOf(constructors ...Constructor) []reflect.Type {
 	var deps []reflect.Type
 	for _, c := range constructors {
 		for _, t := range c.deps {

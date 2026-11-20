@@ -15,7 +15,6 @@ import (
 	"context"
 	"sync/atomic"
 
-	"github.com/Vilsol/lakta/pkg/config"
 	"github.com/Vilsol/lakta/pkg/lakta"
 	"github.com/Vilsol/slox"
 	"github.com/jackc/pgx/v5"
@@ -43,7 +42,7 @@ var (
 	_ Querier = (pgx.Tx)(nil)
 )
 
-// txCtxKey is instance-scoped so a Q for "default" never picks up another
+// txCtxKey is instance-scoped so a Q for one instance never picks up another
 // instance's transaction.
 type txCtxKey struct{ instance string }
 
@@ -58,40 +57,57 @@ type txState struct {
 func (s *txState) markDone()  { s.done.Store(true) }
 func (s *txState) live() bool { return !s.done.Load() }
 
-// Q returns the active transaction when one is live in ctx, else the pool for
-// the default instance. It requires a runtime/harness ctx carrying the lakta
-// injector; a failed pool lookup yields an errQuerier that fails loudly at
+// Q returns the active transaction when one is live in ctx, else the pool, for
+// the instance a plain *pgxpool.Pool dependency resolves to: the only one, or
+// the one named "default". It requires a runtime/harness ctx carrying the lakta
+// DI container; a failed pool lookup yields an errQuerier that fails loudly at
 // first use rather than nil-panicking.
 func Q(ctx context.Context) Querier { //nolint:ireturn // Querier is the shared pool/tx interface
-	return resolveQuerier(ctx, config.DefaultInstanceName, nil)
+	return resolveQuerier(ctx, "")
 }
 
-// QNamed is the free-function variant of Q for a named instance; it resolves
-// the pool via DI.
+// QNamed is Q for the instance registered under name (pgx.WithName).
 func QNamed(ctx context.Context, name string) Querier { //nolint:ireturn // Querier is the shared pool/tx interface
-	return resolveQuerier(ctx, name, nil)
+	return resolveQuerier(ctx, name)
 }
 
-// Querier is the named-instance equivalent of Q, resolving against
-// m.config.Name and falling back to the pool this module owns.
+// Querier is the module-bound equivalent of Q: this instance's live
+// transaction, else the pool this module owns.
 func (m *Module) Querier(ctx context.Context) Querier { //nolint:ireturn // Querier is the shared pool/tx interface
-	return resolveQuerier(ctx, m.config.Name, m.instance)
+	if m.instance == nil {
+		return resolveQuerier(ctx, m.Name())
+	}
+	if st, ok := liveTx(ctx, m.Name()); ok {
+		return st.tx
+	}
+	return m.instance
 }
 
 // resolveQuerier is the shared Q logic: a live tx under the instance key wins,
-// otherwise the fallback pool (an explicitly-held pool, else the DI pool).
-func resolveQuerier(ctx context.Context, instance string, fallback *pgxpool.Pool) Querier { //nolint:ireturn // Querier is the shared pool/tx interface
-	if st, ok := ctx.Value(txCtxKey{instance: instance}).(*txState); ok && st.live() {
-		return st.tx
-	}
-	if fallback != nil {
-		return fallback
-	}
-	pool, err := lakta.Invoke[*pgxpool.Pool](ctx)
+// otherwise the instance's pool from DI.
+func resolveQuerier(ctx context.Context, name string) Querier { //nolint:ireturn // Querier is the shared pool/tx interface
+	pool, instance, err := resolvePool(ctx, name)
 	if err != nil {
 		return errQuerier{err: oops.Wrapf(err, "no active transaction and no *pgxpool.Pool in context")}
 	}
+	if st, ok := liveTx(ctx, instance); ok {
+		return st.tx
+	}
 	return pool
+}
+
+// resolvePool looks up the pool registered under name and returns it with the
+// instance name its transactions are keyed by. An empty name means the instance
+// a plain *pgxpool.Pool dependency resolves to; it is turned into that
+// instance's real name so named and unnamed helpers share one transaction.
+func resolvePool(ctx context.Context, name string) (*pgxpool.Pool, string, error) {
+	// Q runs on every query, so this must not build an Instances map.
+	return lakta.InvokeNamed[*pgxpool.Pool](ctx, name)
+}
+
+func liveTx(ctx context.Context, instance string) (*txState, bool) {
+	st, ok := ctx.Value(txCtxKey{instance: instance}).(*txState)
+	return st, ok && st.live()
 }
 
 // TxOption configures a top-level transaction's pgx.TxOptions.
@@ -120,31 +136,55 @@ func buildTxOptions(opts []TxOption) pgx.TxOptions {
 	return o
 }
 
-// WithTx runs fn inside a transaction on the default instance. If a live tx is
-// already in ctx, fn runs in a nested SAVEPOINT (opts ignored — pgx savepoints
-// inherit the parent isolation; a debug log notes any isolation opts passed).
-// It commits on success, rolls back on error, and rolls back and re-panics on
-// panic, setting done in every terminal path.
+// WithTx runs fn inside a transaction on the instance Q resolves (the only
+// one, or the one named "default"). If a live tx is already in ctx, fn runs in
+// a nested SAVEPOINT (opts ignored — pgx savepoints inherit the parent
+// isolation; a debug log notes any isolation opts passed). It commits on
+// success, rolls back on error, and rolls back and re-panics on panic, setting
+// done in every terminal path.
 func WithTx(ctx context.Context, fn func(context.Context) error, opts ...TxOption) error {
-	key := txCtxKey{instance: config.DefaultInstanceName}
-	if st, ok := ctx.Value(key).(*txState); ok && st.live() {
-		return nestedTx(ctx, key, config.DefaultInstanceName, st, opts, fn)
-	}
-	return beginTopLevel(ctx, key, config.DefaultInstanceName, opts, fn)
+	return runTx(ctx, "", true, opts, fn)
+}
+
+// WithTxNamed is WithTx for the instance registered under name; QNamed with
+// the same name sees its transaction.
+func WithTxNamed(ctx context.Context, name string, fn func(context.Context) error, opts ...TxOption) error {
+	return runTx(ctx, name, true, opts, fn)
 }
 
 // WithNewTx forces a fresh top-level tx on the pool even when one is already in
 // ctx (it does not nest); same commit/rollback/guard machinery as WithTx.
 func WithNewTx(ctx context.Context, fn func(context.Context) error, opts ...TxOption) error {
-	return beginTopLevel(ctx, txCtxKey{instance: config.DefaultInstanceName}, config.DefaultInstanceName, opts, fn)
+	return runTx(ctx, "", false, opts, fn)
 }
 
-func beginTopLevel(ctx context.Context, key txCtxKey, instance string, opts []TxOption, fn func(context.Context) error) error {
-	pool, err := lakta.Invoke[*pgxpool.Pool](ctx)
+// WithNewTxNamed is WithNewTx for the instance registered under name.
+func WithNewTxNamed(ctx context.Context, name string, fn func(context.Context) error, opts ...TxOption) error {
+	return runTx(ctx, name, false, opts, fn)
+}
+
+func runTx(ctx context.Context, name string, nest bool, opts []TxOption, fn func(context.Context) error) error {
+	pool, instance, err := resolvePool(ctx, name)
 	if err != nil {
 		return oops.Wrapf(err, "failed to resolve *pgxpool.Pool for transaction")
 	}
 
+	key := txCtxKey{instance: instance}
+	if st, ok := liveTx(ctx, instance); nest && ok {
+		return nestedTx(ctx, key, instance, st, opts, fn)
+	}
+
+	return beginTopLevel(ctx, pool, key, instance, opts, fn)
+}
+
+func beginTopLevel(
+	ctx context.Context,
+	pool *pgxpool.Pool,
+	key txCtxKey,
+	instance string,
+	opts []TxOption,
+	fn func(context.Context) error,
+) error {
 	txOpts := buildTxOptions(opts)
 	tx, err := pool.BeginTx(ctx, txOpts)
 	if err != nil {

@@ -23,7 +23,7 @@ func TestWithValues_BeatsFilesEnvAndFlags(t *testing.T) {
 		WithArgs([]string{"--app.name=from-flag"}),
 		WithValues(map[string]any{"app.name": "from-override", "app.jwks": "http://127.0.0.1:1"}),
 	)
-	testza.AssertNil(t, m.Init(ctx))
+	testza.AssertNil(t, lakta.InitModule(ctx, m))
 
 	k := m.Koanf()
 	testza.AssertEqual(t, "from-override", k.String("app.name"))
@@ -40,7 +40,7 @@ func TestWithValues_SurvivesReload(t *testing.T) {
 
 	ctx := setupModuleCtx(t)
 	m := NewModule(WithConfigDirs(dir), WithValues(map[string]any{"app.socket": "/tmp/s.sock"}))
-	testza.AssertNil(t, m.Init(ctx))
+	testza.AssertNil(t, lakta.InitModule(ctx, m))
 
 	testza.AssertNil(t, os.WriteFile(path, []byte("app:\n  name: b\n"), 0o600))
 	testza.AssertNil(t, m.reload())
@@ -54,7 +54,7 @@ func TestWithValues_Provenance(t *testing.T) {
 
 	ctx := setupModuleCtx(t)
 	m := NewModule(WithConfigDirs("/nonexistent"), WithValues(map[string]any{"app.x": 1}))
-	testza.AssertNil(t, m.Init(ctx))
+	testza.AssertNil(t, lakta.InitModule(ctx, m))
 
 	var origin string
 	for _, e := range m.ProvenanceSnapshot() {
@@ -70,7 +70,7 @@ func TestProfile_ProvidedInDI(t *testing.T) {
 
 	ctx := setupModuleCtx(t)
 	m := NewModule(WithConfigDirs("/nonexistent"), WithProfile("dev"))
-	testza.AssertNil(t, m.Init(ctx))
+	testza.AssertNil(t, lakta.InitModule(ctx, m))
 
 	p, err := lakta.Invoke[Profile](ctx)
 	testza.AssertNil(t, err)

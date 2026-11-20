@@ -2,13 +2,13 @@ package policy
 
 import (
 	"context"
-	"reflect"
 
 	"github.com/Vilsol/lakta/pkg/config"
 	"github.com/Vilsol/lakta/pkg/lakta"
 	"github.com/failsafe-go/failsafe-go"
-	"github.com/knadh/koanf/v2"
 	"github.com/samber/oops"
+	"go.opentelemetry.io/otel"
+	otelmetric "go.opentelemetry.io/otel/metric"
 )
 
 // Module provides a [Registry] of named resilience policies via DI.
@@ -16,76 +16,53 @@ import (
 // supported because circuit breakers hold runtime state that a reload would
 // silently reset.
 type Module struct {
+	config.Base[Config]
+
 	config   Config
 	registry *Registry
 }
 
 // NewModule creates a new resilience policy module.
 func NewModule(options ...Option) *Module {
-	return &Module{
-		config: NewConfig(options...),
-	}
-}
+	m := &Module{config: NewConfig(options...)}
+	m.Base = config.NewBase(config.CategoryResilience, "policy", m.config.Name, &m.config)
 
-// ConfigPath returns the koanf path for this module's configuration.
-func (m *Module) ConfigPath() string {
-	return config.ModulePath(config.CategoryResilience, "policy", m.config.Name)
-}
-
-// LoadConfig loads configuration from koanf.
-func (m *Module) LoadConfig(k *koanf.Koanf) error {
-	return m.config.LoadFromKoanf(k, m.ConfigPath())
-}
-
-// DescribeConfig returns the config loaded from k without changing the module.
-func (m *Module) DescribeConfig(k *koanf.Koanf) (any, error) {
-	cfg := m.config
-	err := cfg.LoadFromKoanf(k, m.ConfigPath())
-	return cfg, err
+	return m
 }
 
 // Init builds the policy executors and provides the [Registry] to the injector.
-func (m *Module) Init(ctx context.Context) error {
+// Metrics go to the DI MeterProvider, or the global one when otel is absent.
+func (m *Module) Init(mp lakta.Optional[otelmetric.MeterProvider]) (*Registry, error) {
+	provider := otel.GetMeterProvider()
+	if p, ok := mp.Get(); ok {
+		provider = p
+	}
+
 	executors := make(map[string]failsafe.Executor[any], len(m.config.CodePolicies)+len(m.config.Policies))
 
 	for name, policies := range m.config.CodePolicies {
 		if len(policies) == 0 {
-			return oops.Errorf("resilience policy %q defines no primitives", name)
+			return nil, oops.Errorf("resilience policy %q defines no primitives", name)
 		}
 		executors[name] = failsafe.With(policies...)
 	}
-	pm := newPolicyMetrics()
+	pm := newPolicyMetrics(m.Name(), provider)
 	for name, pc := range m.config.Policies {
 		built, limiter, err := pc.buildWithMetrics(name, pm)
 		if err != nil {
-			return oops.Wrapf(err, "failed to build resilience policy %q", name)
+			return nil, oops.Wrapf(err, "failed to build resilience policy %q", name)
 		}
 		executors[name] = failsafe.With(built...)
 		if limiter != nil {
 			if err := pm.registerLimiterGauges(name, limiter); err != nil {
-				return oops.Wrapf(err, "failed to register limiter gauges for %q", name)
+				return nil, oops.Wrapf(err, "failed to register limiter gauges for %q", name)
 			}
 		}
 	}
 
 	m.registry = &Registry{executors: executors}
-	lakta.ProvideValue(ctx, m.registry)
 
-	return nil
-}
-
-// Provides returns the types this module registers in DI.
-func (m *Module) Provides() []reflect.Type {
-	return []reflect.Type{
-		reflect.TypeFor[*Registry](),
-	}
-}
-
-// Dependencies declares the optional types this module needs from DI before Init.
-func (m *Module) Dependencies() ([]reflect.Type, []reflect.Type) {
-	return nil, []reflect.Type{
-		reflect.TypeFor[*koanf.Koanf](),
-	}
+	return m.registry, nil
 }
 
 // Shutdown is a no-op for the resilience policy module.

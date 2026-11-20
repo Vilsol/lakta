@@ -23,7 +23,7 @@ func newTally() *tally { return &tally{} }
 
 func initScheduler(t *testing.T, h *testkit.Harness, m *scheduler.Module) *scheduler.Scheduler {
 	t.Helper()
-	testza.AssertNoError(t, m.Init(h.Ctx()))
+	testza.AssertNoError(t, lakta.InitModule(h.Ctx(), m))
 	testza.AssertNoError(t, m.StartAsync(h.Ctx()))
 	t.Cleanup(func() { _ = m.Shutdown(context.Background()) })
 
@@ -68,7 +68,7 @@ func TestWithJob_UnresolvedDependencyFailsInit(t *testing.T) {
 	h := testkit.NewHarness(t)
 	m := scheduler.NewModule(scheduler.WithJob("j", everyHour, func(*tally) error { return nil }))
 
-	err := m.Init(h.Ctx())
+	err := lakta.InitModule(h.Ctx(), m)
 	testza.AssertTrue(t, errors.Is(err, lakta.ErrUnmetDependency))
 	testza.AssertContains(t, err.Error(), `"j"`)
 }
@@ -92,8 +92,7 @@ func TestWithJob_LegacySignatureNeedsNothingFromDI(t *testing.T) {
 		return nil
 	}))
 
-	required, _ := m.Dependencies()
-	testza.AssertEqual(t, 0, len(required))
+	testza.AssertEqual(t, 0, len(m.Constructors()))
 	testza.AssertNoError(t, lakta.NewRuntime(m).Validate())
 
 	testza.AssertNoError(t, initScheduler(t, testkit.NewHarness(t), m).RunNow("j"))

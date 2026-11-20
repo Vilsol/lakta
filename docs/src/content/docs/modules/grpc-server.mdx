@@ -72,6 +72,10 @@ The following middleware is applied automatically:
 - **Logging** — structured request/response logging via slox
 - **OpenTelemetry** — trace propagation (when otel is enabled)
 
+## Health service
+
+With `health_check` enabled the server registers the standard `grpc.health.v1.Health` service. The module takes `*health.Health` as an optional dependency at `Init`: `Check` reports `SERVING` while that registry's checks pass. Without a health module in the runtime it reports `NOT_SERVING`.
+
 ## Multi-instance
 
 ```go compile=skip

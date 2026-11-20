@@ -16,10 +16,10 @@ import (
 )
 
 var (
-	_ lakta.SyncModule   = (*Module)(nil)
-	_ lakta.Configurable = (*Module)(nil)
-	_ lakta.NamedModule  = (*Module)(nil)
-	_ lakta.Dependent    = (*Module)(nil)
+	_ lakta.SyncModule        = (*Module)(nil)
+	_ lakta.Configurable      = (*Module)(nil)
+	_ lakta.NamedModule       = (*Module)(nil)
+	_ lakta.ConstructorHolder = (*Module)(nil)
 )
 
 // injectRuntimeCtx sets the unexported SyncCtx.ctx field via reflection so the
@@ -34,10 +34,10 @@ func injectRuntimeCtx(m *Module, ctx context.Context) {
 func TestShutdown_ForcesStopOnDeadline(t *testing.T) {
 	t.Parallel()
 
-	ctx := context.Background()
+	ctx := lakta.NewContext(context.Background())
 	m := NewModule(WithHost("127.0.0.1"), WithPort(0))
 	injectRuntimeCtx(m, ctx) // required: stream interceptors call m.RuntimeCtx() lazily
-	testza.AssertNoError(t, m.Init(ctx))
+	testza.AssertNoError(t, lakta.InitModule(ctx, m))
 
 	lis, err := (&net.ListenConfig{}).Listen(ctx, "tcp", "127.0.0.1:0")
 	testza.AssertNoError(t, err)
@@ -68,10 +68,10 @@ func TestShutdown_ForcesStopOnDeadline(t *testing.T) {
 func TestStart_DoesNotStopServerOnContextCancel(t *testing.T) {
 	t.Parallel()
 
-	ctx := context.Background()
+	ctx := lakta.NewContext(context.Background())
 	m := NewModule(WithHost("127.0.0.1"), WithPort(0))
 	injectRuntimeCtx(m, ctx)
-	testza.AssertNoError(t, m.Init(ctx))
+	testza.AssertNoError(t, lakta.InitModule(ctx, m))
 
 	hs := grpchealth.NewServer()
 	healthpb.RegisterHealthServer(m.server, hs)

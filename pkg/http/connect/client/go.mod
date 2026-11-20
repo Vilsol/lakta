@@ -11,7 +11,6 @@ require (
 	github.com/Vilsol/lakta/pkg/auth/verifier v0.5.1
 	github.com/Vilsol/lakta/pkg/http/connect v0.5.1
 	github.com/Vilsol/lakta/pkg/testkit v0.5.1
-	github.com/knadh/koanf/v2 v2.3.5
 	github.com/samber/oops v1.23.0
 	golang.org/x/oauth2 v0.36.0
 	google.golang.org/protobuf v1.36.11
@@ -51,6 +50,7 @@ require (
 	github.com/knadh/koanf/providers/env/v2 v2.0.0 // indirect
 	github.com/knadh/koanf/providers/file v1.2.1 // indirect
 	github.com/knadh/koanf/providers/posflag v1.0.1 // indirect
+	github.com/knadh/koanf/v2 v2.3.5 // indirect
 	github.com/lestrrat-go/blackmagic v1.0.4 // indirect
 	github.com/lestrrat-go/dsig v1.3.0 // indirect
 	github.com/lestrrat-go/dsig-secp256k1 v1.0.0 // indirect

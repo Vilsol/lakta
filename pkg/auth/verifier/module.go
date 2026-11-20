@@ -23,6 +23,8 @@ const profileEnvVar = "LAKTA_PROFILE"
 
 // Module provides a *Registry at modules.auth.verifier.<instance> via DI.
 type Module struct {
+	config.Base[Config]
+
 	config   Config
 	registry *Registry
 	profile  config.Profile
@@ -32,62 +34,44 @@ type Module struct {
 
 // NewModule creates a new auth verifier module.
 func NewModule(options ...Option) *Module {
-	return &Module{
-		config: NewConfig(options...),
-	}
-}
+	m := &Module{config: NewConfig(options...)}
+	m.Base = config.NewBase(config.CategoryAuth, "verifier", m.config.Name, &m.config)
 
-// ConfigPath returns the koanf path for this module's configuration.
-func (m *Module) ConfigPath() string {
-	return config.ModulePath(config.CategoryAuth, "verifier", m.config.Name)
-}
-
-// LoadConfig loads configuration from koanf.
-func (m *Module) LoadConfig(k *koanf.Koanf) error {
-	return m.config.LoadFromKoanf(k, m.ConfigPath())
-}
-
-// DescribeConfig returns the config loaded from k without changing the module.
-func (m *Module) DescribeConfig(k *koanf.Koanf) (any, error) {
-	cfg := m.config
-	err := cfg.LoadFromKoanf(k, m.ConfigPath())
-	return cfg, err
+	return m
 }
 
 // Init builds the Registry from config and provides it into DI. Under a
 // production profile it refuses configurations that only make sense in
 // development. When a *health.Health is in DI, it registers a readiness check
 // that passes once every issuer's keys have loaded.
-func (m *Module) Init(ctx context.Context) error {
-	m.profile = activeProfile(ctx)
+func (m *Module) Init(ctx context.Context, profile lakta.Optional[config.Profile], h lakta.Optional[*health.Health]) (*Registry, error) {
+	m.profile = activeProfile(profile)
 
 	if err := checkProduction(m.profile, m.config); err != nil {
-		return err
+		return nil, err
 	}
 
 	state, cancel, err := m.buildState(ctx, m.config)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	m.cacheCancel = cancel
 	m.registry = &Registry{}
 	m.registry.state.Store(state)
 
-	lakta.ProvideValue(ctx, m.registry)
-
-	if h, herr := lakta.Invoke[*health.Health](ctx); herr == nil {
-		if rerr := h.Register(health.Config{Name: "auth-verifier-" + m.config.Name, Check: m.registry.Ready}); rerr != nil {
-			return oops.Wrapf(rerr, "auth: failed to register readiness check")
+	if checks, ok := h.Get(); ok {
+		if rerr := checks.Register(health.Config{Name: "auth-verifier-" + m.Name(), Check: m.registry.Ready}); rerr != nil {
+			return nil, oops.Wrapf(rerr, "auth: failed to register readiness check")
 		}
 	}
 
-	return nil
+	return m.registry, nil
 }
 
 // activeProfile prefers the config module's profile and falls back to the env var.
-func activeProfile(ctx context.Context) config.Profile {
-	if p, err := lakta.Invoke[config.Profile](ctx); err == nil {
+func activeProfile(profile lakta.Optional[config.Profile]) config.Profile {
+	if p, ok := profile.Get(); ok {
 		return p
 	}
 	return config.Profile(os.Getenv(profileEnvVar))
@@ -239,29 +223,13 @@ func discoverJWKS(ctx context.Context, issuer string) (string, error) {
 	return claims.JWKSURL, nil
 }
 
-// Provides returns the types this module registers in DI.
-func (m *Module) Provides() []reflect.Type {
-	return []reflect.Type{
-		reflect.TypeFor[*Registry](),
-	}
-}
-
-// Dependencies declares the optional types this module needs from DI before Init.
-func (m *Module) Dependencies() ([]reflect.Type, []reflect.Type) {
-	return nil, []reflect.Type{
-		reflect.TypeFor[*koanf.Koanf](),
-		reflect.TypeFor[config.Profile](),
-		reflect.TypeFor[*health.Health](),
-	}
-}
-
 // OnReload rebuilds the verifiers only when issuers/audience/static_key (or the
 // claim paths) change; JWKS rotation is already automatic via the cache.
 func (m *Module) OnReload(k *koanf.Koanf) {
 	ctx := context.Background()
 
 	newCfg := m.config
-	if err := newCfg.LoadFromKoanf(k, m.ConfigPath()); err != nil {
+	if err := config.UnmarshalKoanf(&newCfg, k, m.ConfigPath()); err != nil {
 		slox.Error(ctx, "auth: config reload failed to unmarshal; keeping previous verifiers", slog.Any("error", err))
 		return
 	}

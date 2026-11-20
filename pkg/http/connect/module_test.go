@@ -13,6 +13,7 @@ import (
 	connectmod "github.com/Vilsol/lakta/pkg/http/connect"
 	testv1 "github.com/Vilsol/lakta/pkg/http/connect/internal/gen/test/v1"
 	"github.com/Vilsol/lakta/pkg/http/connect/internal/gen/test/v1/testv1connect"
+	"github.com/Vilsol/lakta/pkg/lakta"
 	"github.com/Vilsol/lakta/pkg/testkit"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
@@ -122,8 +123,8 @@ func TestConnectModule_GracefulDrain(t *testing.T) {
 		}),
 	)
 
-	ctx := context.Background()
-	testza.AssertNil(t, m.Init(ctx))
+	ctx := lakta.NewContext(context.Background())
+	testza.AssertNil(t, lakta.InitModule(ctx, m))
 	go func() { _ = m.Start(ctx) }()
 	addr := testkit.WaitForAddr(t, m).String()
 

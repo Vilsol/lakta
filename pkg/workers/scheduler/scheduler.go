@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Vilsol/lakta/pkg/lakta"
 	"github.com/Vilsol/slox"
 	"github.com/go-co-op/gocron/v2" // verified v2.21.2
 	"github.com/samber/oops"
@@ -33,10 +34,11 @@ type JobInfo struct {
 // Scheduler wraps a gocron.Scheduler plus a name→job map, guarded by mu for
 // concurrent Register/RunNow during hot-reload.
 type Scheduler struct {
-	cron   gocron.Scheduler // verified v2.21.2: Scheduler is an interface
-	tracer oteltrace.Tracer // module tracer (noop when otel absent)
-	defTZ  string           // scheduler-wide default timezone
-	runCtx context.Context  //nolint:containedctx // parent ctx for gocron.WithContext; carries values, gocron owns cancellation
+	cron     gocron.Scheduler // verified v2.21.2: Scheduler is an interface
+	tracer   oteltrace.Tracer // module tracer (noop when otel absent)
+	instance string           // module instance name, stamped on job spans
+	defTZ    string           // scheduler-wide default timezone
+	runCtx   context.Context  //nolint:containedctx // parent ctx for gocron.WithContext; carries values, gocron owns cancellation
 
 	mu    sync.Mutex
 	jobs  map[string]gocron.Job // verified v2.21.2: gocron.Job is an interface
@@ -182,7 +184,7 @@ func (s *Scheduler) wrap(name string, jitter time.Duration, fn func(ctx context.
 		}
 
 		ctx, span := s.tracer.Start(ctx, "scheduler.job",
-			oteltrace.WithAttributes(attribute.String("job.name", name)))
+			oteltrace.WithAttributes(attribute.String("job.name", name), attribute.String(lakta.InstanceAttribute, s.instance)))
 		defer span.End()
 
 		var err error

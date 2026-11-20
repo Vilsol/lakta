@@ -117,6 +117,8 @@ connect.WithSlot(connect.SlotAuth, authconnect.New(
 ))
 ```
 
+`authconnect.New` returns a slot constructor that takes the `*verifier.Registry`, so the connect module is initialized after the verifier module wherever the two are listed. With `authconnect.WithRegistry(reg)` the constructor uses `reg` and takes no parameters.
+
 A missing token passes only for public procedures; an invalid token is always rejected. Handlers read the `*verifier.Principal` (with `Session` from `sid` and the self-redacting `Raw` token for forwarding) via `verifier.PrincipalFrom(ctx)`. Every rejection emits a `security_event` log line with the internal reason (`missing`, `expired`, `audience`, ...); the wire error stays an opaque `UNAUTHENTICATED`. Streams are cancelled when the token expires.
 
 ### With an authorizer

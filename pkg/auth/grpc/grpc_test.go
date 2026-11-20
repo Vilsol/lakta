@@ -46,7 +46,7 @@ func testRegistry(t *testing.T) *verifier.Registry {
 	}, "."), nil))
 	mod := verifier.NewModule()
 	testza.AssertNoError(t, mod.LoadConfig(k))
-	testza.AssertNoError(t, mod.Init(h.Ctx()))
+	testza.AssertNoError(t, lakta.InitModule(h.Ctx(), mod))
 	t.Cleanup(func() { _ = mod.Shutdown(h.Ctx()) })
 	reg, err := lakta.Invoke[*verifier.Registry](h.Ctx())
 	testza.AssertNoError(t, err)

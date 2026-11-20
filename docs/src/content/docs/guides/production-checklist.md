@@ -26,7 +26,7 @@ A pass over every switch worth flipping before a Lakta service takes real traffi
 
 - [ ] **`terminationGracePeriodSeconds` exceeds 30s** — the runtime needs its full shutdown deadline ([deployment](/lakta/guides/deployment/))
 - [ ] **Long-running work respects context cancellation** — `Start` blocks until ctx cancels; goroutines spawned in `StartAsync` must exit on cancel ([lifecycle](/lakta/getting-started/lifecycle/))
-- [ ] **Init order is declared, not assumed** — modules that need each other declare `Provides`/`Dependencies` rather than relying on argument order ([modules](/lakta/core-concepts/modules/))
+- [ ] **Init order is declared, not assumed** — modules that need each other say so in their `Init` signature (parameters and results) rather than relying on argument order ([modules](/lakta/core-concepts/modules/))
 
 ## Attack surface
 

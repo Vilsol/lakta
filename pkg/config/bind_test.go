@@ -10,6 +10,7 @@ import (
 
 	"github.com/MarvinJWendt/testza"
 	"github.com/Vilsol/lakta/pkg/config"
+	"github.com/Vilsol/lakta/pkg/lakta"
 	"github.com/Vilsol/lakta/pkg/testkit"
 	"github.com/knadh/koanf/v2"
 )
@@ -52,7 +53,7 @@ func TestBind_BasicGetReturnsConfig(t *testing.T) {
 	})
 
 	mod := config.Bind[testConfig](keyApp, keyLimits)
-	err := mod.Init(h.Ctx())
+	err := lakta.InitModule(h.Ctx(), mod)
 	testza.AssertNil(t, err)
 
 	cfg := config.Get[testConfig](h.Ctx())
@@ -70,7 +71,7 @@ func TestBind_ValidationHappyPath(t *testing.T) {
 	})
 
 	mod := config.Bind[validatedConfig](keyLimits)
-	err := mod.Init(h.Ctx())
+	err := lakta.InitModule(h.Ctx(), mod)
 	testza.AssertNil(t, err)
 
 	cfg := config.Get[validatedConfig](h.Ctx())
@@ -87,7 +88,7 @@ func TestBind_ValidationRejection(t *testing.T) {
 	})
 
 	mod := config.Bind[validatedConfig](keyLimits)
-	err := mod.Init(h.Ctx())
+	err := lakta.InitModule(h.Ctx(), mod)
 	testza.AssertNotNil(t, err)
 	testza.AssertContains(t, err.Error(), "validation failed")
 }
@@ -105,7 +106,7 @@ func TestBind_HotReloadTriggersOnChange(t *testing.T) {
 	})
 
 	mod := config.Bind[testConfig](keyApp, keyLimits)
-	err := mod.Init(h.Ctx())
+	err := lakta.InitModule(h.Ctx(), mod)
 	testza.AssertNil(t, err)
 
 	var callbackValue atomic.Pointer[testConfig]
@@ -143,7 +144,7 @@ func TestBind_GetReturnsUpdatedValueAfterReload(t *testing.T) {
 	})
 
 	mod := config.Bind[testConfig](keySvc)
-	err := mod.Init(h.Ctx())
+	err := lakta.InitModule(h.Ctx(), mod)
 	testza.AssertNil(t, err)
 
 	testza.AssertEqual(t, 10, config.Get[testConfig](h.Ctx()).MaxRequests)
@@ -172,7 +173,7 @@ func TestBind_ValidationFailureOnReloadPreservesOldValue(t *testing.T) {
 	})
 
 	mod := config.Bind[validatedConfig](keyLimits)
-	err := mod.Init(h.Ctx())
+	err := lakta.InitModule(h.Ctx(), mod)
 	testza.AssertNil(t, err)
 
 	testza.AssertEqual(t, 50, config.Get[validatedConfig](h.Ctx()).MaxRequests)
@@ -205,7 +206,7 @@ func TestBind_ValidationFailureOnReloadLogsError(t *testing.T) {
 	})
 
 	mod := config.Bind[validatedConfig](keyLimits)
-	testza.AssertNil(t, mod.Init(h.Ctx()))
+	testza.AssertNil(t, lakta.InitModule(h.Ctx(), mod))
 	testza.AssertEqual(t, 50, config.Get[validatedConfig](h.Ctx()).MaxRequests)
 
 	newK := koanf.New(".")
@@ -231,7 +232,7 @@ func TestBind_Shutdown(t *testing.T) {
 
 	h := testkit.NewHarness(t).WithData(map[string]any{})
 	m := config.Bind[testConfig]("foo")
-	testza.AssertNil(t, m.Init(h.Ctx()))
+	testza.AssertNil(t, lakta.InitModule(h.Ctx(), m))
 	testza.AssertNil(t, m.Shutdown(context.Background()))
 }
 
@@ -250,7 +251,7 @@ func TestBind_LoadConfig(t *testing.T) {
 	})
 
 	m := config.Bind[testConfig](keySvc)
-	testza.AssertNil(t, m.Init(h.Ctx()))
+	testza.AssertNil(t, lakta.InitModule(h.Ctx(), m))
 	testza.AssertEqual(t, 10, config.Get[testConfig](h.Ctx()).MaxRequests)
 
 	newK := koanf.New(".")

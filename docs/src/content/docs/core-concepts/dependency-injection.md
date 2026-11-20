@@ -71,15 +71,62 @@ func NewServer(db *squirrel.StatementBuilderType) *DataServer {
 
 Any type registered in DI:
 
-- types a module lists in its `Provides()`, such as `*slog.Logger`, `*koanf.Koanf`, `*pgxpool.Pool`, `*sql.DB`, `*health.Health`, or a Temporal `client.Client`;
+- types a module's `Init` returns, such as `*slog.Logger`, `*koanf.Koanf`, `*pgxpool.Pool`, `*sql.DB`, `*health.Health`, or a Temporal `client.Client`;
 - typed gRPC clients registered with `grpcclient.WithClient` (for example `v1.DataServiceClient`);
 - results of constructors passed to `lakta.Provide`.
 
-DI is keyed by the exact Go type. A constructor that returns `*Store` provides `*Store`, not the interfaces `*Store` implements; return the interface type from the constructor if that is what consumers ask for. Each type can be registered once: a second registration of the same type fails that module's `Init`.
+DI is keyed by the exact Go type. A constructor that returns `*Store` provides `*Store`, not the interfaces `*Store` implements; return the interface type from the constructor if that is what consumers ask for.
+
+Each value is also registered under the instance name of the module that provided it (`default` for unnamed modules and for `lakta.Provide`). A plain parameter resolves to the only instance of its type, or to the one named `default` when there are several. Two providers of one type under one instance name are rejected before anything initializes. See [Multi-instance Modules](/lakta/core-concepts/multi-instance/).
+
+### Optional dependencies
+
+Wrap a parameter in `lakta.Optional[T]` when the code can run without it. `Get()` returns the value and whether anything provides it:
+
+```go compile=decl imports="log/slog,github.com/Vilsol/lakta/pkg/lakta"
+type Store struct{ logger *slog.Logger }
+
+func NewStore(logger lakta.Optional[*slog.Logger]) *Store {
+    l, ok := logger.Get()
+    if !ok {
+        l = slog.Default()
+    }
+
+    return &Store{logger: l}
+}
+```
+
+A missing optional dependency is not an error. When a provider exists, the constructor still runs after it.
+
+### All instances of a type
+
+`lakta.Instances[T]` gives every instance of `T` by the name of the module instance that provided it. Use it when a module runs more than once, for example a primary and a replica database:
+
+```go compile=decl imports="github.com/Vilsol/lakta/pkg/lakta,github.com/jackc/pgx/v5/pgxpool"
+type Repo struct{ primary, replica *pgxpool.Pool }
+
+func NewRepo(pools lakta.Instances[*pgxpool.Pool]) (*Repo, error) {
+    primary, err := pools.Get("primary")
+    if err != nil {
+        return nil, err
+    }
+
+    replica, err := pools.Get("replica")
+    if err != nil {
+        return nil, err // lists the instance names that exist
+    }
+
+    return &Repo{primary: primary, replica: replica}, nil
+}
+```
+
+`Names()` returns the registered names, sorted. Like `Optional`, an `Instances` parameter does not make the type required.
+
+Both wrappers work in constructors passed to `lakta.Provide`, in functions passed to module options, and in a module's `Init`.
 
 ## Missing dependencies
 
-Before any module initializes, the runtime checks that every required type is declared by some module. If not, `Run` returns an error naming the module that needs the type and the type itself:
+Before any module initializes, the runtime checks that every required type is provided by some module. If not, `Run` returns an error naming the module that needs the type and the type itself:
 
 ```
 module *grpcserver.Module requires type *squirrel.StatementBuilderType but no module provides it: unmet module dependency
@@ -91,10 +138,11 @@ For `lakta.Provide` the error names the constructor instead:
 constructor main.NewStore requires type *sql.DB but no module provides it: unmet module dependency
 ```
 
-A second check runs just before each module's `Init`: a required type that another module declared but did not register during its own `Init` (for example because it is disabled by config) is reported with both modules:
+A second check runs just before each module's `Init`: a required type whose provider is disabled by config, or did not register it during its own `Init`, is reported with both modules and the reason:
 
 ```
-module *grpcserver.Module requires client.Client, which *temporal.Module declares but did not provide during Init: unmet module dependency
+constructor main.NewHandlers requires *mymodule.MyService: *mymodule.Module would provide it but is disabled: unmet module dependency
+constructor main.NewHandlers requires *mymodule.MyService: *mymodule.Module declares it but did not provide it during Init: unmet module dependency
 ```
 
 Both errors match `errors.Is(err, lakta.ErrUnmetDependency)`. `Runtime.Validate()` runs the first check, plus cycle detection, without starting anything, which makes it usable in a test:
@@ -124,18 +172,18 @@ func logger(ctx context.Context) *slog.Logger {
 }
 ```
 
-`lakta.MustInvoke[T](ctx)` panics instead of returning an error.
+`lakta.MustInvoke[T](ctx)` panics instead of returning an error. `lakta.InvokeNamed[T](ctx, name)` looks up the value of one named instance; see [Multi-instance Modules](/lakta/core-concepts/multi-instance/#per-request-lookup).
 
 Use these for optional dependencies and one-off lookups. For anything a handler needs on every request, prefer a constructor parameter: it is resolved once, it is checked at startup, and the type can be tested without a DI context.
 
 ## Without a runtime
 
-`lakta.NewContext(parent)` returns a context with a fresh, empty DI container. Use it for one-off commands and tests that initialize modules by hand:
+`lakta.NewContext(parent)` returns a context with a fresh, empty DI container. Use it for one-off commands and tests that initialize modules by hand. `lakta.InitModule(ctx, m)` runs a module's `Init` the way the runtime does: parameters come from DI and results are registered.
 
 ```go compile=stmt imports="context,github.com/Vilsol/lakta/pkg/config,github.com/Vilsol/lakta/pkg/lakta,github.com/knadh/koanf/v2"
 ctx := lakta.NewContext(context.Background())
 
-if err := config.NewModule().Init(ctx); err != nil {
+if err := lakta.InitModule(ctx, config.NewModule()); err != nil {
     panic(err)
 }
 
@@ -145,34 +193,67 @@ _ = k
 
 ## Module authors
 
-A module registers what it provides with `lakta.ProvideValue[T](ctx, value)` during `Init` and declares the same types in `Provides()`. What it reads from DI goes in `Dependencies()`:
+A module's `Init` method is treated like a constructor: its parameters are the module's dependencies and its results, minus a trailing `error`, are what it provides. There is no separate declaration to keep in sync:
 
-```go compile=decl imports="context,reflect,github.com/Vilsol/lakta/pkg/lakta,github.com/knadh/koanf/v2"
+```go compile=decl imports="context,github.com/Vilsol/lakta/pkg/lakta,github.com/hellofresh/health-go/v5"
 type Client struct{}
+
+func (c *Client) Ready(context.Context) error { return nil }
 
 type Module struct{}
 
-func (m *Module) Init(ctx context.Context) error {
-    lakta.ProvideValue(ctx, &Client{})
-    return nil
+func (m *Module) Init(_ context.Context, h lakta.Optional[*health.Health]) (*Client, error) {
+    c := &Client{}
+
+    if registry, ok := h.Get(); ok {
+        if err := registry.Register(health.Config{Name: "client", Check: c.Ready}); err != nil {
+            return nil, err
+        }
+    }
+
+    return c, nil
 }
 
 func (m *Module) Shutdown(context.Context) error { return nil }
-
-func (m *Module) Provides() []reflect.Type {
-    return []reflect.Type{reflect.TypeFor[*Client]()}
-}
-
-func (m *Module) Dependencies() (required, optional []reflect.Type) {
-    return nil, []reflect.Type{reflect.TypeFor[*koanf.Koanf]()}
-}
 ```
 
 Rules:
 
-- Register everything in `Init`, never in `Start` or `StartAsync`. Consumers are constructed during their own `Init`, before anything starts. If the value needs I/O to become usable (a connection, a handshake), register a handle that connects lazily and do the I/O in `Start`/`StartAsync`, as the pgx module does with its pool.
-- Declare every registered type in `Provides()`. The declarations are what the runtime sorts modules by; an undeclared type cannot be a required dependency of another module.
-- `ProvideValue` registers under the static type `T`. To register an interface, name it: `lakta.ProvideValue[client.Client](ctx, c)`.
+- Return everything from `Init`, never register it in `Start` or `StartAsync`. Consumers are constructed during their own `Init`, before anything starts. If the value needs I/O to become usable (a connection, a handshake), return a handle that connects lazily and do the I/O in `Start`/`StartAsync`, as the pgx module does with its pool.
+- The result type is the registered type. To provide an interface, declare the interface as the result type.
+- A nil result is not registered, so `Init` can decline to provide a type. A dependent that requires it then fails startup.
+- Values are registered under the module's instance name (`Name()`, else `default`).
+
+`lakta.ProvideValue[T](ctx, value)` remains for types a signature cannot express, such as a type chosen by an option's type parameter. Call it during `Init` and list the type in `Provides()` so the runtime can order dependents:
+
+```go compile=decl imports="context,reflect,github.com/Vilsol/lakta/pkg/lakta"
+type Module struct {
+    types    []reflect.Type
+    register []func(ctx context.Context)
+}
+
+// Add makes the module provide a T built by build.
+func Add[T any](m *Module, build func() T) {
+    m.types = append(m.types, reflect.TypeFor[T]())
+    m.register = append(m.register, func(ctx context.Context) {
+        lakta.ProvideValue(ctx, build())
+    })
+}
+
+func (m *Module) Init(ctx context.Context) error {
+    for _, register := range m.register {
+        register(ctx)
+    }
+
+    return nil
+}
+
+func (m *Module) Provides() []reflect.Type { return m.types }
+
+func (m *Module) Shutdown(context.Context) error { return nil }
+```
+
+`ProvideValue` registers under the static type `T` and, inside `Init`, under the module's instance name. To register an interface, name it: `lakta.ProvideValue[client.Client](ctx, c)`. It panics if that instance already provides `T`.
 
 The runtime does not call `Shutdown` on registered values. A module that owns a resource releases it in its own `Shutdown`.
 

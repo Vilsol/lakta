@@ -3,6 +3,7 @@ package memory_test
 import (
 	"context"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -17,7 +18,10 @@ import (
 	"github.com/Vilsol/slox"
 	"github.com/knadh/koanf/providers/confmap"
 	"github.com/knadh/koanf/v2"
+	"go.opentelemetry.io/otel/attribute"
 	otelmetric "go.opentelemetry.io/otel/metric"
+	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
+	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 )
 
 const prefix = "modules.cache.memory.default.caches."
@@ -51,7 +55,7 @@ func setupWith(
 
 	m := memory.NewModule(options...)
 	testza.AssertNoError(t, m.LoadConfig(loadKoanf(t, data)))
-	testza.AssertNoError(t, m.Init(ctx))
+	testza.AssertNoError(t, lakta.InitModule(ctx, m))
 	t.Cleanup(func() { _ = m.Shutdown(context.Background()) })
 
 	reg, err := lakta.Invoke[*cache.Registry](h.Ctx())
@@ -202,6 +206,55 @@ func TestNoMeter_StillWorks(t *testing.T) {
 	testza.AssertEqual(t, 9, v)
 }
 
+func TestMetrics_InstancesAreDistinctSeries(t *testing.T) {
+	t.Parallel()
+	reader := sdkmetric.NewManualReader()
+	mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+
+	for _, instance := range []string{"a", "b"} {
+		reg, _, _, ctx := setupWith(t, map[string]any{
+			"modules.cache.memory." + instance + ".caches.users.max_size":     100,
+			"modules.cache.memory." + instance + ".caches.users.record_stats": true,
+		}, mp, memory.WithName(instance))
+
+		c, err := cache.Named[string, int](reg, "users")
+		testza.AssertNoError(t, err)
+		_, err = c.GetOrLoad(ctx, "k", func(context.Context, string) (int, error) { return 1, nil })
+		testza.AssertNoError(t, err)
+	}
+
+	var rm metricdata.ResourceMetrics
+	testza.AssertNoError(t, reader.Collect(t.Context(), &rm))
+
+	series := map[string][]string{}
+	for _, sm := range rm.ScopeMetrics {
+		for _, m := range sm.Metrics {
+			var sets []attribute.Set
+			switch data := m.Data.(type) {
+			case metricdata.Sum[int64]:
+				for _, dp := range data.DataPoints {
+					sets = append(sets, dp.Attributes)
+				}
+			case metricdata.Gauge[int64]:
+				for _, dp := range data.DataPoints {
+					sets = append(sets, dp.Attributes)
+				}
+			}
+			for _, set := range sets {
+				name, _ := set.Value("cache")
+				testza.AssertEqual(t, "users", name.AsString())
+				instance, _ := set.Value(lakta.InstanceAttribute)
+				series[m.Name] = append(series[m.Name], instance.AsString())
+			}
+		}
+	}
+
+	slices.Sort(series["cache_misses_total"])
+	slices.Sort(series["cache_size"])
+	testza.AssertEqual(t, []string{"a", "b"}, series["cache_misses_total"])
+	testza.AssertEqual(t, []string{"a", "b"}, series["cache_size"])
+}
+
 func TestReload_TTLChangeRebuildsAndWarns(t *testing.T) {
 	t.Parallel()
 	reg, m, spy := setup(t, map[string]any{
@@ -282,4 +335,25 @@ func (s *logSpy) contains(sub string) bool {
 		}
 	}
 	return false
+}
+
+func TestModule_TwoInstancesInOneRuntime(t *testing.T) {
+	t.Parallel()
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	var names []string
+
+	err := lakta.NewRuntime(
+		memory.NewModule(memory.WithName("hot")),
+		memory.NewModule(memory.WithName("cold")),
+		lakta.Provide(func(instances lakta.Instances[*cache.Registry]) {
+			names = instances.Names()
+			cancel()
+		}),
+	).RunContext(ctx)
+
+	testza.AssertNoError(t, err)
+	testza.AssertEqual(t, []string{"cold", "hot"}, names)
 }

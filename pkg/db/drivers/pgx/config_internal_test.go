@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/MarvinJWendt/testza"
+	"github.com/Vilsol/lakta/pkg/lakta"
 	"github.com/Vilsol/lakta/pkg/testkit"
 	"github.com/jackc/pgx/v5/tracelog"
 	"github.com/knadh/koanf/v2"
@@ -65,7 +66,7 @@ func TestNewPoolConfig_InvalidDSN(t *testing.T) {
 	testza.AssertNil(t, pc)
 }
 
-func TestLoadFromKoanf_DecodesValues(t *testing.T) {
+func TestLoadConfig_DecodesValues(t *testing.T) {
 	t.Parallel()
 
 	k := koanf.New(".")
@@ -87,7 +88,7 @@ func TestLoadFromKoanf_DecodesValues(t *testing.T) {
 
 	m := NewModule()
 	testza.AssertNil(t, m.LoadConfig(k))
-	testza.AssertNil(t, m.Init(t.Context()))
+	testza.AssertNil(t, lakta.InitModule(lakta.NewContext(t.Context()), m))
 
 	testza.AssertEqual(t, "postgres://u:p@localhost:5432/db", m.config.DSN)
 	testza.AssertEqual(t, int32(25), m.config.MaxOpenConns)

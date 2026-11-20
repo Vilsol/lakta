@@ -18,7 +18,6 @@ import (
 	"github.com/Vilsol/lakta/pkg/config"
 	"github.com/Vilsol/lakta/pkg/lakta"
 	"github.com/Vilsol/slox"
-	"github.com/knadh/koanf/v2"
 	"github.com/samber/oops"
 	"golang.org/x/sync/errgroup"
 )
@@ -27,8 +26,7 @@ import (
 // Connect, gRPC-Web, and gRPC on one port; cleartext HTTP/2 (h2c) lets gRPC
 // clients connect without TLS.
 type Module struct {
-	lakta.NamedBase
-	lakta.SyncCtx
+	config.Base[Config]
 
 	config Config
 
@@ -43,22 +41,30 @@ type Module struct {
 
 // NewModule creates a new Connect-RPC server module with the given options.
 func NewModule(options ...Option) *Module {
-	cfg := NewConfig(options...)
-	return &Module{NamedBase: lakta.NewNamedBase(cfg.Name), config: cfg}
+	m := &Module{config: NewConfig(options...)}
+	m.Base = config.NewBase(config.CategoryHTTP, "connect", m.config.Name, &m.config)
+
+	return m
 }
 
-// ConfigPath returns modules.http.connect.<name>.
-func (m *Module) ConfigPath() string {
-	return config.ModulePath(config.CategoryHTTP, "connect", m.config.Name)
-}
+// Constructors returns the WithService, WithHandler and WithSlot constructors,
+// whose parameters the runtime resolves before Init.
+func (m *Module) Constructors() []lakta.Constructor {
+	constructors := slices.Clone(m.config.serviceConstructors)
+	for _, path := range slices.Sorted(maps.Keys(m.config.handlerConstructors)) {
+		constructors = append(constructors, m.config.handlerConstructors[path])
+	}
+	for _, slot := range slices.Sorted(maps.Keys(m.config.Slots)) {
+		constructors = append(constructors, m.config.Slots[slot])
+	}
 
-// LoadConfig loads configuration from koanf.
-func (m *Module) LoadConfig(k *koanf.Koanf) error { return m.config.LoadFromKoanf(k, m.ConfigPath()) }
+	return constructors
+}
 
 // Init builds the interceptor slots, mounts WithHandler entries as-is, passes
 // the shared []connect.HandlerOption into each WithService registrar, runs the
 // mounted-service hooks and wraps the mux in the limits and HTTP middlewares.
-func (m *Module) Init(ctx context.Context) error {
+func (m *Module) Init(ctx context.Context, profile lakta.Optional[config.Profile]) error {
 	mux := http.NewServeMux()
 
 	opts, err := m.config.Interceptors(ctx)
@@ -117,7 +123,7 @@ func (m *Module) Init(ctx context.Context) error {
 	}
 	handler = m.config.peerMiddleware(handler)
 
-	if err := m.checkProduction(ctx); err != nil {
+	if err := m.checkProduction(profile); err != nil {
 		return err
 	}
 
@@ -163,13 +169,6 @@ func construct[T any](ctx context.Context, constructor lakta.Constructor) (T, er
 	result, _ = reflect.ValueOf(values[0]).Convert(want).Interface().(T)
 
 	return result, nil
-}
-
-// DescribeConfig returns the config loaded from k without changing the module.
-func (m *Module) DescribeConfig(k *koanf.Koanf) (any, error) {
-	cfg := m.config
-	err := cfg.LoadFromKoanf(k, m.ConfigPath())
-	return cfg, err
 }
 
 // Start listens and serves; races Serve against ctx.Done() (copied from grpc/server).
@@ -257,12 +256,12 @@ func (m *Module) Shutdown(ctx context.Context) error {
 
 // checkProduction enforces RequirePeerAuth under a production profile: mTLS
 // must be configured and the caller allow-list must not be empty.
-func (m *Module) checkProduction(ctx context.Context) error {
+func (m *Module) checkProduction(provided lakta.Optional[config.Profile]) error {
 	if !m.config.RequirePeerAuth {
 		return nil
 	}
 	profile := config.Profile(os.Getenv("LAKTA_PROFILE"))
-	if p, err := lakta.Invoke[config.Profile](ctx); err == nil {
+	if p, ok := provided.Get(); ok {
 		profile = p
 	}
 	if !profile.IsProduction() {
@@ -275,15 +274,6 @@ func (m *Module) checkProduction(ctx context.Context) error {
 		return oops.Errorf("connect: allowed_callers must not be empty under production profile %q", profile)
 	}
 	return nil
-}
-
-// Dependencies declares what this module needs from DI before Init: whatever
-// its handler and service constructors take as parameters, and optionally the
-// config and profile.
-func (m *Module) Dependencies() ([]reflect.Type, []reflect.Type) {
-	constructors := slices.AppendSeq(slices.Clone(m.config.serviceConstructors), maps.Values(m.config.handlerConstructors))
-
-	return lakta.DependenciesOf(constructors...), []reflect.Type{reflect.TypeFor[*koanf.Koanf](), reflect.TypeFor[config.Profile]()}
 }
 
 // Addr returns the listener's network address, or nil before Start (tests bind port: 0).

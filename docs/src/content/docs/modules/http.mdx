@@ -108,6 +108,12 @@ modules:
         health_path: "/health"
 ```
 
+Each fiber module needs its own instance name. Every instance declares the shared `*fiberserver.RoutesRegistry`, so two fiber modules with the same name (including two without `WithName`) fail validation before anything starts. The first instance to initialize provides the registry and the others add their routes to it.
+
+## Health endpoint
+
+The module takes `*health.Health` as an optional dependency at `Init`. When `health_path` is set, it serves that registry on the path. With `health_path` set and no health module in the runtime, `Start` fails.
+
 ## Configuration Reference
 
 <ModuleConfig category="http" type="fiber" />

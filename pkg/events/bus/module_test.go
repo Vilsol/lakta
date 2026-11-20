@@ -1,7 +1,7 @@
 package bus_test
 
 import (
-	"reflect"
+	"context"
 	"testing"
 
 	"github.com/MarvinJWendt/testza"
@@ -15,19 +15,11 @@ func TestModule_ProvidesBusInDI(t *testing.T) {
 	h := testkit.NewHarness(t)
 	m := bus.NewModule()
 
-	testza.AssertNoError(t, m.Init(h.Ctx()))
+	testza.AssertNoError(t, lakta.InitModule(h.Ctx(), m))
 
 	b, err := lakta.Invoke[*bus.Bus](h.Ctx())
 	testza.AssertNoError(t, err)
 	testza.AssertNotNil(t, b)
-}
-
-func TestModule_ProvidesDeclaresBusType(t *testing.T) {
-	t.Parallel()
-	types := bus.NewModule().Provides()
-
-	testza.AssertEqual(t, 1, len(types))
-	testza.AssertTrue(t, types[0] == reflect.TypeFor[*bus.Bus]())
 }
 
 func TestModule_ConfigPath(t *testing.T) {
@@ -40,7 +32,7 @@ func TestModule_ShutdownClosesBus(t *testing.T) {
 	t.Parallel()
 	h := testkit.NewHarness(t)
 	m := bus.NewModule()
-	testza.AssertNoError(t, m.Init(h.Ctx()))
+	testza.AssertNoError(t, lakta.InitModule(h.Ctx(), m))
 
 	b, err := lakta.Invoke[*bus.Bus](h.Ctx())
 	testza.AssertNoError(t, err)
@@ -48,4 +40,25 @@ func TestModule_ShutdownClosesBus(t *testing.T) {
 	testza.AssertNoError(t, m.Shutdown(h.Ctx()))
 
 	testza.AssertErrorIs(t, bus.Publish(h.Ctx(), b, userCreated{ID: 1}), bus.ErrBusClosed)
+}
+
+func TestModule_TwoInstancesInOneRuntime(t *testing.T) {
+	t.Parallel()
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	var names []string
+
+	err := lakta.NewRuntime(
+		bus.NewModule(bus.WithName("orders")),
+		bus.NewModule(bus.WithName("audit")),
+		lakta.Provide(func(instances lakta.Instances[*bus.Bus]) {
+			names = instances.Names()
+			cancel()
+		}),
+	).RunContext(ctx)
+
+	testza.AssertNoError(t, err)
+	testza.AssertEqual(t, []string{"audit", "orders"}, names)
 }

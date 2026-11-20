@@ -7,6 +7,7 @@ import (
 
 	"github.com/MarvinJWendt/testza"
 	pkgpgx "github.com/Vilsol/lakta/pkg/db/drivers/pgx"
+	"github.com/Vilsol/lakta/pkg/lakta"
 	"github.com/Vilsol/lakta/pkg/testkit"
 )
 
@@ -24,7 +25,7 @@ func TestPGXModule_Init_PoolError_DoesNotLeakPassword(t *testing.T) {
 	m := pkgpgx.NewModule(pkgpgx.WithDSN(dsn), pkgpgx.WithMaxOpenConns(0))
 	h := testkit.NewHarness(t)
 
-	err := m.Init(h.Ctx())
+	err := lakta.InitModule(h.Ctx(), m)
 	testza.AssertNotNil(t, err)
 
 	// Neither the message nor the structured (logged) form may contain the password.

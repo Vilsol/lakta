@@ -46,7 +46,30 @@ func registerChecks(h *health.Health, pool *pgxpool.Pool) error {
 }
 ```
 
-A custom module does the same in its `Init` after declaring `*health.Health` as a dependency. Checks known when the runtime is assembled can be passed with `health.WithCheck`.
+A custom module takes the registry as a parameter of its `Init`: `*health.Health` when it cannot run without one, `lakta.Optional[*health.Health]` when the check is a bonus. Include the module's instance name in the check name, because the registry rejects a second check with the same name:
+
+```go compile=decl imports="context,github.com/Vilsol/lakta/pkg/lakta,github.com/hellofresh/health-go/v5"
+type Module struct{ name string }
+
+func (m *Module) Name() string { return m.name }
+
+func (m *Module) Init(_ context.Context, h lakta.Optional[*health.Health]) error {
+    registry, ok := h.Get()
+    if !ok {
+        return nil
+    }
+
+    return registry.Register(health.Config{Name: "mymodule-" + m.Name(), Check: m.ready})
+}
+
+func (m *Module) ready(context.Context) error { return nil }
+
+func (m *Module) Shutdown(context.Context) error { return nil }
+```
+
+The built-in modules follow this pattern: pgx registers `postgres-<instance>`, Temporal `temporal-<instance>`, the auth verifier `auth-verifier-<instance>` and SPIFFE `spiffe-<instance>`.
+
+Checks known when the runtime is assembled can be passed with `health.WithCheck`.
 
 ## Configuration Reference
 

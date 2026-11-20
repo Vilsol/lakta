@@ -50,6 +50,8 @@ containers:
       periodSeconds: 5
 ```
 
+`Runtime.Ready()` is a different, in-process signal: its channel closes once every module is initialized, before the servers listen, and it runs no health checks. Probes use the endpoints above.
+
 Register a check for every hard dependency so readiness reflects reality — a service that can't reach its database should not receive traffic:
 
 ```go compile=skip

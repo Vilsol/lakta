@@ -14,7 +14,7 @@ config.NewModule(
 )
 ```
 
-The config module declares `Provides()` for `*koanf.Koanf` and `config.ReloadNotifier`, so the runtime automatically initializes it before any module that depends on those types. Placing it first in `NewRuntime` is conventional but not required.
+The config module's `Init` returns `*koanf.Koanf` and `config.ReloadNotifier`, so the runtime automatically initializes it before any module that depends on those types, and before every module that loads configuration. Placing it first in `NewRuntime` is conventional but not required.
 
 It registers two types in DI:
 - `*koanf.Koanf` — the merged configuration tree
@@ -200,22 +200,25 @@ func NewWatcher(notifier config.ReloadNotifier) *Watcher {
 
 ## Writing a Configurable module
 
-Implement the `Configurable` interface to have the runtime populate your config struct before `Init` runs:
+Embed `config.Base[Config]` to have the runtime populate your config struct before `Init` runs. `config.NewBase(category, moduleType, name, &cfg)` binds the module to the path `modules.<category>.<moduleType>.<name>` and to the struct that path is loaded into:
 
-```go compile=decl imports="context,github.com/knadh/koanf/v2,github.com/Vilsol/lakta/pkg/config"
+```go compile=decl imports="context,github.com/Vilsol/lakta/pkg/config"
 type Config struct {
     Workers int    `koanf:"workers"`
     Queue   string `koanf:"queue"`
 }
 
-type Module struct{ config Config }
+type Module struct {
+    config.Base[Config]
 
-func (m *Module) ConfigPath() string {
-    return config.ModulePath("workflows", "processor", "default")
+    config Config
 }
 
-func (m *Module) LoadConfig(k *koanf.Koanf) error {
-    return config.UnmarshalKoanf(&m.config, k, m.ConfigPath())
+func NewModule() *Module {
+    m := &Module{config: Config{Workers: 4}}
+    m.Base = config.NewBase(config.CategoryWorkflows, "processor", config.DefaultInstanceName, &m.config)
+
+    return m
 }
 
 func (m *Module) Init(ctx context.Context) error {
@@ -223,14 +226,19 @@ func (m *Module) Init(ctx context.Context) error {
     return nil
 }
 
-// DescribeConfig reports the effective config for describe mode without
-// changing the module.
-func (m *Module) DescribeConfig(k *koanf.Koanf) (any, error) {
-    cfg := m.config
-    err := config.UnmarshalKoanf(&cfg, k, m.ConfigPath())
-    return cfg, err
-}
+func (m *Module) Shutdown(context.Context) error { return nil }
 ```
+
+`Base` supplies four methods:
+
+| Method | Purpose |
+|--------|---------|
+| `Name()` | The instance name; an empty name becomes `default` |
+| `ConfigPath()` | The koanf path of this instance's block |
+| `LoadConfig(k)` | Unmarshals the block over the module's config. The runtime calls it before `Init` when the path exists |
+| `DescribeConfig(k)` | Loads into a copy and returns it, for describe mode |
+
+`ConfigPath` and `LoadConfig` are the `lakta.Configurable` interface. A module can still implement them by hand with `config.UnmarshalKoanf(&cfg, k, path)`; `Base` exists so it does not have to.
 
 ## Describe mode
 

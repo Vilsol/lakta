@@ -104,7 +104,7 @@ Config may override a job's `schedule`, `timezone`, `jitter`, `overlap`, and `en
 
 ### Introspection and manual runs
 
-The module registers a `*scheduler.Scheduler` in DI. Take it as a constructor parameter (or declare it as a dependency of your own module) to register more jobs, run a job out of schedule, or inspect state.
+The module registers a `*scheduler.Scheduler` in DI. Take it as a constructor parameter (or as a parameter of your own module's `Init`) to register more jobs, run a job out of schedule, or inspect state.
 
 ```go compile=skip
 // sched is the *scheduler.Scheduler received as a constructor parameter.
@@ -113,7 +113,7 @@ next, _ := sched.NextRun("cleanup")  // next scheduled fire
 jobs := sched.Jobs()                 // []JobInfo snapshot, sorted by name
 ```
 
-Each run is wrapped with optional jitter, an OpenTelemetry span, panic recovery, and structured logging. On shutdown the scheduler blocks until in-flight jobs finish, bounded by the shutdown timeout.
+Each run is wrapped with optional jitter, an OpenTelemetry span, panic recovery, and structured logging. The span is named `scheduler.job` and carries `job.name` and `lakta.instance` (`lakta.InstanceAttribute`, the module's instance name). On shutdown the scheduler blocks until in-flight jobs finish, bounded by the shutdown timeout.
 
 ### Configuration Reference
 

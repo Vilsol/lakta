@@ -3,6 +3,7 @@ package authconnect_test
 import (
 	"bytes"
 	"context"
+	stderrors "errors"
 	"net/http"
 	"strings"
 	"sync"
@@ -105,13 +106,14 @@ func startWith(t *testing.T, jwksUp bool, authOpts ...connectmod.Option) *env {
 	testkit.NewRuntimeHarness(t,
 		config.NewModule(config.WithConfigDirs("/nonexistent"), config.WithProfile("test")),
 		logger,
+		// Listed before the verifier: the auth slot's *verifier.Registry parameter orders them.
+		server,
 		verifier.NewModule(verifier.WithIssuers(verifier.IssuerConfig{
 			Issuer:     jwks.IssuerURL("qms-internal"),
 			Audience:   []string{audience},
 			Algorithms: []string{"RS256"},
 			TokenType:  "Bearer",
 		})),
-		server,
 	)
 
 	return &env{base: "http://" + testkit.WaitForAddr(t, server).String(), jwks: jwks, logs: logs}
@@ -134,6 +136,30 @@ func call(t *testing.T, base, procedure, token string) (string, error) {
 		return "", err //nolint:wrapcheck // tests inspect the raw error
 	}
 	return resp.Msg.GetValue(), nil
+}
+
+func TestNew_MissingRegistryFailsValidate(t *testing.T) {
+	t.Parallel()
+
+	for name, opt := range map[string]connectmod.Option{
+		"slot":       connectmod.WithSlot(connectmod.SlotAuth, authconnect.New()),
+		"authorizer": authconnect.WithAuthorizer(&fakeAuthorizer{}),
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			err := lakta.NewRuntime(connectmod.NewModule(opt)).Validate()
+			testza.AssertTrue(t, stderrors.Is(err, lakta.ErrUnmetDependency))
+			testza.AssertContains(t, err.Error(), "verifier.Registry")
+		})
+	}
+}
+
+func TestNew_WithRegistryNeedsNoVerifierModule(t *testing.T) {
+	t.Parallel()
+
+	m := connectmod.NewModule(connectmod.WithSlot(connectmod.SlotAuth, authconnect.New(authconnect.WithRegistry(&verifier.Registry{}))))
+	testza.AssertNil(t, lakta.NewRuntime(m).Validate())
 }
 
 func TestMissingToken_RejectedAndLogged(t *testing.T) {

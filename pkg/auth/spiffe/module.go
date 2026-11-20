@@ -4,21 +4,19 @@ import (
 	"context"
 	"log/slog"
 	"os"
-	"reflect"
 	"strings"
 
 	"github.com/Vilsol/lakta/pkg/config"
 	"github.com/Vilsol/lakta/pkg/lakta"
 	"github.com/Vilsol/slox"
 	"github.com/hellofresh/health-go/v5"
-	"github.com/knadh/koanf/v2"
 	"github.com/samber/oops"
 	"github.com/spiffe/go-spiffe/v2/spiffeid"
 )
 
 // Module provides a *Source at modules.auth.spiffe.<instance>.
 type Module struct {
-	lakta.NamedBase
+	config.Base[Config]
 
 	config Config
 	source *Source
@@ -27,41 +25,34 @@ type Module struct {
 
 // NewModule creates a new SPIFFE module.
 func NewModule(options ...Option) *Module {
-	cfg := NewConfig(options...)
-	return &Module{NamedBase: lakta.NewNamedBase(cfg.Name), config: cfg}
-}
+	m := &Module{config: NewConfig(options...)}
+	m.Base = config.NewBase(config.CategoryAuth, "spiffe", m.config.Name, &m.config)
 
-// ConfigPath returns modules.auth.spiffe.<name>.
-func (m *Module) ConfigPath() string {
-	return config.ModulePath(config.CategoryAuth, "spiffe", m.config.Name)
+	return m
 }
-
-// LoadConfig loads configuration from koanf.
-func (m *Module) LoadConfig(k *koanf.Koanf) error { return m.config.LoadFromKoanf(k, m.ConfigPath()) }
 
 // Source returns the module's SVID source (nil before Init).
 func (m *Module) Source() *Source { return m.source }
 
 // Init validates config, provides the *Source and starts connecting to the
 // agent in the background.
-func (m *Module) Init(ctx context.Context) error {
+func (m *Module) Init(ctx context.Context, profile lakta.Optional[config.Profile], h lakta.Optional[*health.Health]) (*Source, error) {
 	if m.config.SocketPath == "" {
-		return oops.Errorf("spiffe: socket_path is required")
+		return nil, oops.Errorf("spiffe: socket_path is required")
 	}
 	td, err := spiffeid.TrustDomainFromString(m.config.TrustDomain)
 	if err != nil {
-		return oops.Wrapf(err, "spiffe: invalid trust_domain %q", m.config.TrustDomain)
+		return nil, oops.Wrapf(err, "spiffe: invalid trust_domain %q", m.config.TrustDomain)
 	}
-	if profile := activeProfile(ctx); profile.IsProduction() && strings.HasSuffix(td.Name(), ".local") {
-		return oops.Errorf("spiffe: trust domain %q is a development domain; refused under production profile %q", td.Name(), profile)
+	if active := activeProfile(profile); active.IsProduction() && strings.HasSuffix(td.Name(), ".local") {
+		return nil, oops.Errorf("spiffe: trust domain %q is a development domain; refused under production profile %q", td.Name(), active)
 	}
 
 	m.source = &Source{trustDomain: td}
-	lakta.ProvideValue(ctx, m.source)
 
-	if h, herr := lakta.Invoke[*health.Health](ctx); herr == nil {
-		if rerr := h.Register(health.Config{Name: "spiffe-" + m.config.Name, Check: m.source.Ready}); rerr != nil {
-			return oops.Wrapf(rerr, "spiffe: failed to register readiness check")
+	if registry, ok := h.Get(); ok {
+		if rerr := registry.Register(health.Config{Name: "spiffe-" + m.config.Name, Check: m.source.Ready}); rerr != nil {
+			return nil, oops.Wrapf(rerr, "spiffe: failed to register readiness check")
 		}
 	}
 
@@ -71,18 +62,11 @@ func (m *Module) Init(ctx context.Context) error {
 		slox.Warn(bg, "spiffe: Workload API not available, retrying", slog.Any("error", err))
 	})
 
-	return nil
+	return m.source, nil
 }
 
-// DescribeConfig returns the config loaded from k without changing the module.
-func (m *Module) DescribeConfig(k *koanf.Koanf) (any, error) {
-	cfg := m.config
-	err := cfg.LoadFromKoanf(k, m.ConfigPath())
-	return cfg, err
-}
-
-func activeProfile(ctx context.Context) config.Profile {
-	if p, err := lakta.Invoke[config.Profile](ctx); err == nil {
+func activeProfile(profile lakta.Optional[config.Profile]) config.Profile {
+	if p, ok := profile.Get(); ok {
 		return p
 	}
 	return config.Profile(os.Getenv("LAKTA_PROFILE"))
@@ -94,18 +78,4 @@ func (m *Module) Shutdown(_ context.Context) error {
 		m.cancel()
 	}
 	return nil
-}
-
-// Provides returns the types this module registers in DI.
-func (m *Module) Provides() []reflect.Type {
-	return []reflect.Type{reflect.TypeFor[*Source]()}
-}
-
-// Dependencies declares the optional types this module reads in Init.
-func (m *Module) Dependencies() ([]reflect.Type, []reflect.Type) {
-	return nil, []reflect.Type{
-		reflect.TypeFor[*koanf.Koanf](),
-		reflect.TypeFor[config.Profile](),
-		reflect.TypeFor[*health.Health](),
-	}
 }

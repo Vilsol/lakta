@@ -1,6 +1,7 @@
 package actuator
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"log/slog"
@@ -9,6 +10,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/MarvinJWendt/testza"
 	fiberserver "github.com/Vilsol/lakta/pkg/http/fiber"
@@ -51,7 +53,7 @@ func TestConfigEndpointRedactsSecret(t *testing.T) {
 	})
 
 	act := NewModule(WithEnabled(true))
-	testza.AssertNoError(t, act.Init(h.Ctx()))
+	testza.AssertNoError(t, lakta.InitModule(h.Ctx(), act))
 
 	resp, err := act.app.Test(httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/debug/config", nil))
 	testza.AssertNoError(t, err)
@@ -75,7 +77,7 @@ func TestRoutesEndpointAggregatesInstances(t *testing.T) {
 	lakta.ProvideValue(h.Ctx(), reg)
 
 	act := NewModule(WithEnabled(true))
-	testza.AssertNoError(t, act.Init(h.Ctx()))
+	testza.AssertNoError(t, lakta.InitModule(h.Ctx(), act))
 
 	resp, err := act.app.Test(httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/debug/routes", nil))
 	testza.AssertNoError(t, err)
@@ -121,7 +123,7 @@ func TestHealthEndpointProxyAndAbsent(t *testing.T) {
 	h := testkit.NewHarness(t)
 	lakta.ProvideValue(h.Ctx(), hh)
 	act2 := NewModule(WithEnabled(true))
-	testza.AssertNoError(t, act2.Init(h.Ctx()))
+	testza.AssertNoError(t, lakta.InitModule(h.Ctx(), act2))
 	resp2, testErr2 := act2.app.Test(httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/debug/health", nil))
 	testza.AssertNoError(t, testErr2)
 	testza.AssertEqual(t, http.StatusOK, resp2.StatusCode)
@@ -135,7 +137,7 @@ func TestLoggersEndpointFlipsLevel(t *testing.T) {
 	lakta.ProvideValue[slogmod.LevelController](h.Ctx(), fake)
 
 	act := NewModule(WithEnabled(true), WithAuth(passAuth))
-	testza.AssertNoError(t, act.Init(h.Ctx()))
+	testza.AssertNoError(t, lakta.InitModule(h.Ctx(), act))
 
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/debug/loggers", strings.NewReader("level=debug"))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
@@ -285,11 +287,68 @@ func TestModulesAndStartupEndpoints(t *testing.T) {
 	_ = rh
 }
 
-func TestDisabledModuleInert(t *testing.T) {
+// runUntilCancelled asserts a runtime of the given modules stays up until its
+// context is cancelled, rather than exiting because a sync module returned.
+func runUntilCancelled(t *testing.T, modules ...lakta.Module) {
+	t.Helper()
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	done := make(chan error, 1)
+	go func() { done <- lakta.NewRuntime(modules...).RunContext(ctx) }()
+
+	select {
+	case err := <-done:
+		t.Fatalf("runtime exited before cancellation: %v", err)
+	case <-time.After(300 * time.Millisecond):
+	}
+
+	cancel()
+
+	select {
+	case err := <-done:
+		testza.AssertNoError(t, err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("runtime did not stop after cancellation")
+	}
+}
+
+func blockingSyncModule() *testkit.MockSyncModule {
+	m := testkit.NewMockSyncModule()
+	m.BlockStart = make(chan struct{})
+	return m
+}
+
+func TestDisabledModuleIsSkippedAndKeepsRuntimeRunning(t *testing.T) {
 	t.Parallel()
 
-	act, err := initModule(t)
-	testza.AssertNoError(t, err)
+	act := NewModule()
+	testza.AssertFalse(t, act.Enabled())
+
+	app := blockingSyncModule()
+	runUntilCancelled(t, act, app)
+
+	testza.AssertEqual(t, int32(1), app.StartCalls.Load())
+	testza.AssertNil(t, act.redactor)
 	testza.AssertNil(t, act.app)
 	testza.AssertNil(t, act.Addr())
+}
+
+func TestMountedModuleKeepsRuntimeRunning(t *testing.T) {
+	t.Parallel()
+
+	host := fiber.New()
+	act := NewModule(WithEnabled(true), WithMount(host))
+	testza.AssertTrue(t, act.Enabled())
+
+	app := blockingSyncModule()
+	runUntilCancelled(t, act, app)
+
+	testza.AssertEqual(t, int32(1), app.StartCalls.Load())
+	testza.AssertNil(t, act.app)
+
+	resp, err := host.Test(httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/debug/info", nil))
+	testza.AssertNoError(t, err)
+	testza.AssertEqual(t, http.StatusOK, resp.StatusCode)
 }
