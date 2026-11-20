@@ -2,14 +2,15 @@ package management
 
 import (
 	"net/netip"
+	"time"
 
 	"github.com/Vilsol/lakta/pkg/config"
 	"github.com/samber/oops"
 )
 
 const (
-	defaultHost = "0.0.0.0"
-	defaultPort = 8081
+	defaultPort              = 8081
+	defaultReadHeaderTimeout = 5 * time.Second
 )
 
 // Config represents configuration for the management server [Module].
@@ -22,14 +23,19 @@ type Config struct {
 
 	// Port represents the port number on which the server listens.
 	Port uint16 `koanf:"port"`
+
+	// ReadHeaderTimeout bounds reading request headers, as a slowloris guard.
+	// Zero means no limit.
+	ReadHeaderTimeout time.Duration `koanf:"read_header_timeout"`
 }
 
 // NewDefaultConfig returns default configuration.
 func NewDefaultConfig() Config {
 	return Config{
-		Name: config.DefaultInstanceName,
-		Host: defaultHost,
-		Port: defaultPort,
+		Name:              config.DefaultInstanceName,
+		Host:              "0.0.0.0",
+		Port:              defaultPort,
+		ReadHeaderTimeout: defaultReadHeaderTimeout,
 	}
 }
 
@@ -45,20 +51,16 @@ func (c *Config) AddrPort() (netip.AddrPort, error) {
 	return netip.AddrPortFrom(addr, c.Port), nil
 }
 
+// Validate checks the listen address.
+func (c *Config) Validate() error {
+	_, err := c.AddrPort()
+	return err
+}
+
 // Option configures the Module.
 type Option func(m *Config)
 
 // WithName sets the instance name for this module.
 func WithName(name string) Option {
 	return func(m *Config) { m.Name = name }
-}
-
-// WithHost sets the host address.
-func WithHost(host string) Option {
-	return func(m *Config) { m.Host = host }
-}
-
-// WithPort sets the port number.
-func WithPort(port uint16) Option {
-	return func(m *Config) { m.Port = port }
 }

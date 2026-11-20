@@ -23,8 +23,36 @@ It registers two types in DI:
 ## Sources (lowest → highest priority)
 
 ```
-config files  <  environment variables  <  CLI flags
+NewDefaultConfig()  <  code options  <  base config files  <  profile files
+                    <  environment variables  <  CLI flags  <  config.WithValues
 ```
+
+A module's settings start from its `NewDefaultConfig()`, then the options passed to `NewModule` are applied, then the module's config block is loaded on top. Configuration therefore overrides what code sets: a value set in an option is a default for that service, not a fixed value.
+
+```go compile imports="github.com/Vilsol/lakta/pkg/config,github.com/Vilsol/lakta/pkg/grpc/server,github.com/Vilsol/lakta/pkg/lakta"
+lakta.NewRuntime(
+    config.NewModule(),
+    grpcserver.NewModule(func(c *grpcserver.Config) {
+        c.Port = 9000 // used unless a config file, env var or flag sets port
+    }),
+)
+```
+
+Every module's `Option` is a `func(*Config)`, so a field is set in a function literal as above. Named `WithXxx` options exist only for what configuration cannot express: the instance name, routers, services, interceptors, credentials, TLS providers and similar. Those code-only values have no config key and cannot be overridden from configuration.
+
+How a later source combines with an earlier one:
+
+- A scalar replaces the earlier value.
+- A map is merged by key: keys only the earlier source has are kept.
+- A list replaces the earlier list. One exception: when a list of blocks set in code is overridden by configuration, entries are matched by position, and a field the config entry leaves out keeps the code value.
+
+`config.WithValues` is applied last and is meant for values known only at runtime, such as a port picked by a test.
+
+### Defaults
+
+`NewDefaultConfig()` is the only place a module's defaults are defined, and the generated reference on each module page shows exactly those values. A module does not substitute another value later: `0` or an empty string in configuration means zero or empty. Where zero is not usable (a buffer size, a pool size, a keepalive interval) it is rejected by [validation](#invalid-values) instead of being replaced.
+
+The entries of a map or list of blocks (a verifier issuer, a worker pool, a policy's `rate_limit`) are the exception. They do not exist until configuration names them, so `NewDefaultConfig()` cannot hold their defaults; a setting such an entry leaves out gets its default when the module uses the entry, for example `1m` for an issuer's `clock_skew`. The module pages state these.
 
 ### Config files
 
@@ -37,23 +65,25 @@ config.NewModule(
 )
 ```
 
-Multiple files are merged left-to-right — later files override earlier ones. Use this for a base config plus environment-specific overrides:
+Multiple files are merged left-to-right — later files override earlier ones, so a directory listed later in `WithConfigDirs` wins. Use this for a base config plus environment-specific overrides:
 
 ```yaml
-# config/lakta.yaml — base
+# ./lakta.yaml — base (first directory)
 modules:
   grpc:
     server:
       default:
         port: 50051
 
-# lakta.yaml — local override
+# ./config/lakta.yaml — override (later directory)
 modules:
   grpc:
     server:
       default:
         port: 9090
 ```
+
+A profile (`LAKTA_PROFILE=prod` or `config.WithProfile("prod")`) adds `lakta.prod.<ext>` from each directory, loaded right after that directory's base file so its keys win over it.
 
 ### Environment variables
 
@@ -121,6 +151,68 @@ config.ModulePath(config.CategoryGRPC, "server", "internal")  // "modules.grpc.s
 config.ModulePath(config.CategoryDB,   "pgx",    "main")      // "modules.db.pgx.main"
 ```
 
+## Checks at startup
+
+Configuration is checked before the modules that use it are initialized. A service with a configuration mistake does not start.
+
+### Unknown keys
+
+Loading is strict. A key in a module's block that the module's config struct has no field for is an error that names the key and, when one is close, the key that was probably meant:
+
+```
+unknown config key modules.grpc.server.default.prot (did you mean "port"?)
+```
+
+This applies at every depth of the block, to every source (a mistyped environment variable or flag is reported the same way), and to structs bound with `config.Bind`.
+
+### Invalid values
+
+After a module's block is loaded, its config is validated:
+
+- a field tagged `required:"true"` must not be its zero value;
+- a field tagged `enum:"a,b,c"` must hold one of the listed values, unless it is empty;
+- a config struct, or a struct nested in it (including the entries of a map or list of blocks), may implement `Validate() error` for rules tags cannot express, such as ranges or "required when enabled".
+
+An `enum` value is matched in any case when the block is loaded and stored in the listed spelling, so `LAKTA_MODULES__LOGGING__SLOG__DEFAULT__LEVEL=INFO` loads as `info`. A value that matches none of the listed ones in any case is an error.
+
+Validation runs on the final values, whatever source they came from, so a value set in a code option is checked too. A module that is [disabled by configuration](/lakta/core-concepts/modules/#disableable) is not validated. The generated reference on each module page marks required keys and lists allowed values.
+
+### How problems are reported
+
+The runtime does not stop at the first problem. When a module's config fails to load or validate, no further module is initialized, but the remaining modules still have their config loaded and checked. `Run` then returns one error listing every problem, each with its full key:
+
+```
+invalid configuration: invalid config for module *grpcserver.Module: unknown config key modules.grpc.server.default.prot (did you mean "port"?)
+invalid config for module *pgx.Module: invalid config: modules.db.pgx.default.log_level must be one of trace, debug, info, warn, warning, error, none, got "verbose"
+modules.db.pgx.default: max_open_conns must be at least 1, got 0
+invalid config for module *temporal.Module: invalid config: modules.workflows.temporal.default: task_queue is required while the worker is enabled
+```
+
+Modules initialized before the first problem was found are shut down again.
+
+### Sections no module reads
+
+A block that sits next to a module's block but belongs to no module in the service is not an unknown key of any module, so strict loading does not catch it. It is usually a mistyped category, type or instance name, which would otherwise leave the intended module running on its defaults. After all modules are initialized the runtime logs one warning, `config sections no module in this service reads; check for a mistyped category, type or instance name`, with a `sections` attribute that lists each such section and what the service does read at that level:
+
+```
+modules.grpc.servre (this service reads: server)
+```
+
+It is a warning by default because several services may share one config file, and each of them then sees the others' blocks. When a service has its own config, make it an error with `config.WithStrict()`:
+
+```go compile imports="github.com/Vilsol/lakta/pkg/config"
+config.NewModule(
+    config.WithConfigDirs(".", "./config"),
+    config.WithStrict(),
+)
+```
+
+```
+config sections no module reads: modules.grpc.servre (this service reads: server)
+```
+
+The check covers the levels above each path something in the service reads. With a server at `modules.grpc.server.default` those are the other keys under `modules`, under `modules.grpc` and under `modules.grpc.server`. Top-level keys are never reported, so a block of your own next to `modules` is left alone.
+
 ## Binding structs with config.Bind
 
 `config.Bind[T]` is the high-level API for wiring config into typed structs with automatic hot-reload. Add it as a module in the runtime:
@@ -148,10 +240,14 @@ fmt.Println(cfg.Workers)
 ### Nested paths
 
 ```go compile=stmt imports="github.com/Vilsol/lakta/pkg/config"
-type ServerConfig struct{}
-config.Bind[ServerConfig]("modules", "grpc", "server", "default")
-// reads from: modules.grpc.server.default
+type LimitsConfig struct {
+    MaxItems int `koanf:"max_items"`
+}
+config.Bind[LimitsConfig]("app", "limits")
+// reads from: app.limits
 ```
+
+The struct must have a field for every key under the bound path, because [unknown keys](#unknown-keys) are rejected.
 
 ### Reacting to changes
 
@@ -166,7 +262,7 @@ binding.OnChange(func(cfg *AppConfig) {
 
 ### Validation
 
-If the struct implements `Validate() error`, it is called after every unmarshal. A failure at startup aborts `Init`. On reload, the old value is preserved:
+If the struct implements `Validate() error`, it is called after every unmarshal. A failure at startup stops the service. On reload, the old value is preserved. The `required` and `enum` tags are enforced for a bound struct as they are for module config, and its `enum` values are matched in any case.
 
 ```go compile=decl imports="errors"
 type AppConfig struct{ Workers int }
@@ -183,6 +279,8 @@ func (c *AppConfig) Validate() error {
 
 When config files change on disk, the module reloads them automatically (debounced, default 100ms). The reload sequence re-applies all sources in priority order, then notifies callbacks.
 
+A reload is checked before it is committed. Every module that embeds `config.Base` validates its own section of the new configuration the same way it does at startup: unknown keys, `required` and `enum` tags, and `Validate()` methods. If any module's section fails, the whole reload is rejected, the error is logged, and the previous configuration stays live for every module.
+
 Subscribe directly via `ReloadNotifier`. The config module registers it in DI, so a constructor can take it as a parameter:
 
 ```go compile=decl imports="github.com/knadh/koanf/v2,github.com/Vilsol/lakta/pkg/config"
@@ -197,6 +295,29 @@ func NewWatcher(notifier config.ReloadNotifier) *Watcher {
 ```
 
 > Callbacks run while the config module holds its write lock. Do not call back into the config module from inside a callback.
+
+### Reloadable settings
+
+A reload does not make every changed value take effect. A setting is *reloadable* when its config field, or a block the field sits in, is tagged `reload:"true"` and its module implements `lakta.HotReloadable`. A change to any other key is loaded but used only after a restart. On every reload the runtime compares the previous and the new configuration and logs, per module that embeds `config.Base`, what became of each changed key:
+
+| Level | Message | Attributes |
+|-------|---------|------------|
+| info | `config reloaded` | `name`: the module; `applied`: the changed keys that were applied |
+| warn | `config changed but takes effect only after a restart` | `name`: the module; `keys`: the changed keys that were not |
+
+`applied` is derived from the tags, not from what the module did with the values. Configuration that fails validation never gets this far, because the reload is rejected before it is committed. A module can still refuse a committed reload for a reason validation cannot see (the auth verifier under a production profile, for example); it then logs its own error and keeps its previous settings, and its changed reloadable keys are still listed under `applied`.
+
+The built-in modules apply these settings on reload:
+
+| Module | Reloadable keys |
+|--------|-----------------|
+| [slog](/lakta/modules/logging/#slog-module) | `level`, `levels` |
+| [Auth verifier](/lakta/modules/auth/#hot-reload) | `issuers`, `static_key`, `scope_claim`, `roles_claim` |
+| [Memory cache](/lakta/modules/cache/#hot-reload) | `caches` |
+| [Feature flags](/lakta/modules/feature-flags/#hot-reload) | `flags` |
+| [Scheduler](/lakta/modules/workers/#hot-reload) | `jobs` |
+
+The generated references mark reloadable keys: a `↻` badge on each module page, `reloadable: true` in `docs.yaml`, the sentence "Applied on config reload without a restart" at the end of the key's JSON Schema description, and `reloadable` in [describe mode](#describe-mode).
 
 ## Writing a Configurable module
 
@@ -229,26 +350,54 @@ func (m *Module) Init(ctx context.Context) error {
 func (m *Module) Shutdown(context.Context) error { return nil }
 ```
 
-`Base` supplies four methods:
+`Base` supplies nine methods:
 
 | Method | Purpose |
 |--------|---------|
 | `Name()` | The instance name; an empty name becomes `default` |
 | `ConfigPath()` | The koanf path of this instance's block |
-| `LoadConfig(k)` | Unmarshals the block over the module's config. The runtime calls it before `Init` when the path exists |
+| `LoadConfig(k)` | Unmarshals the block over the module's config and rejects unknown keys. The runtime calls it before `Init` when the path exists |
+| `ValidateConfig()` | Checks the config against its `required`/`enum` tags and `Validate()` methods. The runtime calls it after `LoadConfig`, also when the path does not exist |
+| `ValidateReload(k)` | Loads and validates this instance's block of a reloaded configuration on a copy; the config module rejects the whole reload when it fails |
+| `DefaultConfig()` | A copy of the config as set in code (the defaults plus the options passed to `NewModule`), as it was when `NewBase` was called. Describe mode prints it as `default` |
+| `CodeConfig()` | The same copy with its static type `Config`: what a module starts from when it rebuilds its config in `OnReload` |
 | `DescribeConfig(k)` | Loads into a copy and returns it, for describe mode |
+| `ConfigChanges(previous, current)` | Lists the keys of this instance's block that differ between two loads and whether each is tagged `reload:"true"`; the runtime uses it to [report a reload](#reloadable-settings) |
 
-`ConfigPath` and `LoadConfig` are the `lakta.Configurable` interface. A module can still implement them by hand with `config.UnmarshalKoanf(&cfg, k, path)`; `Base` exists so it does not have to.
+`ConfigPath` and `LoadConfig` are the `lakta.Configurable` interface, `ValidateConfig` is `lakta.ConfigValidator`, `ValidateReload` is `lakta.ValidatableModule`, `DescribeConfig` is `lakta.ConfigDescriber`, `DefaultConfig` is `lakta.ConfigDefaulter` and `ConfigChanges` is `lakta.ConfigChangeReporter`. A module can still implement them by hand with `config.UnmarshalKoanf(&cfg, k, path)` and `config.Validate(&cfg, path)`; `Base` exists so it does not have to. The full config.go pattern, with tags and a `Validate` method, is in [Writing a Custom Module](/lakta/guides/custom-module/).
 
 ## Describe mode
 
-`LAKTA_DESCRIBE=config` makes `Run` print every module's configuration and return without initializing or starting anything. It reads only the base `lakta.*` files from the config directories (not `/etc/lakta`), plus `WithValues`; it ignores the profile overlay, environment variables and CLI flags, and skips `Validate`. Set the renderer on the runtime:
+`LAKTA_DESCRIBE=config` makes `Run` print every module's configuration and return without initializing or starting anything. It reads only the base `lakta.*` files from the config directories (not `/etc/lakta`), plus `WithValues`; it ignores the profile overlay, environment variables and CLI flags, and skips validation, so a service whose required values exist only in a deployment can still be described. Set the renderer on the runtime:
 
 ```go compile=skip
 lakta.NewRuntime(modules...).WithDescriber(reflectcfg.Describe).Run()
 ```
 
-`reflectcfg.Describe` prints one YAML document, `entries: [{key, type, default, env, description, secret}]`, with concrete keys and env vars. Fields tagged `secret:"true"` print `<redacted>` as their default. Every module that implements `LoadConfig` also implements `DescribeConfig(k *koanf.Koanf) (any, error)`.
+`reflectcfg.Describe` prints one YAML document with one entry per concrete key, in module and field order:
+
+```yaml
+entries:
+  - key: modules.grpc.server.default.port
+    type: uint16
+    value: "9090"
+    default: "50051"
+    origin: file
+    env: LAKTA_MODULES__GRPC__SERVER__DEFAULT__PORT
+    reloadable: false
+    secret: false
+```
+
+| Field | Meaning |
+|-------|---------|
+| `value` | The effective value: the code-level default overlaid by the config files and `WithValues` |
+| `default` | The value set in code (the module's defaults plus the options passed to `NewModule`), before any configuration source. It comes from the module's `DefaultConfig() any`, which `config.Base` supplies. Omitted for a module without that method, and for a key that does not exist in code, such as an entry a config file adds to a map or list |
+| `origin` | What set `value`: `file`, `override` (`WithValues`) or `default` (nothing did). A map of plain values whose entries come from both lists both, `file,override`. Omitted when the runtime has no config module |
+| `env` | The environment variable that sets the key; empty for list items |
+| `reloadable` | Whether the key is a [reloadable setting](#reloadable-settings) |
+| `secret` | Fields tagged `secret:"true"` print `<redacted>` as `value` and `default` |
+
+`reflectcfg.DescribeWith(docs)` adds a `description` to each entry; see [Generating Config Docs](/lakta/guides/config-docgen/#descriptions-in-describe-mode). Every module that implements `LoadConfig` also implements `DescribeConfig(k *koanf.Koanf) (any, error)`.
 
 ## Testing
 
@@ -275,13 +424,15 @@ h.Notifier().FireReload(newK)
 | Goal | How |
 |------|-----|
 | Load from files | `config.WithConfigDirs(...)`, `config.WithConfigName(...)` |
-| Override via env | `LAKTA_<KEY>` (underscores → dots) |
+| Set a field in code | `NewModule(func(c *Config) { c.Field = v })`; configuration still overrides it |
+| Override via env | `LAKTA_<KEY>` (`__` separates path segments) |
 | Override via CLI | `config.WithArgs(os.Args[1:])`, then `--key=value` |
 | Change env prefix | `config.WithEnvPrefix("MYAPP_")` |
 | Bind to a struct | `config.Bind[T]("path")` as a module |
 | Read bound value | `config.Get[T](ctx)` |
 | React to reload | `config.GetBinding[T](ctx).OnChange(fn)` |
-| Validate on load | Implement `Validate() error` on the struct |
+| Validate on load | `required` / `enum` tags, `Validate() error` on the struct |
+| Fail on sections nothing reads | `config.WithStrict()` |
 | Generate module path | `config.ModulePath(category, type, instance)` |
 | Raw koanf access | Take `*koanf.Koanf` as a constructor parameter, or `lakta.Invoke[*koanf.Koanf](ctx)` |
 | Test without files | `testkit.NewHarness(t).WithData(map[string]any{...})` |

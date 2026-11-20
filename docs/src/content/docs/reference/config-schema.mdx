@@ -10,6 +10,9 @@ field, default, and enum below is derived from source — run that task after ad
 or changing a module's `Config`.
 
 Replace `default` with any instance name when using multiple instances of a module.
+Nested blocks are shown as you write them: `<name>` is a map key you choose, and a
+`- ` item is one entry of a list. A commented-out key (`# dsn: <string>`) has no
+default; every other value shown is the real default.
 
 <ConfigSchema />
 
@@ -33,9 +36,14 @@ modules:
         port: 50051
 ```
 
-Category (`grpc`) and type (`server`) keys are fixed to the shipped built-ins;
-instance names (`default`, or any `[A-Za-z0-9_-]+`) are open. `Passthrough`
-modules (e.g. `http.fiber`) allow arbitrary extra keys.
+Category (`grpc`) and type (`server`) keys are fixed to the shipped built-ins, so a
+misspelled one is flagged; instance names (`default`, or any `[A-Za-z0-9_-]+`) are
+open. Inside an instance every object is closed, required keys and enums match what
+the loader enforces, and unknown keys are flagged at any depth. Enum values are listed in
+their canonical spelling: the loader also accepts them in a different case (`INFO` for
+`info`), which the schema flags. The description of a
+[reloadable setting](/lakta/core-concepts/configuration/#reloadable-settings) ends with
+"Applied on config reload without a restart".
 
 ### Schema Store
 
@@ -68,5 +76,6 @@ Set `LAKTA_PROFILE=<name>` (or pass `config.WithProfile("<name>")`) to overlay a
 `lakta.<name>.<ext>` file on top of the base `lakta.<ext>` in each config
 directory. The overlay loads after the base (koanf last-wins), so its keys win
 while base-only keys survive. Precedence is: base files → profile files → env
-vars → CLI flags. Profile files join the watched set, so hot-reload works for
+vars → CLI flags, all of them above what code sets (see
+[Configuration](/lakta/core-concepts/configuration/#sources-lowest--highest-priority)). Profile files join the watched set, so hot-reload works for
 them too. A missing overlay file is silently skipped.

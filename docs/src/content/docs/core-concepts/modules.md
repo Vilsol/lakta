@@ -128,7 +128,17 @@ type Configurable interface {
 
 The runtime calls `LoadConfig` automatically before `Init` when `ConfigPath()` exists in the loaded config. It passes the whole config; the module unmarshals the sub-tree at `ConfigPath()`. Every `Configurable` module is ordered after whatever provides `*koanf.Koanf`, without declaring it.
 
-Embed `config.Base[Config]` instead of writing these methods. It also supplies `Name()` and `DescribeConfig()`:
+A module whose config can be checked before `Init` also implements `ConfigValidator`:
+
+```go
+type ConfigValidator interface {
+    ValidateConfig() error
+}
+```
+
+The runtime calls it after `LoadConfig`, unless the module is disabled, and reports every module's config problems together before initializing anything further. See [Configuration](/lakta/core-concepts/configuration/#checks-at-startup).
+
+Embed `config.Base[Config]` instead of writing these methods. It supplies `ConfigPath()`, a `LoadConfig()` that rejects unknown keys, a `ValidateConfig()` that enforces `required`/`enum` tags and `Validate()` methods, and also `Name()`, `DescribeConfig()` and the methods behind describe mode and reload reporting (the full list is in [Configuration](/lakta/core-concepts/configuration/#writing-a-configurable-module)):
 
 ```go compile=decl imports="github.com/Vilsol/lakta/pkg/config"
 type Config struct {

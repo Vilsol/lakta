@@ -74,7 +74,7 @@ unsubscribe := bus.SubscribeAsync(b, func(ctx context.Context, event OrderPlaced
 defer unsubscribe()
 ```
 
-When an async subscriber's queue is full, `Publish` blocks until space frees up or the context is done. Unsubscribing an async handler drains its already-queued events first.
+Each async subscription's queue holds `buffer_size` events; it must be at least 1. When an async subscriber's queue is full, `Publish` blocks until space frees up or the context is done. Unsubscribing an async handler drains its already-queued events first.
 
 ## Configuration Reference
 

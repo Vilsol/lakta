@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"maps"
 	"reflect"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -28,16 +30,20 @@ const (
 const everyPrefix = "@every"
 
 // JobSpec declares one scheduled job. Handler is code-owned (never from YAML);
-// every other field is config-overridable by job name.
+// every other field is config-overridable by job name. A config entry is laid
+// over the code-registered job field by field, so an unset field carries no
+// default of its own: it means "keep what the code set".
 type JobSpec struct {
 	Schedule string        `koanf:"schedule"` // 6-field cron (seconds) or "@every 5m"
 	Timezone string        `koanf:"timezone"` // per-job override of Config.Timezone; "" inherits
 	Jitter   time.Duration `koanf:"jitter"`   // 0 = none
-	Overlap  OverlapPolicy `koanf:"overlap"`  // "" defaults to OverlapSkip in translation
 
-	// Enabled uses nil = true; false = never registered. This is the OPPOSITE
-	// convention to the actuator's enabled:false default — here a job is on
-	// unless a config entry explicitly disables it.
+	// Overlap left empty keeps the code-set policy; a job nothing sets one
+	// for skips overlapping runs.
+	Overlap OverlapPolicy `enum:"skip,queue,allow" koanf:"overlap"`
+
+	// Enabled is a pointer so a config entry can switch off a job the code
+	// registered: nil keeps it on, false means it is never registered.
 	Enabled *bool `koanf:"enabled"`
 
 	// Handler runs per fire. koanf:"-" keeps config from ever carrying a func;
@@ -52,12 +58,12 @@ type Config struct {
 	Name string `koanf:"-"`
 
 	// Timezone is the scheduler-wide default location (IANA name). Per-job
-	// JobSpec.Timezone overrides it. Defaults to "UTC".
+	// JobSpec.Timezone overrides it.
 	Timezone string `koanf:"timezone"`
 
 	// Jobs holds config-declared job overlays. Prefer snake_case names;
 	// hyphens cannot be overridden via environment variables.
-	Jobs map[string]JobSpec `koanf:"jobs"`
+	Jobs map[string]JobSpec `koanf:"jobs" reload:"true"`
 
 	// CodeJobs holds jobs registered via WithJob (code-only). A config entry
 	// with the same name overlays it field-by-field (config wins per field);
@@ -80,6 +86,44 @@ func NewDefaultConfig() Config {
 // NewConfig returns configuration with provided options based on defaults.
 func NewConfig(options ...Option) Config {
 	return config.Apply(NewDefaultConfig(), options...)
+}
+
+// Validate checks the rules tags cannot express.
+func (c *Config) Validate() error {
+	return validateTimezone(c.Timezone)
+}
+
+// Validate checks the rules tags cannot express. Jobs are map entries, which
+// are validated by value.
+func (s JobSpec) Validate() error {
+	if s.Jitter < 0 {
+		return oops.Errorf("jitter must not be negative")
+	}
+	return validateTimezone(s.Timezone)
+}
+
+func validateTimezone(tz string) error {
+	_, err := time.LoadLocation(tz)
+	return oops.Wrapf(err, "invalid timezone %q", tz)
+}
+
+// checkJobHandlers rejects config jobs that no WithJob registered: with no
+// handler they could never run, which usually means a mistyped job name.
+func (c *Config) checkJobHandlers() error {
+	var orphans []string
+	for _, name := range slices.Sorted(maps.Keys(c.Jobs)) {
+		if _, ok := c.CodeJobs[name]; !ok {
+			orphans = append(orphans, strconv.Quote(name))
+		}
+	}
+	if len(orphans) == 0 {
+		return nil
+	}
+
+	return oops.Errorf(
+		"scheduler jobs configured without a handler registered in code via WithJob: %s (jobs with a handler: %v)",
+		strings.Join(orphans, ", "), slices.Sorted(maps.Keys(c.CodeJobs)),
+	)
 }
 
 // MergedJobs copies CodeJobs then overlays Jobs field-by-field per name; config
@@ -126,12 +170,6 @@ type Option func(m *Config)
 // WithName sets the instance name for this module.
 func WithName(name string) Option {
 	return func(m *Config) { m.Name = name }
-}
-
-// WithTimezone sets the scheduler-wide default location (code-only; the config
-// timezone key still wins on load).
-func WithTimezone(tz string) Option {
-	return func(m *Config) { m.Timezone = tz }
 }
 
 // WithJob registers a code-owned job. Seeds CodeJobs[name] with Schedule +

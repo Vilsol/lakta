@@ -39,29 +39,21 @@ type otelProviders struct {
 	registry       *prometheus.Registry
 }
 
-const (
-	exporterOTLP = "otlp"
-	exporterNone = "none"
-)
-
 // signalMode reports whether a signal gets a provider and whether that
 // provider exports over OTLP. Without Exporters, Signals decides (legacy).
-func (c *Config) signalMode(signal string) (bool, bool, error) {
+func (c *Config) signalMode(signal string) (bool, bool) {
 	if c.Exporters == nil {
 		on := slices.Contains(c.Signals, signal)
-		return on, on, nil
+		return on, on
 	}
 
-	switch mode := c.Exporters[signal]; mode {
-	case exporterOTLP:
-		return true, true, nil
-	case exporterNone, "":
-		// logs without an exporter have nowhere to go; traces and metrics keep
-		// the SDK provider for trace IDs and the Prometheus reader.
-		return signal != signalLogs, false, nil
-	default:
-		return false, false, oops.Errorf("unknown %s exporter %q (want otlp or none)", signal, mode)
+	if c.Exporters[signal] == exporterOTLP {
+		return true, true
 	}
+
+	// logs without an exporter have nowhere to go; traces and metrics keep
+	// the SDK provider for trace IDs and the Prometheus reader.
+	return signal != signalLogs, false
 }
 
 func setupOTelSDK(ctx context.Context, cfg Config) (otelProviders, error) {
@@ -90,18 +82,9 @@ func setupOTelSDK(ctx context.Context, cfg Config) (otelProviders, error) {
 	providers.shutdown = shutdownAll
 	providers.registry = prometheus.NewRegistry()
 
-	tracesOn, tracesOTLP, err := cfg.signalMode(signalTraces)
-	if err != nil {
-		return otelProviders{}, err
-	}
-	metricsOn, metricsOTLP, err := cfg.signalMode(signalMetrics)
-	if err != nil {
-		return otelProviders{}, err
-	}
-	logsOn, _, err := cfg.signalMode(signalLogs)
-	if err != nil {
-		return otelProviders{}, err
-	}
+	tracesOn, tracesOTLP := cfg.signalMode(signalTraces)
+	metricsOn, metricsOTLP := cfg.signalMode(signalMetrics)
+	logsOn, _ := cfg.signalMode(signalLogs)
 
 	if tracesOn {
 		tp, tpErr := newTracerProvider(ctx, cfg, res, tracesOTLP)

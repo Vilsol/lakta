@@ -22,32 +22,40 @@ func TestParseLogLevel(t *testing.T) {
 		{lvlDebug, tracelog.LogLevelDebug},
 		{lvlInfo, tracelog.LogLevelInfo},
 		{lvlWarn, tracelog.LogLevelWarn},
-		{"warning", tracelog.LogLevelWarn},
+		{lvlWarning, tracelog.LogLevelWarn},
 		{lvlError, tracelog.LogLevelError},
-		{"none", tracelog.LogLevelNone},
-		{"WARN", tracelog.LogLevelWarn},  // case-insensitive
-		{"", tracelog.LogLevelInfo},      // default
-		{"bogus", tracelog.LogLevelInfo}, // unknown -> default
+		{lvlNone, tracelog.LogLevelNone},
 	}
 
 	for _, c := range cases {
 		t.Run(c.level, func(t *testing.T) {
 			t.Parallel()
 			cfg := Config{LogLevel: c.level}
-			testza.AssertEqual(t, c.want, cfg.ParseLogLevel())
+			got, err := cfg.ParseLogLevel()
+			testza.AssertNoError(t, err)
+			testza.AssertEqual(t, c.want, got)
 		})
+	}
+}
+
+func TestParseLogLevel_UnknownIsAnError(t *testing.T) {
+	t.Parallel()
+
+	for _, level := range []string{"bogus", "WARN", ""} {
+		cfg := Config{LogLevel: level}
+		_, err := cfg.ParseLogLevel()
+		testza.AssertNotNil(t, err, level)
 	}
 }
 
 func TestNewPoolConfig_AppliesConnCounts(t *testing.T) {
 	t.Parallel()
 
-	c := NewConfig(
-		WithDSN("postgres://u:p@localhost:5432/db"),
-		WithMaxOpenConns(42),
-		WithMinConns(7),
-	)
-	c.logLevelParsed = c.ParseLogLevel()
+	c := NewConfig(func(c *Config) {
+		c.DSN = testDSN
+		c.MaxOpenConns = 42
+		c.MinConns = 7
+	})
 
 	pc, err := c.NewPoolConfig()
 	testza.AssertNoError(t, err)
@@ -58,8 +66,7 @@ func TestNewPoolConfig_AppliesConnCounts(t *testing.T) {
 func TestNewPoolConfig_InvalidDSN(t *testing.T) {
 	t.Parallel()
 
-	c := NewConfig(WithDSN("://not a valid dsn"))
-	c.logLevelParsed = c.ParseLogLevel()
+	c := NewConfig(func(c *Config) { c.DSN = "://not a valid dsn" })
 
 	pc, err := c.NewPoolConfig()
 	testza.AssertNotNil(t, err)
@@ -74,8 +81,8 @@ func TestLoadConfig_DecodesValues(t *testing.T) {
 		"modules": map[string]any{
 			"db": map[string]any{
 				"pgx": map[string]any{
-					"default": map[string]any{ //nolint:gosec // test DSN, not a real credential
-						"dsn":               "postgres://u:p@localhost:5432/db",
+					"default": map[string]any{
+						"dsn":               testDSN,
 						"max_open_conns":    25,
 						"min_conns":         3,
 						"log_level":         "warn",
@@ -90,7 +97,7 @@ func TestLoadConfig_DecodesValues(t *testing.T) {
 	testza.AssertNil(t, m.LoadConfig(k))
 	testza.AssertNil(t, lakta.InitModule(lakta.NewContext(t.Context()), m))
 
-	testza.AssertEqual(t, "postgres://u:p@localhost:5432/db", m.config.DSN)
+	testza.AssertEqual(t, testDSN, m.config.DSN)
 	testza.AssertEqual(t, int32(25), m.config.MaxOpenConns)
 	testza.AssertEqual(t, int32(3), m.config.MinConns)
 	testza.AssertEqual(t, "warn", m.config.LogLevel)

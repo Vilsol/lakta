@@ -38,6 +38,10 @@ func NewRepo(pool *pgxpool.Pool) *Repo {
 
 Creating the pool does not dial the database, so the pool can be handed out during `Init` even when the database is down. Connecting, on-start migrations and the health check registration happen in `StartAsync`; a connection failure there stops the service.
 
+`dsn` is optional. It is a connection URL or a keyword/value string, and whatever it leaves out, which is everything when it is empty, comes from the standard `PG*` environment variables (`PGHOST`, `PGUSER`, `PGDATABASE`, ...) and then from pgx's own defaults.
+
+`log_level` is the most verbose level of pgx's own events that is logged: `trace`, `debug`, `info` (the default), `warn` (or `warning`), `error` or `none`. The name is matched in any case: `INFO` loads as `info`. Any other value, including an empty one, is a configuration error. `max_open_conns` must be at least 1. The pool is bounded by default: `statement_timeout` is `30s` and `0` disables it.
+
 With `health_check: true` the module registers a check named `postgres-<instance>` on the `*health.Health` in DI. If nothing provides one, `Init` fails: add the health module or turn `health_check` off.
 
 `pkg/db/sql` builds on the `*sql.DB`: add `sql.NewModule()` to get a `*squirrel.StatementBuilderType` in DI.
@@ -114,7 +118,7 @@ var migrationsFS embed.FS
 pgx.NewModule(pgx.WithMigrations(migrationsFS)),
 ```
 
-By default migrations do **not** run at startup. Enable the dev-time on-start path with config or `pgx.WithMigrationsRunOnStart(true)`:
+By default migrations do **not** run at startup. Enable the dev-time on-start path with `run_on_start: true` in config, or as a code default with `func(c *pgx.Config) { c.Migrations.RunOnStart = true }`. The values below are the defaults:
 
 ```yaml
 modules:
@@ -126,7 +130,7 @@ modules:
           run_on_start: false        # apply pending migrations during StartAsync
           table: "schema_migrations" # goose history table
           dir: "migrations"          # sub-path within the embedded FS
-          lock: "advisory"           # "advisory" (replica-safe) or "none"
+          lock: "advisory"           # "advisory" (replica-safe) or "none"; any other value is an error
           allow_missing: false       # apply out-of-order migrations
 ```
 
@@ -142,6 +146,8 @@ if err := pgx.RunMigrations(ctx, &cfg, migrationsFS); err != nil {
     return err
 }
 ```
+
+`config.UnmarshalKoanf` rejects unknown keys in the block, and `RunMigrations` validates the config the way the runtime would, so the subcommand fails on the same mistakes as the service.
 
 The `advisory` lock lets concurrent on-start runs across replicas serialize on a Postgres session advisory lock so each migration applies exactly once. Migrations containing non-transactional DDL (e.g. `CREATE INDEX CONCURRENTLY`) should use `RunMigrations` rather than `run_on_start`.
 

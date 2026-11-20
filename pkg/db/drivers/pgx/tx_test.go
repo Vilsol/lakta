@@ -23,7 +23,7 @@ func setupTxTest(t *testing.T) (context.Context, *pgxpool.Pool) {
 
 	dsn := startPostgresContainer(t)
 	h := testkit.NewHarness(t)
-	m := pkgpgx.NewModule(pkgpgx.WithDSN(dsn))
+	m := pkgpgx.NewModule(func(c *pkgpgx.Config) { c.DSN = dsn })
 
 	testza.AssertNil(t, lakta.InitModule(h.Ctx(), m))
 	testza.AssertNil(t, m.StartAsync(h.Ctx()))
@@ -219,7 +219,7 @@ func setupNamedTxTest(t *testing.T, names ...string) context.Context {
 	h := testkit.NewHarness(t)
 
 	for _, name := range names {
-		m := pkgpgx.NewModule(pkgpgx.WithName(name), pkgpgx.WithDSN(dsn))
+		m := pkgpgx.NewModule(pkgpgx.WithName(name), func(c *pkgpgx.Config) { c.DSN = dsn })
 		testza.AssertNil(t, lakta.InitModule(h.Ctx(), m))
 		testza.AssertNil(t, m.StartAsync(h.Ctx()))
 		t.Cleanup(func() { _ = m.Shutdown(context.Background()) })

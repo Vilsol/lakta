@@ -58,8 +58,7 @@ func NewModule(options ...Option) *Module {
 func (m *Module) Enabled() bool { return m.config.Enabled }
 
 // Init takes its optional sources from DI, builds the private *fiber.App (or the
-// WithMount target), registers all endpoint handlers under BasePath, and applies
-// the fail-closed security model.
+// WithMount target) and registers all endpoint handlers under BasePath.
 func (m *Module) Init(
 	ctx context.Context,
 	runtimeInfo lakta.Optional[*lakta.RuntimeInfo],
@@ -82,9 +81,7 @@ func (m *Module) Init(
 	m.levelController, _ = levelController.Get()
 	m.configModule, _ = configModule.Get()
 
-	if secErr := m.applySecurity(ctx); secErr != nil {
-		return secErr
-	}
+	m.warnInsecure(ctx)
 
 	if m.config.Mount != nil {
 		m.registerHandlers(m.config.Mount.Group(m.config.BasePath))

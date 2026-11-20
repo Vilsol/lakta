@@ -2,9 +2,9 @@ package pgx
 
 import (
 	"database/sql"
+	"errors"
 	"io/fs"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/Vilsol/lakta/pkg/config"
@@ -26,21 +26,11 @@ const (
 	// concurrent on-start runs across replicas serialize on a single lock so
 	// each migration applies exactly once.
 	lockAdvisory = "advisory"
-
-	// defaultMigrationsTable is the history table goose records applied
-	// versions in (overriding goose's own "goose_db_version" default).
-	defaultMigrationsTable = "schema_migrations"
-
-	// defaultMigrationsDir is the sub-path within the embedded FS holding the
-	// .sql migration files (matches the //go:embed migrations/*.sql idiom).
-	defaultMigrationsDir = "migrations"
 )
 
 const (
-	defaultMaxConnLifetime   = time.Hour
-	defaultMaxConnIdleTime   = 30 * time.Minute
-	defaultHealthCheckPeriod = time.Minute
-	defaultStatementTimeout  = 30 * time.Second
+	defaultMaxConnIdleTime  = 30 * time.Minute
+	defaultStatementTimeout = 30 * time.Second
 )
 
 // Config represents configuration for SQL Databse [Module].
@@ -48,14 +38,18 @@ type Config struct {
 	// Instance name
 	Name string `koanf:"-"`
 
-	// DSN is the database connection string used to configure the database connection.
-	DSN string `koanf:"dsn" required:"true" secret:"true"`
+	// DSN is the database connection string, as a URL or in keyword/value form.
+	// Anything it leaves out, which is everything when it is empty, comes from
+	// the standard PG* environment variables (PGHOST, PGUSER, PGDATABASE, ...)
+	// and then from pgx's own defaults.
+	DSN string `koanf:"dsn" secret:"true"`
 
-	// MaxOpenConns specifies the maximum number of open connections to the database. It maps to the "max_open_conns" configuration.
+	// MaxOpenConns specifies the maximum number of open connections to the database; at least 1.
 	MaxOpenConns int32 `koanf:"max_open_conns"`
 
-	// LogLevel specifies the logging level for database operations, supporting values like trace, debug, info, warn, error, none.
-	LogLevel string `enum:"trace,debug,info,warn,error,none" koanf:"log_level"`
+	// LogLevel is the most verbose level of pgx's own events (queries, connects)
+	// that is logged; "none" silences them and "warning" is the same as "warn".
+	LogLevel string `enum:"trace,debug,info,warn,warning,error,none" koanf:"log_level"`
 
 	// HealthCheck enables or disables the database health check mechanism.
 	HealthCheck bool `koanf:"health_check"`
@@ -92,14 +86,16 @@ type Config struct {
 // an init-container/job via RunMigrations, keeping on-start migration a dev
 // convenience. See RunMigrations for the non-transactional wedge risk.
 type MigrationsConfig struct {
-	// RunOnStart applies pending migrations during StartAsync. Default false —
-	// the init-container/out-of-band path is the prod-safe path.
+	// RunOnStart applies pending migrations during StartAsync. Leaving it off
+	// and migrating out-of-band from an init-container is the prod-safe path.
 	RunOnStart bool `koanf:"run_on_start"`
 
-	// Table is the migration history table name.
+	// Table is the migration history table name. Empty uses goose's own
+	// "goose_db_version".
 	Table string `koanf:"table"`
 
-	// Dir is the sub-path within the embedded FS that holds the .sql files.
+	// Dir is the sub-path within the embedded FS that holds the .sql files
+	// (the //go:embed migrations/*.sql idiom). Empty or "." means the FS root.
 	Dir string `koanf:"dir"`
 
 	// Lock selects the on-start locking strategy: "advisory" uses a Postgres
@@ -119,14 +115,14 @@ func NewDefaultConfig() Config {
 		LogLevel:          "info",
 		logLevelParsed:    tracelog.LogLevelInfo,
 		MinConns:          0,
-		MaxConnLifetime:   defaultMaxConnLifetime,
+		MaxConnLifetime:   time.Hour,
 		MaxConnIdleTime:   defaultMaxConnIdleTime,
-		HealthCheckPeriod: defaultHealthCheckPeriod,
+		HealthCheckPeriod: time.Minute,
 		StatementTimeout:  defaultStatementTimeout,
 		Migrations: MigrationsConfig{
 			RunOnStart:   false,
-			Table:        defaultMigrationsTable,
-			Dir:          defaultMigrationsDir,
+			Table:        "schema_migrations",
+			Dir:          "migrations",
 			Lock:         lockAdvisory,
 			AllowMissing: false,
 		},
@@ -138,23 +134,49 @@ func NewConfig(options ...Option) Config {
 	return config.Apply(NewDefaultConfig(), options...)
 }
 
+// Validate checks what the tags cannot: an empty log_level, which the enum lets
+// through but names no level, and a pool size pgxpool would refuse.
+func (c *Config) Validate() error {
+	var problems []error
+
+	if c.LogLevel == "" {
+		problems = append(problems, oops.Errorf(`log_level must not be empty (use "none" to silence pgx logs)`))
+	}
+
+	if c.MaxOpenConns < 1 {
+		problems = append(problems, oops.Errorf("max_open_conns must be at least 1, got %d", c.MaxOpenConns))
+	}
+
+	return errors.Join(problems...)
+}
+
+// Validate rejects an empty lock, which would silently run on-start migrations
+// without the replica-safe advisory lock.
+func (c *MigrationsConfig) Validate() error {
+	if c.Lock == "" {
+		return oops.Errorf(`lock must not be empty (use "none" to disable locking)`)
+	}
+
+	return nil
+}
+
 // ParseLogLevel parses the string log level into tracelog.LogLevel.
-func (c *Config) ParseLogLevel() tracelog.LogLevel {
-	switch strings.ToLower(c.LogLevel) {
+func (c *Config) ParseLogLevel() (tracelog.LogLevel, error) {
+	switch c.LogLevel {
 	case "trace":
-		return tracelog.LogLevelTrace
+		return tracelog.LogLevelTrace, nil
 	case "debug":
-		return tracelog.LogLevelDebug
+		return tracelog.LogLevelDebug, nil
 	case "info":
-		return tracelog.LogLevelInfo
+		return tracelog.LogLevelInfo, nil
 	case "warn", "warning":
-		return tracelog.LogLevelWarn
+		return tracelog.LogLevelWarn, nil
 	case "error":
-		return tracelog.LogLevelError
+		return tracelog.LogLevelError, nil
 	case "none":
-		return tracelog.LogLevelNone
+		return tracelog.LogLevelNone, nil
 	default:
-		return tracelog.LogLevelInfo
+		return 0, oops.Errorf("unknown log_level %q", c.LogLevel)
 	}
 }
 
@@ -227,61 +249,11 @@ func WithName(name string) Option {
 	return func(m *Config) { m.Name = name }
 }
 
-// WithDSN sets the database connection string.
-func WithDSN(dsn string) Option {
-	return func(m *Config) { m.DSN = dsn }
-}
-
-// WithMaxOpenConns sets the maximum number of open connections.
-func WithMaxOpenConns(n int32) Option {
-	return func(m *Config) { m.MaxOpenConns = n }
-}
-
-// WithLogLevel sets the database log level.
-func WithLogLevel(level string) Option {
-	return func(m *Config) { m.LogLevel = level }
-}
-
-// WithHealthCheck enables or disables the database health check.
-func WithHealthCheck(enabled bool) Option {
-	return func(m *Config) { m.HealthCheck = enabled }
-}
-
-// WithMinConns sets the minimum number of idle pool connections.
-func WithMinConns(n int32) Option {
-	return func(m *Config) { m.MinConns = n }
-}
-
-// WithMaxConnLifetime sets the maximum connection age.
-func WithMaxConnLifetime(d time.Duration) Option {
-	return func(m *Config) { m.MaxConnLifetime = d }
-}
-
-// WithMaxConnIdleTime sets the maximum connection idle time.
-func WithMaxConnIdleTime(d time.Duration) Option {
-	return func(m *Config) { m.MaxConnIdleTime = d }
-}
-
-// WithHealthCheckPeriod sets the pool health-check interval.
-func WithHealthCheckPeriod(d time.Duration) Option {
-	return func(m *Config) { m.HealthCheckPeriod = d }
-}
-
-// WithStatementTimeout sets the Postgres statement_timeout. Zero disables it.
-func WithStatementTimeout(d time.Duration) Option {
-	return func(m *Config) { m.StatementTimeout = d }
-}
-
 // WithMigrations sets the embedded migration filesystem (code-only; not from
 // YAML). The FS root is expected to contain the Dir sub-path (default
 // "migrations"), matching the //go:embed migrations/*.sql idiom.
 func WithMigrations(fsys fs.FS) Option {
 	return func(m *Config) { m.migrationsFS = fsys }
-}
-
-// WithMigrationsRunOnStart overrides Migrations.RunOnStart in code.
-func WithMigrationsRunOnStart(v bool) Option {
-	return func(m *Config) { m.Migrations.RunOnStart = v }
 }
 
 // GooseProvider builds a goose provider over db + fsys with the configured

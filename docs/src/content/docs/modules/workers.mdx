@@ -27,7 +27,7 @@ lakta.NewRuntime(
 )
 ```
 
-`PoolConfig.Workers` defaults to `runtime.NumCPU()` when zero or less. `QueueSize` is a `*int`: nil uses the default (1024), zero means direct handoff to an idle worker.
+`PoolConfig.Workers` of zero means one worker per CPU (`runtime.NumCPU()`). `QueueSize` is a `*int`: nil uses the default (1024), zero means direct handoff to an idle worker. In config, a negative `workers` or `queue_size` is a configuration error at startup.
 
 ### Submitting tasks
 
@@ -78,11 +78,10 @@ On shutdown the module drains every pool; `Submit` returns `pool.ErrPoolClosed` 
 
 ### Setup
 
-Register jobs with `WithJob(name, schedule, fn)`. The schedule is a 6-field cron expression (with seconds) or an `@every` interval such as `@every 5m`.
+Register jobs with `WithJob(name, schedule, fn)`. The schedule is a 6-field cron expression (with seconds) or an `@every` interval such as `@every 5m`. Cron schedules are evaluated in the scheduler's `timezone` config key (default `UTC`) unless the job sets its own.
 
 ```go compile=skip
 scheduler.NewModule(
-    scheduler.WithTimezone("UTC"),
     scheduler.WithJob("cleanup", "0 0 * * * *", func(ctx context.Context, store *Store) error {
         return store.PurgeExpired(ctx)
     }),
@@ -92,7 +91,25 @@ scheduler.NewModule(
 
 `fn` is a function returning `error`. It may take a `context.Context`, which receives the run's context, and any number of further parameters, which are resolved from DI once during `Init` and reused on every run. Those parameter types become required dependencies of the module, so a missing one fails startup before any module initializes instead of on the first run. `WithJob` panics at the call site if `fn` has any other shape.
 
-Config may override a job's `schedule`, `timezone`, `jitter`, `overlap`, and `enabled` fields by name; the code-owned handler always persists, including across hot-reload. A job is registered unless a config entry explicitly sets `enabled: false`.
+Config may override a job's `schedule`, `timezone`, `jitter`, `overlap`, and `enabled` fields by name; the code-owned handler always persists, including across hot-reload. A job is registered unless a config entry explicitly sets `enabled: false`. A field a config entry leaves out keeps what the code set.
+
+Every entry under `jobs` must name a job registered with `WithJob`. An entry without a handler in code could never run and is usually a mistyped name, so `Init` fails with an error that names it and lists the jobs that have a handler:
+
+```
+scheduler jobs configured without a handler registered in code via WithJob: "clean_up" (jobs with a handler: [cleanup heartbeat])
+```
+
+The scheduler `timezone` and every job `timezone` must be IANA names the system can load, `jitter` must not be negative, and `overlap` is one of `skip`, `queue` and `allow`. An `overlap` value is matched in any case. Anything else is a configuration error at startup.
+
+### Hot-reload
+
+`jobs` is [reloadable](/lakta/core-concepts/configuration/#reloadable-settings). On a config reload the module lays the new `jobs` entries over the jobs registered in code and re-registers each job whose schedule, timezone, jitter, overlap or enabled state changed. A job whose entry was removed goes back to what the code set. Settings made in code, with `WithJob` or a `NewModule` option, are the base of every reload and are not lost when the config changes.
+
+A reloaded config that is invalid, or that has a `jobs` entry without a handler, is rejected: the error is logged and the previous config and the running jobs are kept.
+
+Jobs added at runtime with `Scheduler.Register` are not described by config, so a reload neither changes nor removes them. For the same reason they cannot be overridden under `jobs`.
+
+The scheduler-wide `timezone` is not reloadable; a change to it takes effect after a restart.
 
 ### Overlap policy
 

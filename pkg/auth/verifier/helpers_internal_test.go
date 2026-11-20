@@ -120,14 +120,13 @@ func noneToken(t *testing.T, iss, aud string) string {
 // Registry through the real buildIssuers path.
 func registryForServer(t *testing.T, jwksURL string, algs []string, skew time.Duration) *Registry {
 	t.Helper()
-	issuers, err := buildIssuers(context.Background(), []IssuerConfig{{
+	issuers := buildIssuers(context.Background(), []IssuerConfig{{
 		Issuer:     testIssuer,
 		Audience:   []string{testAudience},
 		JWKSURL:    jwksURL,
 		Algorithms: algs,
 		ClockSkew:  skew,
 	}})
-	testza.AssertNoError(t, err)
 	r := &Registry{}
 	r.state.Store(&registryState{
 		issuers:    issuers,

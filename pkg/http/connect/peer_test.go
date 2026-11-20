@@ -65,9 +65,10 @@ func (ca *testCA) leaf(t *testing.T, spiffeID string) tls.Certificate {
 }
 
 const (
-	serverID  = "spiffe://errs.test/ns/errs/sa/tmplsvc"
-	allowedID = "spiffe://errs.test/ns/errs/sa/gateway"
-	otherID   = "spiffe://errs.test/ns/errs/sa/other"
+	serverID     = "spiffe://errs.test/ns/errs/sa/tmplsvc"
+	allowedID    = "spiffe://errs.test/ns/errs/sa/gateway"
+	otherID      = "spiffe://errs.test/ns/errs/sa/other"
+	loopbackHost = "127.0.0.1"
 )
 
 // peerServer answers Echo with "<peer>|<client ip>".
@@ -87,8 +88,10 @@ func mtlsModules(t *testing.T, ca *testCA, profile config.Profile, buf *syncBuff
 	t.Helper()
 	serverCert := ca.leaf(t, serverID)
 	opts = append([]connectmod.Option{
-		connectmod.WithHost("127.0.0.1"),
-		connectmod.WithPort(0),
+		func(c *connectmod.Config) {
+			c.Host = loopbackHost
+			c.Port = 0
+		},
 		connectmod.WithTLSProvider(func(context.Context) (*tls.Config, error) {
 			return &tls.Config{
 				Certificates: []tls.Certificate{serverCert},
@@ -144,7 +147,7 @@ func echoAs(t *testing.T, client *http.Client, base string, clientIP string, cop
 func TestPeer_AllowedCallerReachesHandlerWithPeerID(t *testing.T) {
 	t.Parallel()
 	ca := newCA(t)
-	base, _ := startMTLS(t, ca, connectmod.WithAllowedCallers(allowedID))
+	base, _ := startMTLS(t, ca, func(c *connectmod.Config) { c.AllowedCallers = []string{allowedID} })
 	got, err := echoAs(t, mtlsClient(ca, ca.leaf(t, allowedID)), base, "")
 	testza.AssertNil(t, err)
 	testza.AssertEqual(t, allowedID+"|", got)
@@ -158,7 +161,7 @@ func TestPeer_AllowedCallerReachesHandlerWithPeerID(t *testing.T) {
 func TestPeer_UnlistedCallerDeniedAndLogged(t *testing.T) {
 	t.Parallel()
 	ca := newCA(t)
-	base, logs := startMTLS(t, ca, connectmod.WithAllowedCallers(allowedID))
+	base, logs := startMTLS(t, ca, func(c *connectmod.Config) { c.AllowedCallers = []string{allowedID} })
 	_, err := echoAs(t, mtlsClient(ca, ca.leaf(t, otherID)), base, "")
 	testza.AssertEqual(t, connect.CodePermissionDenied, connect.CodeOf(err))
 	testza.AssertContains(t, logs.String(), `"log.type":"security_event"`)
@@ -168,7 +171,7 @@ func TestPeer_UnlistedCallerDeniedAndLogged(t *testing.T) {
 func TestPeer_DenialCarriesRequestID(t *testing.T) {
 	t.Parallel()
 	ca := newCA(t)
-	base, logs := startMTLS(t, ca, connectmod.WithAllowedCallers(allowedID))
+	base, logs := startMTLS(t, ca, func(c *connectmod.Config) { c.AllowedCallers = []string{allowedID} })
 
 	const id = "01J9ZK5V7Q8N3XGJ6M2B4C5D6E"
 	req := connect.NewRequest(&testv1.EchoRequest{})
@@ -193,8 +196,10 @@ func TestPeer_ClientIPOnlyFromTrustedCallers(t *testing.T) {
 	t.Parallel()
 	ca := newCA(t)
 	base, _ := startMTLS(t, ca,
-		connectmod.WithAllowedCallers(allowedID, otherID),
-		connectmod.WithTrustedIPCallers(allowedID),
+		func(c *connectmod.Config) {
+			c.AllowedCallers = []string{allowedID, otherID}
+			c.TrustedIPCallers = []string{allowedID}
+		},
 	)
 	got, err := echoAs(t, mtlsClient(ca, ca.leaf(t, allowedID)), base, "203.0.113.7")
 	testza.AssertNil(t, err)
@@ -212,7 +217,7 @@ func TestPeer_ClientIPOnlyFromTrustedCallers(t *testing.T) {
 func TestPeer_HandshakeFailureIsSecurityEvent(t *testing.T) {
 	t.Parallel()
 	ca := newCA(t)
-	base, logs := startMTLS(t, ca, connectmod.WithAllowedCallers(allowedID))
+	base, logs := startMTLS(t, ca, func(c *connectmod.Config) { c.AllowedCallers = []string{allowedID} })
 
 	// No client certificate: the handshake must be refused.
 	noCertTLS := &tls.Config{InsecureSkipVerify: true, MinVersion: tls.VersionTLS12} //nolint:gosec // asserting refusal
@@ -230,10 +235,14 @@ func TestPeer_HandshakeFailureIsSecurityEvent(t *testing.T) {
 func TestPeer_ProductionRequiresMTLSAndCallers(t *testing.T) {
 	t.Parallel()
 	ca := newCA(t)
-	_, modules := mtlsModules(t, ca, "prod", &syncBuffer{}, connectmod.WithRequirePeerAuth(true))
+	_, modules := mtlsModules(t, ca, "prod", &syncBuffer{}, func(c *connectmod.Config) { c.RequirePeerAuth = true })
 	testza.AssertNotNil(t, lakta.NewRuntime(modules...).RunContext(t.Context()), "empty allowed_callers must fail under production")
 
-	plain := connectmod.NewModule(connectmod.WithHost("127.0.0.1"), connectmod.WithPort(0), connectmod.WithRequirePeerAuth(true))
+	plain := connectmod.NewModule(func(c *connectmod.Config) {
+		c.Host = loopbackHost
+		c.Port = 0
+		c.RequirePeerAuth = true
+	})
 	profileModule := testkit.NewMockModule()
 	profileModule.OnInit = func(ctx context.Context) error {
 		lakta.ProvideValue(ctx, config.Profile("prod"))

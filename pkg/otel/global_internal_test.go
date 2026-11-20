@@ -149,7 +149,11 @@ func TestGlobal_GlobalsBelongToTheGlobalInstance(t *testing.T) {
 	markGlobals(t)
 
 	// The non-global instance inits last: it would win the globals if it set them.
-	owned, err := runInstances(t, allSignals(WithName(instanceApp)), allSignals(WithName(instanceAudit), WithGlobal(false)))
+	owned, err := runInstances(
+		t,
+		allSignals(WithName(instanceApp)),
+		allSignals(WithName(instanceAudit), func(c *Config) { c.Global = false }),
+	)
 	testza.AssertNil(t, err)
 	testza.AssertEqual(t, 2, len(owned))
 
@@ -200,7 +204,7 @@ func TestGlobal_FailOpenLeavesGlobalsAloneWhenNotGlobal(t *testing.T) {
 	marker := markGlobals(t)
 
 	m := NewModule(
-		WithGlobal(false),
+		func(c *Config) { c.Global = false },
 		WithSetupFn(func(context.Context, string) (func(context.Context) error, error) {
 			return nil, errors.New("collector exploded")
 		}),

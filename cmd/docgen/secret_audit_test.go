@@ -3,6 +3,7 @@ package main
 import (
 	"reflect"
 	"regexp"
+	"strings"
 	"testing"
 )
 
@@ -14,31 +15,40 @@ func TestSecretLikeFieldsAreTagged(t *testing.T) {
 	t.Parallel()
 
 	for _, e := range defaultEntries {
-		auditSecrets(t, e.Path, reflect.TypeOf(e.Config))
+		typ := reflect.TypeOf(e.Config)
+		if typ.Kind() == reflect.Pointer {
+			typ = typ.Elem()
+		}
+		auditSecrets(t, e.Path, typ)
 	}
 }
 
 func auditSecrets(t *testing.T, path string, typ reflect.Type) {
 	t.Helper()
-	for typ.Kind() == reflect.Pointer {
-		typ = typ.Elem()
-	}
-	if typ.Kind() != reflect.Struct {
-		return
-	}
 	for f := range typ.Fields() {
-		key := f.Tag.Get("koanf")
+		key, _, _ := strings.Cut(f.Tag.Get("koanf"), ",")
 		if key == "" || key == "-" {
 			continue
 		}
-		if f.Type.Kind() == reflect.Struct || (f.Type.Kind() == reflect.Pointer && f.Type.Elem().Kind() == reflect.Struct) {
-			auditSecrets(t, path+"."+key, f.Type)
-			continue
+
+		// describe mode prints the elements of maps and slices too
+		leaf := f.Type
+		for leaf.Kind() == reflect.Pointer || leaf.Kind() == reflect.Slice || leaf.Kind() == reflect.Map {
+			leaf = leaf.Elem()
 		}
-		// Keys that look secret but hold a path, URL, type name or duration.
-		notSecret := key == "token_type" || key == "token_url" || key == "token_timeout" || key == "client_secret_file"
-		if secretLikeKey.MatchString(key) && !notSecret && f.Tag.Get("secret") != "true" {
-			t.Errorf("%s.%s looks secret but has no secret:\"true\" tag", path, key)
+
+		switch leaf.Kind() {
+		case reflect.Struct:
+			auditSecrets(t, path+"."+key, leaf)
+		case reflect.String:
+			// Keys that look secret but hold a path, URL or type name.
+			notSecret := key == "token_type" || key == "token_url" || key == "client_secret_file"
+			if secretLikeKey.MatchString(key) && !notSecret && f.Tag.Get("secret") != "true" {
+				t.Errorf("%s.%s looks secret but has no secret:\"true\" tag", path, key)
+			}
+		default:
+			// A secret is text: a flag or a number named like one (a
+			// "private" toggle, a token timeout) holds nothing to leak.
 		}
 	}
 }

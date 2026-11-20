@@ -1,0 +1,165 @@
+modules:
+  - category: demo
+    type: widget
+    package: github.com/Vilsol/lakta/pkg/reflectcfg/testdata/widget
+    configPath: modules.demo.widget.<name>
+    description: Configures the widget module
+    fields:
+      - key: host
+        type: string
+        default: 0.0.0.0
+        envVar: LAKTA_MODULES__DEMO__WIDGET__<NAME>__HOST
+        description: The bind address
+      - key: port
+        type: uint16
+        default: "8080"
+        required: true
+        envVar: LAKTA_MODULES__DEMO__WIDGET__<NAME>__PORT
+        description: The listen port
+      - key: debug
+        type: bool
+        default: "false"
+        envVar: LAKTA_MODULES__DEMO__WIDGET__<NAME>__DEBUG
+        description: Turns verbose logging on
+      - key: timeout
+        type: time.Duration
+        default: 0s
+        envVar: LAKTA_MODULES__DEMO__WIDGET__<NAME>__TIMEOUT
+        description: Bounds each request
+      - key: level
+        type: string
+        default: info
+        enum: debug,info
+        reloadable: true
+        envVar: LAKTA_MODULES__DEMO__WIDGET__<NAME>__LEVEL
+        description: Selects the log level
+      - key: token
+        type: string
+        secret: true
+        envVar: LAKTA_MODULES__DEMO__WIDGET__<NAME>__TOKEN
+        description: Authenticates against upstreams
+      - key: tags
+        type: '[]string'
+        default: '["a","b"]'
+        envVar: LAKTA_MODULES__DEMO__WIDGET__<NAME>__TAGS
+        description: Label every emitted metric
+      - key: tls
+        type: shared.TLS
+        description: Configures transport security
+        fields:
+          - key: cert_file
+            type: string
+            envVar: LAKTA_MODULES__DEMO__WIDGET__<NAME>__TLS__CERT_FILE
+            description: The path to the PEM certificate
+          - key: min_version
+            type: string
+            enum: 1.2,1.3
+            envVar: LAKTA_MODULES__DEMO__WIDGET__<NAME>__TLS__MIN_VERSION
+            description: The lowest protocol version accepted
+          - key: insecure
+            type: bool
+            default: "false"
+            envVar: LAKTA_MODULES__DEMO__WIDGET__<NAME>__TLS__INSECURE
+            description: Skips peer verification
+      - key: retry
+        type: '*widget.Retry'
+        reloadable: true
+        description: The optional retry policy
+        fields:
+          - key: attempts
+            type: int
+            required: true
+            reloadable: true
+            envVar: LAKTA_MODULES__DEMO__WIDGET__<NAME>__RETRY__ATTEMPTS
+            description: The number of tries
+          - key: backoff
+            type: time.Duration
+            default: 0s
+            reloadable: true
+            envVar: LAKTA_MODULES__DEMO__WIDGET__<NAME>__RETRY__BACKOFF
+            description: The pause between tries
+      - key: caches
+        type: map[string]widget.Cache
+        reloadable: true
+        description: Declares named caches
+        fields:
+          - key: <name>
+            type: widget.Cache
+            reloadable: true
+            description: Configures one named cache
+            fields:
+              - key: max_size
+                type: int
+                default: "0"
+                reloadable: true
+                envVar: LAKTA_MODULES__DEMO__WIDGET__<NAME>__CACHES__<NAME>__MAX_SIZE
+                description: Bounds the entry count
+              - key: ttl
+                type: time.Duration
+                default: 0s
+                reloadable: true
+                envVar: LAKTA_MODULES__DEMO__WIDGET__<NAME>__CACHES__<NAME>__TTL
+                description: Expires entries after a write
+      - key: upstreams
+        type: '[]widget.Upstream'
+        required: true
+        description: Lists the servers to proxy to
+        fields:
+          - key: '[]'
+            type: widget.Upstream
+            description: One server to proxy to
+            fields:
+              - key: url
+                type: string
+                default: http://localhost:9000
+                required: true
+                description: The server address
+              - key: weight
+                type: int
+                default: "1"
+                description: The share of traffic
+              - key: tls
+                type: '*shared.TLS'
+                description: Overrides transport security for this server
+                fields:
+                  - key: cert_file
+                    type: string
+                    description: The path to the PEM certificate
+                  - key: min_version
+                    type: string
+                    enum: 1.2,1.3
+                    description: The lowest protocol version accepted
+                  - key: insecure
+                    type: bool
+                    default: "false"
+                    description: Skips peer verification
+    codeOnly:
+      - option: WithHook
+        type: func()
+        description: Adds a hook that runs after start
+      - option: WithMigrations
+        type: fs.FS, string
+        description: Sets the embedded migration files and the directory holding them
+  - package: github.com/Vilsol/lakta/pkg/reflectcfg/testdata/widget
+    configPath: app.limits
+    description: App config bound outside the modules tree, as config.Bind does
+    fields:
+      - key: max_items
+        type: int
+        default: "100"
+        envVar: LAKTA_APP__LIMITS__MAX_ITEMS
+        description: Caps the page size
+      - key: burst
+        type: '*widget.Retry'
+        description: The optional burst policy
+        fields:
+          - key: attempts
+            type: int
+            required: true
+            envVar: LAKTA_APP__LIMITS__BURST__ATTEMPTS
+            description: The number of tries
+          - key: backoff
+            type: time.Duration
+            default: 0s
+            envVar: LAKTA_APP__LIMITS__BURST__BACKOFF
+            description: The pause between tries

@@ -25,15 +25,23 @@ func initModule(t *testing.T, opts ...Option) (*Module, error) {
 func TestSecurityNonLoopbackNoAuthRefuses(t *testing.T) {
 	t.Parallel()
 
-	_, err := initModule(t, WithEnabled(true), WithHost("0.0.0.0"))
+	err := NewModule(func(c *Config) {
+		c.Enabled = true
+		c.Host = "0.0.0.0"
+	}).ValidateConfig()
 	testza.AssertNotNil(t, err)
+	testza.AssertContains(t, err.Error(), "allow_insecure")
 }
 
 func TestSecurityNonLoopbackAllowInsecureStarts(t *testing.T) {
 	t.Parallel()
 
-	act := NewModule(WithEnabled(true), WithHost("0.0.0.0"))
+	act := NewModule(func(c *Config) {
+		c.Enabled = true
+		c.Host = "0.0.0.0"
+	})
 	act.config.AllowInsecure = true
+	testza.AssertNoError(t, act.ValidateConfig())
 
 	h := testkit.NewHarness(t)
 	err := lakta.InitModule(h.Ctx(), act)
@@ -43,7 +51,7 @@ func TestSecurityNonLoopbackAllowInsecureStarts(t *testing.T) {
 func TestSecuritySensitiveEndpointsRejectWithoutAuth(t *testing.T) {
 	t.Parallel()
 
-	act, err := initModule(t, WithEnabled(true))
+	act, err := initModule(t, func(c *Config) { c.Enabled = true })
 	testza.AssertNoError(t, err)
 
 	for _, path := range []struct {
@@ -65,7 +73,7 @@ func TestSecuritySensitiveEndpointsRejectWithoutAuth(t *testing.T) {
 func TestSecuritySensitiveEndpointsAllowWithAuth(t *testing.T) {
 	t.Parallel()
 
-	act, err := initModule(t, WithEnabled(true), WithAuth(passAuth))
+	act, err := initModule(t, func(c *Config) { c.Enabled = true }, WithAuth(passAuth))
 	testza.AssertNoError(t, err)
 
 	for _, url := range []string{"/debug/goroutine", "/debug/vars"} {
@@ -79,7 +87,7 @@ func TestSecuritySensitiveEndpointsAllowWithAuth(t *testing.T) {
 func TestSecurityLoggersUnconditionalEvenAllowInsecure(t *testing.T) {
 	t.Parallel()
 
-	act := NewModule(WithEnabled(true))
+	act := NewModule(func(c *Config) { c.Enabled = true })
 	act.config.AllowInsecure = true
 
 	h := testkit.NewHarness(t)
@@ -94,7 +102,7 @@ func TestSecurityLoggersUnconditionalEvenAllowInsecure(t *testing.T) {
 func TestSecurityPprofSecondsClamped(t *testing.T) {
 	t.Parallel()
 
-	act, err := initModule(t, WithEnabled(true), WithAuth(passAuth))
+	act, err := initModule(t, func(c *Config) { c.Enabled = true }, WithAuth(passAuth))
 	testza.AssertNoError(t, err)
 
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/debug/pprof/profile?seconds=9999", nil)

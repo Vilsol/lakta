@@ -22,7 +22,10 @@ func initModule(t *testing.T, socket string) (context.Context, *spiffe.Module, e
 	t.Helper()
 	h := testkit.NewHarness(t)
 	lakta.ProvideValue(h.Ctx(), config.Profile("test"))
-	m := spiffe.NewModule(spiffe.WithSocketPath(socket), spiffe.WithTrustDomain(trustDomain))
+	m := spiffe.NewModule(func(c *spiffe.Config) {
+		c.SocketPath = socket
+		c.TrustDomain = trustDomain
+	})
 	err := lakta.InitModule(h.Ctx(), m)
 	t.Cleanup(func() { _ = m.Shutdown(context.Background()) })
 	return h.Ctx(), m, err
@@ -159,7 +162,10 @@ func TestProductionGuard_RefusesLocalTrustDomain(t *testing.T) {
 	t.Parallel()
 	h := testkit.NewHarness(t)
 	lakta.ProvideValue(h.Ctx(), config.Profile("prod"))
-	m := spiffe.NewModule(spiffe.WithSocketPath("unix:///nonexistent.sock"), spiffe.WithTrustDomain("errs.local"))
+	m := spiffe.NewModule(func(c *spiffe.Config) {
+		c.SocketPath = "unix:///nonexistent.sock"
+		c.TrustDomain = "errs.local"
+	})
 	testza.AssertNotNil(t, lakta.InitModule(h.Ctx(), m))
 }
 

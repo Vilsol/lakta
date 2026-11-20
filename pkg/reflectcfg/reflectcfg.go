@@ -1,37 +1,44 @@
-// Package reflectcfg reflects module default config structs into a
-// documentation tree and emits either the YAML docgen output or a Draft 2020-12
-// JSON Schema. It is the reflection source behind lakta's own `docgen`, and the
-// public API for downstream services: pair each registered module with its
-// default config via FromModule, then Reflect + EncodeYAML/EncodeSchema.
+// Package reflectcfg reflects config structs into one documentation tree and
+// emits it as the YAML docgen output, a Draft 2020-12 JSON Schema, or the
+// describe-mode listing. It is the reflection source behind lakta's own
+// `docgen`, and the public API for downstream services: pair each registered
+// module (or config.Bind binding) with its default config via FromModule, then
+// Reflect + EncodeYAML/EncodeSchema.
 package reflectcfg
 
 import (
-	"context"
+	"encoding"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"go/ast"
-	"go/parser"
-	"go/token"
 	"io"
-	"os"
-	"os/exec"
-	"path/filepath"
 	"reflect"
+	"slices"
+	"strconv"
 	"strings"
 
-	"golang.org/x/mod/modfile"
-	"golang.org/x/mod/semver"
 	"gopkg.in/yaml.v3"
 )
 
 const (
 	yamlIndent = 2
-	// tagValueTrue is the "true" literal used by the code_only and required tags.
+	// tagValueTrue is the "true" literal used by the code_only, required,
+	// secret and reload tags.
 	tagValueTrue = "true"
-	// configPathSegments is the segment count of a canonical config path:
+	// configPathSegments is the segment count of a module config path:
 	// modules.<category>.<type>.<instance>.
 	configPathSegments = 4
+	// modulesRoot is the first segment of every module config path.
+	modulesRoot = "modules"
+	// envPrefix starts every environment variable name.
+	envPrefix = "LAKTA_"
+	// optionPrefix names the option of a code_only:"true" field: With<Field>.
+	optionPrefix = "With"
+
+	// MapKeyPlaceholder is the key of the level a user names themselves: a
+	// module instance, or an entry of a map of config structs.
+	MapKeyPlaceholder = "<name>"
+	// SliceItemKey is the key of the item level of a slice of config structs.
+	SliceItemKey = "[]"
 )
 
 // Output is the root doc tree.
@@ -39,94 +46,88 @@ type Output struct {
 	Modules []ModuleDoc `yaml:"modules"`
 }
 
-// ModuleDoc describes one module's config surface.
+// ModuleDoc describes the config surface loaded from one path. Category and
+// Type are set for a module ("modules.<category>.<type>.<name>") and empty for
+// config bound at any other path, as config.Bind does.
 type ModuleDoc struct {
-	Category    string          `yaml:"category"`
-	Type        string          `yaml:"type"`
-	Package     string          `yaml:"package"`
-	ConfigPath  string          `yaml:"configPath"`
-	Description string          `yaml:"description,omitempty"`
-	Fields      []FieldDoc      `yaml:"fields,omitempty"`
-	Passthrough *PassthroughDoc `yaml:"passthrough,omitempty"`
-	CodeOnly    []CodeOnlyDoc   `yaml:"codeOnly,omitempty"`
+	Category    string        `yaml:"category,omitempty"`
+	Type        string        `yaml:"type,omitempty"`
+	Package     string        `yaml:"package"`
+	ConfigPath  string        `yaml:"configPath"`
+	Description string        `yaml:"description,omitempty"`
+	Fields      []FieldDoc    `yaml:"fields,omitempty"`
+	CodeOnly    []CodeOnlyDoc `yaml:"codeOnly,omitempty"`
 }
 
-// FieldDoc is one koanf-settable field. Default/Description populate the schema's
-// default/description; Enum/Required/Type drive the type-map switch.
+// FieldDoc is one config key, nested the way it is written in YAML. A scalar
+// field carries Default, Enum and EnvVar; a nested struct carries its keys in
+// Fields. A map or slice of config structs has exactly one child, keyed
+// MapKeyPlaceholder or SliceItemKey, that stands for the element level:
+//
+//	caches:          key: caches
+//	  <name>:          key: <name>
+//	    max_size: 0      key: max_size
+//
+// EnvVar is empty where no environment variable can set the key (slice items).
+// Reloadable marks a key that is applied on a config reload without a restart:
+// its field, or a block it sits in, is tagged reload:"true".
 type FieldDoc struct {
-	Key         string `yaml:"key"`
-	Type        string `yaml:"type"`
-	Default     string `yaml:"default,omitempty"`
-	Enum        string `yaml:"enum,omitempty"`
-	Required    bool   `yaml:"required,omitempty"`
-	Secret      bool   `yaml:"secret,omitempty"`
-	EnvVar      string `yaml:"envVar,omitempty"`
-	Description string `yaml:"description,omitempty"`
-	// Fields holds the sub-fields of a nested struct config block (e.g.
-	// migrations); empty for scalar fields.
-	Fields []FieldDoc `yaml:"fields,omitempty"`
+	Key         string     `yaml:"key"`
+	Type        string     `yaml:"type"`
+	Default     string     `yaml:"default,omitempty"`
+	Enum        string     `yaml:"enum,omitempty"`
+	Required    bool       `yaml:"required,omitempty"`
+	Secret      bool       `yaml:"secret,omitempty"`
+	Reloadable  bool       `yaml:"reloadable,omitempty"`
+	EnvVar      string     `yaml:"envVar,omitempty"`
+	Description string     `yaml:"description,omitempty"`
+	Fields      []FieldDoc `yaml:"fields,omitempty"`
 }
 
-// PassthroughDoc captures a Passthrough[T] field's target for the docs URL.
-type PassthroughDoc struct {
-	TargetType    string `yaml:"targetType"`
-	TargetPackage string `yaml:"targetPackage"`
-	TargetVersion string `yaml:"targetVersion,omitempty"`
-	DocsURL       string `yaml:"docsUrl,omitempty"`
-}
-
-// CodeOnlyDoc is a code-only (koanf:"-") option; excluded from the schema.
+// CodeOnlyDoc is an option that exists only in Go code (a koanf:"-" field
+// tagged code_only); excluded from the schema. Type is what the option takes.
 type CodeOnlyDoc struct {
 	Option      string `yaml:"option"`
 	Type        string `yaml:"type"`
 	Description string `yaml:"description,omitempty"`
 }
 
-// Entry pairs one module's default config value with its koanf config path.
+// Entry pairs a default config value with the koanf path it is loaded from.
 type Entry struct {
-	// Path is the module's config path, e.g. "modules.grpc.server.default".
-	// The instance segment is replaced by "<name>" in the docs; an empty or
-	// non-canonical path falls back to package-path inference.
+	// Path is the config path. In a module path
+	// ("modules.<category>.<type>.<instance>") the instance segment is
+	// documented as "<name>"; any other path, such as the "app" of
+	// config.Bind[T]("app"), is documented as given. An empty path falls back
+	// to a module path inferred from the config's package.
 	Path   string
 	Config any
 }
 
-// FromModule builds an Entry from a module's declared ConfigPath() and its
-// default config value — the two halves of the lakta.Configurable contract:
+// FromModule builds an Entry from anything that declares a ConfigPath() — a
+// module or a config.Bind binding — and its default config value:
 //
 //	reflectcfg.FromModule(server.NewModule(), server.NewDefaultConfig())
+//	reflectcfg.FromModule(config.Bind[AppConfig]("app"), AppConfig{MaxItems: 100})
 func FromModule(mod interface{ ConfigPath() string }, cfg any) Entry {
 	return Entry{Path: mod.ConfigPath(), Config: cfg}
 }
 
-// Reflect walks the registered default config values into the doc tree.
-// modVersions maps dependency module paths to versions for passthrough links;
-// nil is tolerated (URLs are simply omitted).
-func Reflect(entries []Entry, modVersions map[string]string) Output {
-	seen := make(map[string]bool, len(entries))
-	pkgPaths := make([]string, 0, len(entries))
-	for _, e := range entries {
-		if p := configType(e.Config).PkgPath(); !seen[p] {
-			seen[p] = true
-			pkgPaths = append(pkgPaths, p)
-		}
+// Reflect walks the default config values into the doc tree. Descriptions come
+// from the doc comments in the configs' Go source, when it can be found.
+func Reflect(entries []Entry) Output {
+	configs := make([]any, len(entries))
+	for i, e := range entries {
+		configs[i] = e.Config
 	}
-	comments := extractComments(pkgPaths)
+
+	src := readSource(configs)
+	r := reflector{docs: src.docs, options: src.options}
 
 	var out Output
 	for _, e := range entries {
-		out.Modules = append(out.Modules, processConfig(e, "", modVersions, comments))
+		out.Modules = append(out.Modules, r.module(e))
 	}
 	return out
-}
-
-// configType unwraps a pointer so both Config values and *Config pointers work.
-func configType(cfg any) reflect.Type {
-	t := reflect.TypeOf(cfg)
-	if t.Kind() == reflect.Pointer {
-		t = t.Elem()
-	}
-	return t
 }
 
 // EncodeYAML writes the doc tree as YAML (the current docgen behavior).
@@ -146,237 +147,268 @@ func encodeYAML(w io.Writer, out any) error {
 	return nil
 }
 
-// processConfig documents one entry. An empty configPath documents the module
-// generically ("modules.<category>.<type>.<name>"); otherwise keys and env vars
-// are built from configPath as given.
-func processConfig(e Entry, configPath string, modVersions map[string]string, commentsByPkg map[string]sourceComments) ModuleDoc {
-	t := reflect.TypeOf(e.Config)
-	v := reflect.ValueOf(e.Config)
-	if t.Kind() == reflect.Pointer {
-		t = t.Elem()
-		v = v.Elem()
-	}
-	pkgPath := t.PkgPath()
-
-	category, modType := categoryAndType(e.Path, pkgPath)
-
-	comments := commentsByPkg[pkgPath]
-
-	if configPath == "" {
-		configPath = fmt.Sprintf("modules.%s.%s.<name>", category, modType)
-	}
-
-	doc := ModuleDoc{
-		Category:    category,
-		Type:        modType,
-		Package:     pkgPath,
-		ConfigPath:  configPath,
-		Description: comments.structDoc,
-	}
-
-	for f := range t.Fields() {
-		if !f.IsExported() {
-			continue
-		}
-
-		koanfTag := f.Tag.Get("koanf")
-		codeOnlyTag := f.Tag.Get("code_only")
-
-		// Check for Passthrough field
-		if pt := extractPassthrough(f, modVersions); pt != nil {
-			doc.Passthrough = pt
-			continue
-		}
-
-		// Code-only field (koanf:"-" with code_only tag, or koanf:"-" for Name)
-		if koanfTag == "-" {
-			if codeOnlyTag != "" {
-				option := codeOnlyTag
-				if option == tagValueTrue {
-					option = f.Name
-				}
-				doc.CodeOnly = append(doc.CodeOnly, CodeOnlyDoc{
-					Option:      option,
-					Type:        formatType(f.Type),
-					Description: comments.funcs[option],
-				})
-			}
-			continue
-		}
-
-		// Skip empty koanf tag
-		if koanfTag == "" {
-			continue
-		}
-
-		// Nested struct config block (same package, e.g. migrations), plain
-		// or behind a pointer (the idiom for optional blocks): recurse so
-		// each sub-field is documented under a nested `fields` tree with
-		// dot-notation env vars, instead of an opaque struct blob.
-		if bt := blockStruct(f.Type, pkgPath); bt != nil {
-			doc.Fields = append(doc.Fields, FieldDoc{
-				Key:         koanfTag,
-				Type:        formatType(f.Type),
-				Description: comments.fields[f.Name],
-				Fields:      structFields(bt, blockValue(v.FieldByName(f.Name), bt), comments, doc.ConfigPath, koanfTag),
-			})
-			continue
-		}
-
-		// Slice/map of same-package structs: recurse into the element type so
-		// its fields are documented and the schema types them. Elements are
-		// not individually env-addressable, so only this parent field keeps
-		// an env var, and the Go-syntax collection blob is dropped in favor
-		// of per-field defaults from the first default-slice element.
-		if elem := collectionElem(f.Type, pkgPath); elem != nil {
-			doc.Fields = append(doc.Fields, FieldDoc{
-				Key:         koanfTag,
-				Type:        formatType(f.Type),
-				EnvVar:      envVarName(doc.ConfigPath, koanfTag),
-				Description: comments.fields[f.Name],
-				Fields:      structFields(elem, collectionElemValue(v.FieldByName(f.Name), elem), comments, "", ""),
-			})
-			continue
-		}
-
-		fd := FieldDoc{
-			Key:         koanfTag,
-			Type:        formatType(f.Type),
-			Default:     defaultValue(v.FieldByName(f.Name)),
-			Enum:        f.Tag.Get("enum"),
-			Required:    f.Tag.Get("required") == tagValueTrue,
-			Secret:      f.Tag.Get("secret") == tagValueTrue,
-			EnvVar:      envVarName(doc.ConfigPath, koanfTag),
-			Description: comments.fields[f.Name],
-		}
-		doc.Fields = append(doc.Fields, fd)
-	}
-
-	return doc
+// reflector builds the one tree every output is rendered from.
+type reflector struct {
+	docs Descriptions
+	// options holds the option functions declared per package; a package
+	// that is absent had no readable source.
+	options map[string]map[string]optionFunc
+	// concrete keeps paths and collection elements as they are (describe
+	// mode) instead of documenting them with placeholders.
+	concrete bool
 }
 
-// structFields documents the sub-fields of a nested struct config block. keyPath
-// is the dotted koanf prefix (e.g. "migrations") used to build each sub-field's
-// env var; each returned FieldDoc.Key is the leaf koanf tag so the schema nests
-// it under an object. It recurses for further-nested same-package structs.
-// An empty configPath suppresses env vars for the whole subtree — used for
-// collection elements, which are not individually env-addressable.
-func structFields(st reflect.Type, sv reflect.Value, comments sourceComments, configPath, keyPath string) []FieldDoc {
+func (r reflector) module(e Entry) ModuleDoc {
+	t, v := configValue(e.Config)
+	if t == nil || t.Kind() != reflect.Struct {
+		return ModuleDoc{ConfigPath: e.Path}
+	}
+
+	category, modType, configPath := r.configPath(e.Path, t.PkgPath())
+
+	return ModuleDoc{
+		Category:    category,
+		Type:        modType,
+		Package:     t.PkgPath(),
+		ConfigPath:  configPath,
+		Description: r.docs.typeDoc(t),
+		Fields:      r.structFields(t, v, configPath, false, nil),
+		CodeOnly:    r.codeOnly(t),
+	}
+}
+
+// configPath resolves an entry's path into the documented one, plus the
+// category and type of a module path.
+func (r reflector) configPath(path, pkgPath string) (string, string, string) {
+	parts := strings.Split(path, ".")
+	isModule := len(parts) == configPathSegments && parts[0] == modulesRoot
+
+	switch {
+	case isModule && r.concrete:
+		return parts[1], parts[2], path
+	case isModule:
+		parts[3] = MapKeyPlaceholder
+		return parts[1], parts[2], strings.Join(parts, ".")
+	case path != "":
+		return "", "", path
+	default:
+		category, modType := inferCategoryAndType(pkgPath)
+		return category, modType, strings.Join([]string{modulesRoot, category, modType, MapKeyPlaceholder}, ".")
+	}
+}
+
+// structFields documents the koanf-tagged fields of st. path is the dotted
+// key of st itself and names the env var of each field; it is empty where
+// env vars cannot reach (inside slice items). reloadable is inherited from an
+// enclosing reload:"true" block. parents guards against self-referential
+// config types.
+func (r reflector) structFields(st reflect.Type, sv reflect.Value, path string, reloadable bool, parents []reflect.Type) []FieldDoc {
+	parents = append(slices.Clip(parents), st)
+
 	var fields []FieldDoc
-	typeName := st.Name()
-
-	for f := range st.Fields() {
-		if !f.IsExported() {
-			continue
-		}
-		koanfTag := f.Tag.Get("koanf")
-		if koanfTag == "" || koanfTag == "-" {
-			continue
-		}
-
-		fullKey := keyPath + "." + koanfTag
-
-		if bt := blockStruct(f.Type, st.PkgPath()); bt != nil {
-			fields = append(fields, FieldDoc{
-				Key:         koanfTag,
-				Type:        formatType(f.Type),
-				Description: comments.fieldsByType[typeName+"."+f.Name],
-				Fields:      structFields(bt, blockValue(sv.FieldByName(f.Name), bt), comments, configPath, fullKey),
-			})
-			continue
-		}
-
-		if elem := collectionElem(f.Type, st.PkgPath()); elem != nil {
-			fd := FieldDoc{
-				Key:         koanfTag,
-				Type:        formatType(f.Type),
-				Description: comments.fieldsByType[typeName+"."+f.Name],
-				Fields:      structFields(elem, collectionElemValue(sv.FieldByName(f.Name), elem), comments, "", ""),
-			}
-			if configPath != "" {
-				fd.EnvVar = envVarName(configPath+"."+keyPath, koanfTag)
-			}
-			fields = append(fields, fd)
+	for i := range st.NumField() {
+		f := st.Field(i)
+		key := koanfKey(f)
+		if key == "" {
 			continue
 		}
 
 		fd := FieldDoc{
-			Key:         koanfTag,
+			Key:         key,
 			Type:        formatType(f.Type),
-			Default:     defaultValue(sv.FieldByName(f.Name)),
-			Enum:        f.Tag.Get("enum"),
 			Required:    f.Tag.Get("required") == tagValueTrue,
-			Secret:      f.Tag.Get("secret") == tagValueTrue,
-			Description: comments.fieldsByType[typeName+"."+f.Name],
+			Reloadable:  reloadable || f.Tag.Get("reload") == tagValueTrue,
+			Description: r.docs.fieldDoc(st, f.Name),
 		}
-		if configPath != "" {
-			fd.EnvVar = envVarName(configPath+"."+keyPath, koanfTag)
+		fv, fieldPath := sv.Field(i), childPath(path, key)
+
+		switch block, elem := blockStruct(f.Type), collectionElem(f.Type); {
+		case block != nil && !slices.Contains(parents, block):
+			if fd.Description == "" {
+				fd.Description = r.docs.typeDoc(block)
+			}
+			fd.Fields = r.structFields(block, derefOrZero(fv, block), fieldPath, fd.Reloadable, parents)
+		case elem != nil && !slices.Contains(parents, elem):
+			fd.Fields = r.elements(f.Type, fv, elem, fieldPath, fd.Reloadable, parents)
+		default:
+			// a required key rejects its zero value, so that is no default
+			if r.concrete || !fd.Required || !fv.IsZero() {
+				fd.Default = defaultValue(fv)
+			}
+			fd.Enum = f.Tag.Get("enum")
+			fd.Secret = f.Tag.Get("secret") == tagValueTrue
+			fd.EnvVar = envVarName(fieldPath)
 		}
+
 		fields = append(fields, fd)
 	}
 
 	return fields
 }
 
-// blockStruct returns the same-package struct type of a nested config block
-// field — the struct itself or its pointer target (the idiom for optional
-// blocks); nil otherwise. External types stay opaque rather than recursing
-// into foreign packages.
-func blockStruct(t reflect.Type, pkgPath string) reflect.Type {
+// elements documents the element level of a map or slice of config structs.
+// The doc tree gets one placeholder child: a map entry is env-addressable by
+// its name, a slice item is not, and takes its defaults from the first
+// element of the default slice (map order is not deterministic, so map
+// entries document zero values). Describe mode lists the real elements.
+func (r reflector) elements(
+	ct reflect.Type, cv reflect.Value, elem reflect.Type, path string, reloadable bool, parents []reflect.Type,
+) []FieldDoc {
+	node := func(key string, v reflect.Value, path string) FieldDoc {
+		return FieldDoc{
+			Key:         key,
+			Type:        formatType(ct.Elem()),
+			Reloadable:  reloadable,
+			Description: r.docs.typeDoc(elem),
+			Fields:      r.structFields(elem, derefOrZero(v, elem), path, reloadable, parents),
+		}
+	}
+
+	isMap := ct.Kind() == reflect.Map
+
+	switch {
+	case isMap && r.concrete:
+		keys := cv.MapKeys()
+		slices.SortFunc(keys, func(a, b reflect.Value) int { return strings.Compare(fmt.Sprint(a), fmt.Sprint(b)) })
+
+		nodes := make([]FieldDoc, 0, len(keys))
+		for _, k := range keys {
+			nodes = append(nodes, node(fmt.Sprint(k), cv.MapIndex(k), childPath(path, fmt.Sprint(k))))
+		}
+		return nodes
+	case isMap:
+		return []FieldDoc{node(MapKeyPlaceholder, reflect.Value{}, childPath(path, MapKeyPlaceholder))}
+	case r.concrete:
+		nodes := make([]FieldDoc, 0, cv.Len())
+		for i := range cv.Len() {
+			nodes = append(nodes, node(strconv.Itoa(i), cv.Index(i), ""))
+		}
+		return nodes
+	default:
+		var first reflect.Value
+		if cv.Len() > 0 {
+			first = cv.Index(0)
+		}
+		return []FieldDoc{node(SliceItemKey, first, "")}
+	}
+}
+
+// codeOnly lists the options behind code_only fields. An option whose
+// function is gone from the package source is dropped: the tag outlived it.
+func (r reflector) codeOnly(t reflect.Type) []CodeOnlyDoc {
+	declared, known := r.options[t.PkgPath()]
+
+	var docs []CodeOnlyDoc
+	for f := range t.Fields() {
+		option := f.Tag.Get("code_only")
+		if option == "" || f.Tag.Get("koanf") != "-" {
+			continue
+		}
+		if option == tagValueTrue {
+			option = optionPrefix + strings.ToUpper(f.Name[:1]) + f.Name[1:]
+		}
+
+		fn, ok := declared[option]
+		if known && !ok {
+			continue
+		}
+
+		doc := CodeOnlyDoc{Option: option, Type: formatType(f.Type), Description: fn.doc}
+		if fn.params != "" {
+			doc.Type = fn.params
+		}
+		docs = append(docs, doc)
+	}
+
+	return docs
+}
+
+// configValue unwraps a config passed by value or by pointer; a nil pointer
+// documents the zero value.
+func configValue(cfg any) (reflect.Type, reflect.Value) {
+	v := reflect.ValueOf(cfg)
+	if !v.IsValid() {
+		return nil, v
+	}
+
+	t := v.Type()
 	if t.Kind() == reflect.Pointer {
 		t = t.Elem()
 	}
-	if t.Kind() == reflect.Struct && t.PkgPath() == pkgPath {
-		return t
-	}
-	return nil
+	return t, derefOrZero(v, t)
 }
 
-// blockValue dereferences a block field's default value; a nil pointer (or
-// invalid value) yields a zero value so recursion documents zero defaults.
-func blockValue(v reflect.Value, bt reflect.Type) reflect.Value {
-	if v.IsValid() && v.Kind() == reflect.Pointer {
+// derefOrZero returns the struct value behind v, or the zero value of t when
+// v is a nil pointer or absent, so the keys are documented either way.
+func derefOrZero(v reflect.Value, t reflect.Type) reflect.Value {
+	if !v.IsValid() {
+		return reflect.New(t).Elem()
+	}
+	if v.Kind() == reflect.Pointer {
 		if v.IsNil() {
-			return reflect.New(bt).Elem()
+			return reflect.New(t).Elem()
 		}
 		return v.Elem()
-	}
-	if !v.IsValid() {
-		return reflect.New(bt).Elem()
 	}
 	return v
 }
 
+// koanfKey returns the config key of a struct field, or "" for a field that
+// is not loaded from config (unexported, untagged, "-", or a bare ",remain").
+func koanfKey(f reflect.StructField) string {
+	key, _, _ := strings.Cut(f.Tag.Get("koanf"), ",")
+	if !f.IsExported() || key == "-" {
+		return ""
+	}
+	return key
+}
+
+// blockStruct returns the struct type of a nested config block — the struct
+// itself or its pointer target (the idiom for optional blocks), from any
+// package. A struct counts as config when it has koanf-tagged fields; one
+// without them (time.Time, tls.Config) or one decoded from text stays opaque.
+func blockStruct(t reflect.Type) reflect.Type {
+	if t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	if t.Kind() != reflect.Struct || reflect.PointerTo(t).Implements(reflect.TypeFor[encoding.TextUnmarshaler]()) {
+		return nil
+	}
+	for f := range t.Fields() {
+		if koanfKey(f) != "" {
+			return t
+		}
+	}
+	return nil
+}
+
 // collectionElem returns the element type of a []T or map[K]T field when T is
-// a struct (or pointer to one) from the same package; nil otherwise. External
-// element types (e.g. []grpc.ServiceDesc) stay opaque.
-func collectionElem(t reflect.Type, pkgPath string) reflect.Type {
+// a config struct (or pointer to one); nil otherwise.
+func collectionElem(t reflect.Type) reflect.Type {
 	if t.Kind() != reflect.Slice && t.Kind() != reflect.Map {
 		return nil
 	}
-	return blockStruct(t.Elem(), pkgPath)
+	return blockStruct(t.Elem())
 }
 
-// collectionElemValue picks the value element defaults are derived from: the
-// first element of a non-empty default slice, a zero value otherwise (map
-// iteration order would make map-derived defaults non-deterministic).
-func collectionElemValue(v reflect.Value, elem reflect.Type) reflect.Value {
-	if v.IsValid() && v.Kind() == reflect.Slice && v.Len() > 0 {
-		return blockValue(v.Index(0), elem)
-	}
-	return reflect.New(elem).Elem()
-}
-
-// defaultValue returns a string representation of a field's value,
-// or empty string if the value is the zero value for its type.
+// defaultValue renders a field's value. Scalars always render, zero included
+// (false, 0, 0s), so "defaults to zero" is told apart from "has no default";
+// only an empty string and a nil or empty pointer, map or slice render as "".
 // Slices and maps of plain scalars render as JSON (valid in YAML configs
 // too); other compound values are omitted rather than rendered as Go syntax.
 func defaultValue(v reflect.Value) string {
-	if !v.IsValid() || v.IsZero() {
+	if !v.IsValid() {
 		return ""
 	}
-	if k := v.Kind(); k == reflect.Slice || k == reflect.Map {
-		if !plainScalar(v.Type().Elem()) {
+
+	switch v.Kind() {
+	case reflect.Pointer, reflect.Interface:
+		if v.IsNil() {
+			return ""
+		}
+		return defaultValue(v.Elem())
+	case reflect.Slice, reflect.Map:
+		if v.Len() == 0 || !plainScalar(v.Type().Elem()) {
 			return ""
 		}
 		b, err := json.Marshal(v.Interface())
@@ -384,7 +416,13 @@ func defaultValue(v reflect.Value) string {
 			return ""
 		}
 		return string(b)
+	case reflect.Struct, reflect.Array, reflect.Func, reflect.Chan:
+		if v.IsZero() {
+			return ""
+		}
+	default:
 	}
+
 	return fmt.Sprintf("%v", v.Interface())
 }
 
@@ -406,24 +444,26 @@ func plainScalar(t reflect.Type) bool {
 	}
 }
 
-// envVarName builds the environment variable name for a config field.
-// configPath is e.g. "modules.grpc.server.<name>", key is e.g. "port".
-// Result: LAKTA_MODULES__GRPC__SERVER__<NAME>__PORT
-//
-// Path segments are joined with a double underscore; the snake_case key keeps
-// its single underscores, matching the loader's envKeyTransform convention.
-func envVarName(configPath, key string) string {
-	return "LAKTA_" + strings.ToUpper(strings.ReplaceAll(configPath, ".", "__")+"__"+key)
+// childPath appends a key to a dotted path; an empty path (not
+// env-addressable) stays empty.
+func childPath(path, key string) string {
+	if path == "" {
+		return ""
+	}
+	return path + "." + key
 }
 
-// categoryAndType prefers the module's declared config path
-// ("modules.<category>.<type>.<instance>") — the runtime's actual source of
-// truth; an empty or non-canonical path falls back to package-path inference.
-func categoryAndType(path, pkgPath string) (string, string) {
-	if parts := strings.Split(path, "."); len(parts) == configPathSegments && parts[0] == "modules" {
-		return parts[1], parts[2]
+// envVarName builds the environment variable that sets a dotted config key:
+//
+//	modules.grpc.server.<name>.port -> LAKTA_MODULES__GRPC__SERVER__<NAME>__PORT
+//
+// Path segments are joined with a double underscore; a snake_case key keeps
+// its single underscores, matching the loader's envKeyTransform convention.
+func envVarName(path string) string {
+	if path == "" {
+		return ""
 	}
-	return inferCategoryAndType(pkgPath)
+	return envPrefix + strings.ToUpper(strings.ReplaceAll(path, ".", "__"))
 }
 
 // inferCategoryAndType extracts category and type from a package path like
@@ -442,43 +482,6 @@ func inferCategoryAndType(pkgPath string) (string, string) {
 	return parts[0], parts[len(parts)-1]
 }
 
-func extractPassthrough(f reflect.StructField, modVersions map[string]string) *PassthroughDoc {
-	// config.Passthrough[T] is a named type with underlying map[string]any.
-	// Its full name will be "Passthrough[github.com/gofiber/fiber/v3.Config]"
-	typeName := f.Type.Name()
-	if !strings.HasPrefix(typeName, "Passthrough[") {
-		return nil
-	}
-
-	// Extract T's info from the type parameter
-	if f.Type.NumMethod() == 0 && f.Type.Kind() == reflect.Map {
-		// Get the type argument from the generic instantiation
-		// The type name looks like: Passthrough[github.com/gofiber/fiber/v3.Config]
-		inner := typeName[len("Passthrough[") : len(typeName)-1]
-
-		lastDot := strings.LastIndex(inner, ".")
-		if lastDot == -1 {
-			return nil
-		}
-		targetPkg := inner[:lastDot]
-		targetName := inner[lastDot+1:]
-
-		doc := &PassthroughDoc{
-			TargetType:    targetName,
-			TargetPackage: targetPkg,
-		}
-
-		if ver, ok := modVersions[targetPkg]; ok {
-			doc.TargetVersion = ver
-			doc.DocsURL = fmt.Sprintf("https://pkg.go.dev/%s@%s#%s", targetPkg, ver, targetName)
-		}
-
-		return doc
-	}
-
-	return nil
-}
-
 func formatType(t reflect.Type) string {
 	switch t.Kind() {
 	case reflect.Pointer:
@@ -489,7 +492,7 @@ func formatType(t reflect.Type) string {
 		return "map[" + formatType(t.Key()) + "]" + formatType(t.Elem())
 	case reflect.Interface:
 		if t.NumMethod() == 0 {
-			return "any"
+			return goTypeAny
 		}
 		name := t.Name()
 		if name == "" {
@@ -502,6 +505,10 @@ func formatType(t reflect.Type) string {
 		return name
 	default:
 		name := t.Name()
+		if name == "" {
+			// unnamed func, chan, array or struct types have no name to qualify
+			return t.String()
+		}
 		pkg := t.PkgPath()
 		if pkg != "" && !isBuiltin(name) {
 			return pkgAlias(pkg) + "." + name
@@ -532,247 +539,4 @@ func isBuiltin(name string) bool {
 		return true
 	}
 	return isIntType(name) || isFloatType(name)
-}
-
-type sourceComments struct {
-	structDoc string
-	fields    map[string]string
-	// fieldsByType keys comments by "TypeName.FieldName" so nested config
-	// structs (documented via recursion) resolve their own field docs.
-	fieldsByType map[string]string
-	funcs        map[string]string
-}
-
-// extractComments parses the Go source of each package and extracts doc
-// comments from the Config struct (type + fields) and WithXxx option
-// functions. Missing packages simply yield empty comments.
-func extractComments(pkgPaths []string) map[string]sourceComments {
-	all := make(map[string]sourceComments, len(pkgPaths))
-
-	dirs, err := packageDirs(pkgPaths)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "warning: could not resolve package dirs: %v\n", err)
-		return all
-	}
-
-	for pkgPath, dir := range dirs {
-		all[pkgPath] = parseDirComments(dir)
-	}
-
-	return all
-}
-
-// packageDirs resolves import paths to source directories with a single
-// `go list` invocation, so packages from any module resolve (module cache,
-// replace targets, workspace members) regardless of the working directory.
-func packageDirs(pkgPaths []string) (map[string]string, error) {
-	if len(pkgPaths) == 0 {
-		return nil, nil
-	}
-
-	// -e keeps one unresolvable package (empty Dir, skipped below) from
-	// failing the whole batch.
-	args := append([]string{"list", "-e", "-f", "{{.ImportPath}} {{.Dir}}"}, pkgPaths...)
-	out, err := exec.CommandContext(context.Background(), "go", args...).Output() //nolint:gosec
-	if err != nil {
-		var exitErr *exec.ExitError
-		if errors.As(err, &exitErr) {
-			return nil, fmt.Errorf("go list: %w: %s", err, exitErr.Stderr)
-		}
-		return nil, fmt.Errorf("go list: %w", err)
-	}
-
-	dirs := make(map[string]string, len(pkgPaths))
-	for line := range strings.Lines(string(out)) {
-		if pkgPath, dir, found := strings.Cut(strings.TrimSpace(line), " "); found && dir != "" {
-			dirs[pkgPath] = dir
-		}
-	}
-
-	return dirs, nil
-}
-
-// parseDirComments extracts the doc comments from every Go file in dir.
-func parseDirComments(dir string) sourceComments {
-	sc := sourceComments{
-		fields:       make(map[string]string),
-		fieldsByType: make(map[string]string),
-		funcs:        make(map[string]string),
-	}
-
-	fset := token.NewFileSet()
-	pkgs, err := parser.ParseDir(fset, dir, nil, parser.ParseComments) //nolint:staticcheck
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "warning: could not parse %s: %v\n", dir, err)
-		return sc
-	}
-
-	for _, pkg := range pkgs {
-		for _, file := range pkg.Files {
-			for _, decl := range file.Decls {
-				switch d := decl.(type) {
-				case *ast.GenDecl:
-					extractStructComments(d, &sc)
-				case *ast.FuncDecl:
-					extractFuncComment(d, &sc)
-				}
-			}
-		}
-	}
-
-	return sc
-}
-
-func extractStructComments(decl *ast.GenDecl, sc *sourceComments) {
-	if decl.Tok != token.TYPE {
-		return
-	}
-	if sc.fieldsByType == nil {
-		sc.fieldsByType = make(map[string]string)
-	}
-	for _, spec := range decl.Specs {
-		ts, ok := spec.(*ast.TypeSpec)
-		if !ok {
-			continue
-		}
-		st, ok := ts.Type.(*ast.StructType)
-		if !ok {
-			continue
-		}
-
-		isConfig := ts.Name.Name == "Config"
-		if isConfig && decl.Doc != nil {
-			sc.structDoc = cleanComment(decl.Doc.Text())
-		}
-
-		for _, field := range st.Fields.List {
-			if len(field.Names) == 0 || !field.Names[0].IsExported() {
-				continue
-			}
-			name := field.Names[0].Name
-			// Prefer doc comment (above), fall back to inline comment
-			var comment string
-			switch {
-			case field.Doc != nil:
-				comment = cleanComment(field.Doc.Text())
-			case field.Comment != nil:
-				comment = cleanComment(field.Comment.Text())
-			default:
-				continue
-			}
-			sc.fieldsByType[ts.Name.Name+"."+name] = comment
-			if isConfig {
-				sc.fields[name] = comment
-			}
-		}
-	}
-}
-
-func extractFuncComment(decl *ast.FuncDecl, sc *sourceComments) {
-	if decl.Doc == nil {
-		return
-	}
-	name := decl.Name.Name
-	if !strings.HasPrefix(name, "With") {
-		return
-	}
-	sc.funcs[name] = cleanComment(decl.Doc.Text())
-}
-
-// cleanComment trims whitespace and trailing periods from a doc comment.
-func cleanComment(s string) string {
-	s = strings.TrimSpace(s)
-	// Take only the first line for brevity
-	if i := strings.IndexByte(s, '\n'); i > 0 {
-		s = s[:i]
-	}
-	// Strip conventional "FuncName ..." prefix (e.g. "WithPort sets the port number.")
-	if idx := strings.Index(s, " "); idx > 0 {
-		prefix := s[:idx]
-		if strings.HasPrefix(prefix, "With") || prefix == "Config" {
-			s = s[idx+1:]
-		}
-	}
-	// Lowercase first letter, trim trailing period. An uppercase second
-	// letter marks an acronym-leading comment (JWKS, TTL) — leave it alone.
-	if len(s) > 0 && s[0] >= 'A' && s[0] <= 'Z' && (len(s) <= 1 || s[1] < 'A' || s[1] > 'Z') {
-		s = strings.ToLower(s[:1]) + s[1:]
-	}
-	s = strings.TrimRight(s, ".")
-	return s
-}
-
-// ParseGoMod collects dependency versions for passthrough doc links. Post-split
-// each pkg lives in its own module, so a dependency like gofiber/fiber/v3 is only
-// required by pkg/http/fiber/go.mod, not the root go.mod. We enumerate every module
-// in the workspace (go.work) and merge their requires; without a workspace we fall
-// back to the single go.mod in the working directory.
-func ParseGoMod() (map[string]string, error) {
-	modDirs, err := workspaceModuleDirs()
-	if err != nil {
-		return nil, err
-	}
-
-	versions := make(map[string]string)
-	for _, dir := range modDirs {
-		path := filepath.Join(dir, "go.mod")
-
-		data, readErr := os.ReadFile(path) //nolint:gosec
-		if readErr != nil {
-			return nil, fmt.Errorf("reading %s: %w", path, readErr)
-		}
-
-		f, parseErr := modfile.Parse(path, data, nil)
-		if parseErr != nil {
-			return nil, fmt.Errorf("parsing %s: %w", path, parseErr)
-		}
-
-		for _, req := range f.Require {
-			// Select the maximum semver to match what the build resolves via MVS;
-			// this is deterministic regardless of go.work ordering.
-			if existing, ok := versions[req.Mod.Path]; !ok || semver.Compare(req.Mod.Version, existing) > 0 {
-				versions[req.Mod.Path] = req.Mod.Version
-			}
-		}
-	}
-
-	return versions, nil
-}
-
-// workspaceModuleDirs returns the directories of every module to scan. It walks up
-// from the working directory to find go.work and returns each `use` directory; if no
-// workspace is found it returns the working directory alone (single-module fallback).
-func workspaceModuleDirs() ([]string, error) {
-	dir, err := os.Getwd()
-	if err != nil {
-		return nil, fmt.Errorf("getwd: %w", err)
-	}
-
-	for d := dir; ; {
-		workPath := filepath.Join(d, "go.work")
-
-		data, readErr := os.ReadFile(workPath) //nolint:gosec
-		if readErr == nil {
-			wf, parseErr := modfile.ParseWork(workPath, data, nil)
-			if parseErr != nil {
-				return nil, fmt.Errorf("parsing %s: %w", workPath, parseErr)
-			}
-
-			dirs := make([]string, 0, len(wf.Use))
-			for _, use := range wf.Use {
-				dirs = append(dirs, filepath.Join(d, filepath.FromSlash(use.Path)))
-			}
-
-			return dirs, nil
-		}
-
-		parent := filepath.Dir(d)
-		if parent == d {
-			break
-		}
-
-		d = parent
-	}
-
-	return []string{dir}, nil
 }

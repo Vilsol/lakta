@@ -102,7 +102,7 @@ func (m *Module) claimGlobals(ctx context.Context) error {
 			With("instance", m.Name()).
 			With("claimed_by", owners[0]).
 			Errorf(
-				"otel instances %q and %q both claim the process-wide OpenTelemetry globals: set `global: false` (or WithGlobal(false)) on one of them",
+				"otel instances %q and %q both claim the process-wide OpenTelemetry globals: set `global: false` on one of them",
 				owners[0], m.Name(),
 			)
 	}

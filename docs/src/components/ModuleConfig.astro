@@ -1,5 +1,6 @@
 ---
 import docs from 'virtual:lakta-docs';
+import { concreteEnv, flatten } from './configTree';
 
 interface Props {
 	category: string;
@@ -43,50 +44,41 @@ function splitEnvVar(envVar: string): { text: string; placeholder: boolean }[] {
 	return parts;
 }
 
-interface FieldDoc {
-	key: string;
-	type: string;
-	default?: string;
-	enum?: string;
-	required?: boolean;
-	envVar?: string;
-	description?: string;
-	fields?: FieldDoc[];
-}
-
-// Nested struct blocks (e.g. pgx `migrations`) carry sub-fields instead of an
-// envVar. Flatten them to dotted koanf keys, keeping a group row so the block's
-// own description still renders.
-type Row = (FieldDoc & { group?: false }) | { group: true; key: string; description?: string };
-
-function flattenFields(fields: FieldDoc[], prefix = ''): Row[] {
-	return fields.flatMap((f): Row[] =>
-		f.fields?.length
-			? [{ group: true, key: prefix + f.key, description: f.description }, ...flattenFields(f.fields, prefix + f.key + '.')]
-			: [{ ...f, key: prefix + f.key }],
-	);
-}
-
-const rows = flattenFields(mod.fields ?? []);
-const passthroughGuide = `${import.meta.env.BASE_URL.replace(/\/$/, '')}/guides/config-passthrough/`;
+// Nested blocks render under a heading row with their real dotted key
+// (`tls`, `caches.<name>`, `upstreams[]`), followed by one card per key.
+const rows = flatten(mod.fields ?? []);
+const hasReloadable = rows.some((r) => r.field.reloadable);
+const reloadableTitle = 'Reloadable: applied on a config reload, without a restart';
 ---
 
 <section>
 	<p>Config path: <code>{mod.configPath}</code></p>
 
+	{hasReloadable && (
+		<p class="legend">
+			<span class="reloadable" aria-hidden="true">↻</span>
+			reloadable: applied on a <a href="/lakta/core-concepts/configuration/#hot-reload">config reload</a>.
+			Every other key takes effect after a restart.
+		</p>
+	)}
+
 	{rows.length > 0 && (
 		<div class="field-list">
-			{rows.map((f) => (f.group ? (
+			{rows.map(({ group, path, field: f }) => (group ? (
 				<div class="field-group">
-					<code>{f.key}</code>
+					<code>{path}</code>
+					<code class:list={['field-type', typeClass(f.type)]}>{f.type}</code>
+					{f.required && <span class="required">required</span>}
+					{f.reloadable && <span class="reloadable" role="img" aria-label="reloadable" title={reloadableTitle}>↻</span>}
 					{f.description && <span class="group-description">{f.description}</span>}
 				</div>
 			) : (
 				<div class="field-card">
 					<div class="field-header">
 						<span class="field-key">
-							<code>{f.key}</code>
+							<code>{path}</code>
 							{f.required && <span class="required">required</span>}
+							{f.reloadable && <span class="reloadable" role="img" aria-label="reloadable" title={reloadableTitle}>↻</span>}
 							{f.enum && (
 								<button class="enum-badge" data-enum={f.enum} aria-expanded="false">
 									enum
@@ -110,33 +102,30 @@ const passthroughGuide = `${import.meta.env.BASE_URL.replace(/\/$/, '')}/guides/
 						</div>
 					)}
 					{f.description && <p class="field-description">{f.description}</p>}
-					<div class="field-env">
-						<span class="env-label">env</span>
-						<code class="env-var">
-							{splitEnvVar(f.envVar ?? '').map((seg) =>
-								seg.placeholder
-									? <span class="env-placeholder">{seg.text}</span>
-									: seg.text
-							)}
-						</code>
-						<button class="copy-btn" data-copy={f.envVar ?? ''} title="Copy env var">
-							<svg class="icon-copy" xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
-							<svg class="icon-check" xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>
-						</button>
-					</div>
+					{f.envVar ? (
+						<div class="field-env">
+							<span class="env-label">env</span>
+							<code class="env-var">
+								{splitEnvVar(f.envVar).map((seg) =>
+									seg.placeholder
+										? <span class="env-placeholder">{seg.text}</span>
+										: seg.text
+								)}
+							</code>
+							<button class="copy-btn" data-copy={concreteEnv(mod.configPath, f.envVar)} title="Copy env var">
+								<svg class="icon-copy" xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+								<svg class="icon-check" xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>
+							</button>
+						</div>
+					) : (
+						<div class="field-env">
+							<span class="env-label">env</span>
+							<span class="env-var">none: list items are set in a config file</span>
+						</div>
+					)}
 				</div>
 			)))}
 		</div>
-	)}
-
-	{mod.passthrough && (
-		<p class="passthrough-note">
-			Additional fields are passed through to{' '}
-			<a href={mod.passthrough.docsUrl} target="_blank" rel="noopener noreferrer">
-				<code>{mod.passthrough.targetPackage} {mod.passthrough.targetType}</code>
-			</a>{' '}
-			via <code>mapstructure</code>. See <a href={passthroughGuide}>Config Passthrough</a> for details.
-		</p>
 	)}
 </section>
 
@@ -164,7 +153,7 @@ const passthroughGuide = `${import.meta.env.BASE_URL.replace(/\/$/, '')}/guides/
 		border-bottom: 1px solid var(--sl-color-gray-5);
 	}
 
-	.field-group > code {
+	.field-group > code:first-child {
 		font-size: 0.95rem;
 		font-weight: 600;
 	}
@@ -355,22 +344,28 @@ const passthroughGuide = `${import.meta.env.BASE_URL.replace(/\/$/, '')}/guides/
 		color: var(--sl-color-red);
 	}
 
-	.passthrough-note {
-		margin-top: 1rem;
-		padding: 0.75rem 1rem;
-		border-left: 3px solid var(--sl-color-accent);
-		background: var(--sl-color-accent-low);
-		border-radius: 0 4px 4px 0;
+	.reloadable {
+		font-size: 0.8em;
+		font-weight: 600;
+		padding: 0.1em 0.35em;
+		border-radius: 3px;
+		background: color-mix(in srgb, var(--sl-color-green) 15%, transparent);
+		color: var(--sl-color-green);
+	}
+
+	.legend {
+		font-size: 0.85em;
+		color: var(--sl-color-gray-3);
 	}
 </style>
 
 <script>
-	// Copy env var — replaces <NAME> with "default" before copying
+	// Copy env var for the "default" instance; a map key placeholder stays for the reader to fill in
 	document.querySelectorAll<HTMLButtonElement>('.copy-btn').forEach((btn) => {
 		btn.addEventListener('click', async () => {
 			const raw = btn.dataset.copy;
 			if (!raw) return;
-			await navigator.clipboard.writeText(raw.replace(new RegExp('<NAME>', 'gi'), 'DEFAULT'));
+			await navigator.clipboard.writeText(raw);
 			btn.classList.add('copied');
 			setTimeout(() => btn.classList.remove('copied'), 1500);
 		});

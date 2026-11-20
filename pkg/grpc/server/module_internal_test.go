@@ -35,7 +35,10 @@ func TestShutdown_ForcesStopOnDeadline(t *testing.T) {
 	t.Parallel()
 
 	ctx := lakta.NewContext(context.Background())
-	m := NewModule(WithHost("127.0.0.1"), WithPort(0))
+	m := NewModule(func(c *Config) {
+		c.Host = "127.0.0.1"
+		c.Port = 0
+	})
 	injectRuntimeCtx(m, ctx) // required: stream interceptors call m.RuntimeCtx() lazily
 	testza.AssertNoError(t, lakta.InitModule(ctx, m))
 
@@ -69,7 +72,10 @@ func TestStart_DoesNotStopServerOnContextCancel(t *testing.T) {
 	t.Parallel()
 
 	ctx := lakta.NewContext(context.Background())
-	m := NewModule(WithHost("127.0.0.1"), WithPort(0))
+	m := NewModule(func(c *Config) {
+		c.Host = "127.0.0.1"
+		c.Port = 0
+	})
 	injectRuntimeCtx(m, ctx)
 	testza.AssertNoError(t, lakta.InitModule(ctx, m))
 

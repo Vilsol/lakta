@@ -51,16 +51,6 @@ func WithName(name string) Option {
 	return func(m *Config) { m.Name = name }
 }
 
-// WithComponentName sets the component name for health reporting.
-func WithComponentName(name string) Option {
-	return func(m *Config) { m.ComponentName = name }
-}
-
-// WithComponentVersion sets the component version for health reporting.
-func WithComponentVersion(version string) Option {
-	return func(m *Config) { m.ComponentVersion = version }
-}
-
 // WithCheck adds a health check to be registered on initialization (code-only).
 func WithCheck(check health.Config) Option {
 	return func(m *Config) {

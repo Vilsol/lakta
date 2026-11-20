@@ -107,17 +107,6 @@ func TestVerify_MissingAudience_Rejected(t *testing.T) {
 	assertOpaqueUnauthenticated(t, err)
 }
 
-func TestConfig_EmptyAudience_IsInitError(t *testing.T) {
-	t.Parallel()
-	_, err := buildIssuers(context.Background(), []IssuerConfig{{
-		Issuer:     testIssuer,
-		Audience:   nil,
-		JWKSURL:    "https://example.com/jwks",
-		Algorithms: []string{algRS256},
-	}})
-	testza.AssertNotNil(t, err)
-}
-
 func TestVerify_ExactIssuer_PrefixRejected(t *testing.T) {
 	t.Parallel()
 	priv, pub := newRSAKeys(t, "kid-1")
@@ -175,26 +164,6 @@ func TestVerify_ClockSkewBoundary(t *testing.T) {
 	outside := registryForServer(t, srv.URL, []string{algRS256}, 10*time.Second)
 	_, err = outside.Verify(context.Background(), token)
 	assertOpaqueUnauthenticated(t, err) // 30s > 10s skew -> rejected
-}
-
-func TestVerify_ClockSkewCapped(t *testing.T) {
-	t.Parallel()
-	priv, pub := newRSAKeys(t, "kid-1")
-	var body atomic.Value
-	body.Store(jwksJSON(t, pub))
-	srv := jwksServer(t, &body)
-
-	// Token expired 6 minutes ago; a configured 10m skew is capped to 5m, so it
-	// must still be rejected.
-	token := signRS256(t, priv, func(b *jwt.Builder) *jwt.Builder {
-		now := time.Now()
-		return b.Issuer(testIssuer).Audience([]string{testAudience}).Subject("user-123").
-			IssuedAt(now.Add(-time.Hour)).Expiration(now.Add(-6 * time.Minute))
-	})
-
-	reg := registryForServer(t, srv.URL, []string{algRS256}, 10*time.Minute)
-	_, err := reg.Verify(context.Background(), token)
-	assertOpaqueUnauthenticated(t, err)
 }
 
 func TestVerify_JWKSRotation_NoReload(t *testing.T) {

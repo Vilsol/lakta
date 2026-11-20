@@ -11,18 +11,17 @@ import (
 	"github.com/Vilsol/lakta/pkg/testkit"
 )
 
-// TestPGXModule_Init_PoolError_DoesNotLeakPassword guards the pool-creation
-// error path: the DSN embeds the password, and the runtime logs Init errors, so
-// the error must never carry the raw DSN. WithMaxOpenConns(0) makes
-// pgxpool.NewWithConfig fail synchronously ("MaxSize must be >= 1"),
-// exercising the exact error path without needing a database.
-func TestPGXModule_Init_PoolError_DoesNotLeakPassword(t *testing.T) {
+// TestPGXModule_Init_Error_DoesNotLeakPassword guards Init's error path: the
+// DSN embeds the password, and the runtime logs Init errors, so the error must
+// never carry the raw DSN. A DSN with an unparsable port fails Init
+// synchronously without needing a database.
+func TestPGXModule_Init_Error_DoesNotLeakPassword(t *testing.T) {
 	t.Parallel()
 
 	const password = "sup3rs3cretPW"
 
-	dsn := "postgres://dbuser:" + password + "@localhost:5432/appdb"
-	m := pkgpgx.NewModule(pkgpgx.WithDSN(dsn), pkgpgx.WithMaxOpenConns(0))
+	dsn := "postgres://dbuser:" + password + "@localhost:notaport/appdb"
+	m := pkgpgx.NewModule(func(c *pkgpgx.Config) { c.DSN = dsn })
 	h := testkit.NewHarness(t)
 
 	err := lakta.InitModule(h.Ctx(), m)

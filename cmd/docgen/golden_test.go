@@ -10,9 +10,9 @@ import (
 	"github.com/Vilsol/lakta/pkg/reflectcfg"
 )
 
-// chdirRepoRoot points the test at the workspace root so extractComments can
-// resolve package source dirs and ParseGoMod finds go.work, matching what
-// `mise run docgen` / `mise run schema` do.
+// chdirRepoRoot points the test at the workspace root so the checked-in
+// docs.yaml / lakta.schema.json resolve, matching what `mise run docgen` /
+// `mise run schema` do.
 func chdirRepoRoot(t *testing.T) {
 	t.Helper()
 
@@ -40,10 +40,7 @@ func chdirRepoRoot(t *testing.T) {
 func TestDocgenYAMLByteIdentical(t *testing.T) {
 	chdirRepoRoot(t)
 
-	modVersions, err := reflectcfg.ParseGoMod()
-	testza.AssertNoError(t, err)
-
-	out := reflectcfg.Reflect(defaultEntries, modVersions)
+	out := reflectcfg.Reflect(defaultEntries)
 
 	var buf bytes.Buffer
 	testza.AssertNoError(t, reflectcfg.EncodeYAML(&buf, out))
@@ -61,10 +58,7 @@ func TestDocgenYAMLByteIdentical(t *testing.T) {
 func TestSchemaByteIdentical(t *testing.T) {
 	chdirRepoRoot(t)
 
-	modVersions, err := reflectcfg.ParseGoMod()
-	testza.AssertNoError(t, err)
-
-	out := reflectcfg.Reflect(defaultEntries, modVersions)
+	out := reflectcfg.Reflect(defaultEntries)
 
 	var buf bytes.Buffer
 	testza.AssertNoError(t, reflectcfg.EncodeSchema(&buf, out, schemaID))

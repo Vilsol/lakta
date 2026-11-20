@@ -107,19 +107,23 @@ func (m *Module) Shutdown(_ context.Context) error {
 }
 
 // OnReload re-loads config then diffs MergedCaches() against the live caches:
-// a max_size-only change resizes live (no entry loss, no warning); a ttl/
-// ttl_access/record_stats change rebuilds the otter cache and logs a loud
-// warning that entries were dropped; added names register a lazy builder;
-// removed names stop and drop the cache.
+// a max_size-only change between two bounds resizes live (no entry loss, no
+// warning); a ttl/ttl_access/record_stats change, or adding or dropping the
+// size bound, rebuilds the otter cache and logs a loud warning that entries
+// were dropped; added names register a lazy builder; removed names stop and
+// drop the cache.
 func (m *Module) OnReload(k *koanf.Koanf) {
 	ctx := m.reloadCtx
 
-	reloaded := NewDefaultConfig()
-	reloaded.Name = m.config.Name
-	reloaded.CodeCaches = m.config.CodeCaches
+	reloaded := m.CodeConfig()
 
 	if err := config.UnmarshalKoanf(&reloaded, k, m.ConfigPath()); err != nil {
 		slox.Error(ctx, "failed to reload cache config", slog.Any("error", err))
+		return
+	}
+
+	if err := config.Validate(&reloaded, m.ConfigPath()); err != nil {
+		slox.Error(ctx, "reloaded cache config is invalid; keeping the previous one", slog.Any("error", err))
 		return
 	}
 
@@ -162,7 +166,8 @@ func (m *Module) OnReload(k *koanf.Koanf) {
 			continue // spec updated in place; the next Named builds with new sizing
 		}
 
-		if onlyMaxSizeChanged(oldSpec, spec) && spec.MaxSize > 0 {
+		// otter ignores SetMaximum on a cache built without a size bound.
+		if onlyMaxSizeChanged(oldSpec, spec) && oldSpec.MaxSize > 0 && spec.MaxSize > 0 {
 			b.setMaximum(spec)
 			continue
 		}

@@ -32,7 +32,7 @@ func markDefault(t *testing.T) *slog.Logger {
 }
 
 func jsonInstance(options ...Option) *Module {
-	return NewModule(append([]Option{WithFormat(FormatJSON), WithWriter(io.Discard)}, options...)...)
+	return NewModule(append([]Option{func(c *Config) { c.Format = FormatJSON }, WithWriter(io.Discard)}, options...)...)
 }
 
 // runInstances runs modules in one runtime until every logger is provided.
@@ -73,7 +73,11 @@ func TestGlobal_DefaultBelongsToTheGlobalInstance(t *testing.T) {
 	markDefault(t)
 
 	// The non-global instance inits last: it would win the default if it set it.
-	loggers, err := runInstances(t, jsonInstance(WithName(instanceApp)), jsonInstance(WithName(instanceAudit), WithGlobal(false)))
+	loggers, err := runInstances(
+		t,
+		jsonInstance(WithName(instanceApp)),
+		jsonInstance(WithName(instanceAudit), func(c *Config) { c.Global = false }),
+	)
 	testza.AssertNil(t, err)
 	testza.AssertEqual(t, []string{instanceApp, instanceAudit}, loggers.Names())
 

@@ -2,9 +2,13 @@ package otel
 
 import (
 	"context"
+	"errors"
+	"maps"
+	"slices"
 	"time"
 
 	"github.com/Vilsol/lakta/pkg/config"
+	"github.com/samber/oops"
 	"go.opentelemetry.io/otel/propagation"
 	sdklog "go.opentelemetry.io/otel/sdk/log"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
@@ -20,7 +24,8 @@ const (
 	signalMetrics = "metrics"
 	signalLogs    = "logs"
 
-	defaultMetricIntervalSeconds = 60
+	exporterOTLP = "otlp"
+	exporterNone = "none"
 )
 
 // Config represents configuration for OTEL [Module]
@@ -43,8 +48,10 @@ type Config struct {
 	// Endpoint overrides the OTLP exporter endpoint. Empty uses the SDK default (env vars).
 	Endpoint string `koanf:"endpoint"`
 
-	// Protocol sets the OTLP transport: "grpc" (default), "http/protobuf", or "http/json".
-	Protocol string `koanf:"protocol"`
+	// Protocol sets the OTLP transport. "http/json" is accepted for parity with
+	// OTEL_EXPORTER_OTLP_PROTOCOL but is sent as "http/protobuf", the only HTTP
+	// encoding the Go exporters implement.
+	Protocol string `enum:"grpc,http/protobuf,http/json" koanf:"protocol"`
 
 	// Insecure disables TLS on the OTLP connection — useful for local collectors.
 	Insecure bool `koanf:"insecure"`
@@ -52,20 +59,22 @@ type Config struct {
 	// Headers are additional headers sent with every OTLP export (e.g. auth tokens).
 	Headers map[string]string `koanf:"headers"`
 
-	// SampleRate sets the trace sampling ratio. 1.0 = always sample, 0.0 = never sample.
+	// SampleRate sets the trace sampling ratio, from 0.0 (never sample) to 1.0
+	// (always sample).
 	SampleRate float64 `koanf:"sample_rate"`
 
-	// MetricInterval sets the periodic metric export interval.
+	// MetricInterval sets the periodic metric export interval; it must be positive.
 	MetricInterval time.Duration `koanf:"metric_interval"`
 
-	// RuntimeInterval sets the minimum Go runtime stats collection interval.
+	// RuntimeInterval sets the minimum Go runtime stats collection interval; it
+	// must be positive.
 	RuntimeInterval time.Duration `koanf:"runtime_interval"`
 
 	// Enabled controls whether OTEL is set up. When false, noop providers are registered.
 	Enabled bool `koanf:"enabled"`
 
-	// Required makes telemetry setup failures fatal. When false (default), setup
-	// failures are logged and the app continues with noop providers.
+	// Required makes telemetry setup failures fatal. When false, setup failures
+	// are logged and the app continues with noop providers.
 	Required bool `koanf:"required"`
 
 	// Global makes this instance set the process-wide OpenTelemetry tracer, meter
@@ -76,6 +85,7 @@ type Config struct {
 	Global bool `koanf:"global"`
 
 	// Signals lists which telemetry signals to enable: "traces", "metrics", "logs".
+	// An empty list enables none.
 	Signals []string `koanf:"signals"`
 
 	// Exporters selects the exporter per signal ("traces", "metrics", "logs"):
@@ -108,7 +118,7 @@ func NewDefaultConfig() Config {
 		ServiceName:     "lakta",
 		Protocol:        protocolGRPC,
 		SampleRate:      1.0,
-		MetricInterval:  defaultMetricIntervalSeconds * time.Second,
+		MetricInterval:  time.Minute,
 		RuntimeInterval: time.Second,
 		Enabled:         true,
 		Required:        false,
@@ -123,93 +133,52 @@ func NewConfig(options ...Option) Config {
 	return config.Apply(NewDefaultConfig(), options...)
 }
 
+// Validate checks the value sets and ranges that tags cannot express.
+func (c *Config) Validate() error {
+	var problems []error
+
+	if c.Protocol == "" {
+		problems = append(problems, oops.Errorf("protocol must not be empty"))
+	}
+
+	signals := []string{signalTraces, signalMetrics, signalLogs}
+
+	for _, signal := range c.Signals {
+		if !slices.Contains(signals, signal) {
+			problems = append(problems, oops.Errorf("signals: unknown signal %q (want traces, metrics or logs)", signal))
+		}
+	}
+
+	for _, signal := range slices.Sorted(maps.Keys(c.Exporters)) {
+		if !slices.Contains(signals, signal) {
+			problems = append(problems, oops.Errorf("exporters: unknown signal %q (want traces, metrics or logs)", signal))
+		}
+		if exporter := c.Exporters[signal]; exporter != exporterOTLP && exporter != exporterNone {
+			problems = append(problems, oops.Errorf("exporters.%s: unknown exporter %q (want otlp or none)", signal, exporter))
+		}
+	}
+
+	if c.SampleRate < 0 || c.SampleRate > 1 {
+		problems = append(problems, oops.Errorf("sample_rate must be between 0 and 1, got %v", c.SampleRate))
+	}
+
+	if c.MetricInterval <= 0 {
+		problems = append(problems, oops.Errorf("metric_interval must be positive, got %s", c.MetricInterval))
+	}
+
+	if c.RuntimeInterval <= 0 {
+		problems = append(problems, oops.Errorf("runtime_interval must be positive, got %s", c.RuntimeInterval))
+	}
+
+	return errors.Join(problems...)
+}
+
 // Option configures the Module.
 type Option func(m *Config)
 
 // WithName sets the instance name for this module.
 func WithName(name string) Option {
 	return func(m *Config) { m.Name = name }
-}
-
-// WithServiceName sets the OpenTelemetry service name.
-func WithServiceName(name string) Option {
-	return func(m *Config) { m.ServiceName = name }
-}
-
-// WithServiceVersion sets the service version included in the resource.
-func WithServiceVersion(version string) Option {
-	return func(m *Config) { m.ServiceVersion = version }
-}
-
-// WithServiceNamespace sets the service namespace included in the resource.
-func WithServiceNamespace(ns string) Option {
-	return func(m *Config) { m.ServiceNamespace = ns }
-}
-
-// WithEnvironment sets the deployment environment (e.g. "production").
-func WithEnvironment(env string) Option {
-	return func(m *Config) { m.Environment = env }
-}
-
-// WithEndpoint sets the OTLP exporter endpoint URL.
-func WithEndpoint(endpoint string) Option {
-	return func(m *Config) { m.Endpoint = endpoint }
-}
-
-// WithProtocol sets the OTLP transport protocol ("grpc", "http/protobuf", "http/json").
-func WithProtocol(protocol string) Option {
-	return func(m *Config) { m.Protocol = protocol }
-}
-
-// WithInsecure disables TLS for the OTLP connection.
-func WithInsecure(insecure bool) Option {
-	return func(m *Config) { m.Insecure = insecure }
-}
-
-// WithHeaders sets additional OTLP export headers (e.g. auth tokens).
-func WithHeaders(headers map[string]string) Option {
-	return func(m *Config) { m.Headers = headers }
-}
-
-// WithSampleRate sets the trace sampling ratio (0.0–1.0).
-func WithSampleRate(rate float64) Option {
-	return func(m *Config) { m.SampleRate = rate }
-}
-
-// WithMetricInterval sets the periodic metric export interval.
-func WithMetricInterval(d time.Duration) Option {
-	return func(m *Config) { m.MetricInterval = d }
-}
-
-// WithRuntimeInterval sets the minimum Go runtime stats collection interval.
-func WithRuntimeInterval(d time.Duration) Option {
-	return func(m *Config) { m.RuntimeInterval = d }
-}
-
-// WithEnabled enables or disables OTEL setup. When false, noop providers are registered.
-func WithEnabled(enabled bool) Option {
-	return func(m *Config) { m.Enabled = enabled }
-}
-
-// WithRequired makes telemetry setup failures fatal instead of fail-open.
-func WithRequired(required bool) Option {
-	return func(m *Config) { m.Required = required }
-}
-
-// WithGlobal controls whether this instance sets the process-wide OpenTelemetry
-// state (default true). At most one instance in a runtime may.
-func WithGlobal(global bool) Option {
-	return func(m *Config) { m.Global = global }
-}
-
-// WithSignals sets which telemetry signals to enable ("traces", "metrics", "logs").
-func WithSignals(signals ...string) Option {
-	return func(m *Config) { m.Signals = signals }
-}
-
-// WithExporters sets the per-signal exporter ("otlp" or "none").
-func WithExporters(exporters map[string]string) Option {
-	return func(m *Config) { m.Exporters = exporters }
 }
 
 // WithSetupFn overrides the default OTLP SDK setup function.

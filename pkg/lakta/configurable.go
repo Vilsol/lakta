@@ -12,6 +12,32 @@ type Configurable interface {
 	LoadConfig(k *koanf.Koanf) error
 }
 
+// ConfigValidator is implemented by modules whose config can be checked before
+// Init (config.Base supplies it). The runtime reports every module's config
+// problems together instead of stopping at the first.
+type ConfigValidator interface {
+	ValidateConfig() error
+}
+
+// ConfigChange is one config key whose value differs between two loads.
+type ConfigChange struct {
+	// Key is the full dotted path of the changed key.
+	Key string
+	// Reloadable reports that the key's field is marked as applied on hot reload.
+	Reloadable bool
+}
+
+// ConfigChangeReporter is implemented by modules that can say which of their
+// config keys changed between two loads (config.Base supplies it). The runtime
+// uses it to log, on every hot reload, what was applied and what needs a restart.
+type ConfigChangeReporter interface {
+	ConfigChanges(previous, current *koanf.Koanf) []ConfigChange
+}
+
+// StrictConfig, when provided as true, turns the warning for config sections
+// no module claims into a startup error.
+type StrictConfig bool
+
 // NamedModule is implemented by modules that support instance naming.
 type NamedModule interface {
 	// Name returns the instance name for this module.

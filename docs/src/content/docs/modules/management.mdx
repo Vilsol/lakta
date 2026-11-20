@@ -26,6 +26,8 @@ lakta.NewRuntime(
 )
 ```
 
+The listener binds `0.0.0.0:8081` by default. `read_header_timeout` (default `5s`) bounds reading request headers as a slowloris guard; `0` means no limit. `host` must be an IP address.
+
 ## Configuration Reference
 
 <ModuleConfig category="http" type="management" />

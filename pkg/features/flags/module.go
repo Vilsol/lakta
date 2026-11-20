@@ -45,8 +45,8 @@ func (m *Module) OnReload(k *koanf.Koanf) {
 		return
 	}
 
-	// Fresh Config so stale flags from the previous load can't linger.
-	cfg := Config{Name: m.config.Name}
+	// Not the current config: flags the previous load set must not linger.
+	cfg := m.CodeConfig()
 	if err := config.UnmarshalKoanf(&cfg, k, m.ConfigPath()); err != nil {
 		slog.Error("failed to reload feature flags config, keeping previous flags", slog.Any("error", err))
 		return

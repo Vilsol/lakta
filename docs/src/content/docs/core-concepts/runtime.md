@@ -18,8 +18,8 @@ if err := lakta.NewRuntime(module1, module2, module3, ...).Run(); err != nil {
 ## What the runtime does
 
 1. **Dependency sort** — reads each module's `Init` signature (parameters are its dependencies, results are what it provides) and topologically sorts the modules. Returns an error immediately if a required dependency has no provider, a cycle is detected, a module has no `Init` method, or two modules provide the same type under the same instance name.
-2. **Init** — for each module in resolved order: calls `LoadConfig`, skips the module if it implements `Enabled()` and reports `false`, checks that its required dependencies have actually been registered, then calls `Init` with its parameters resolved from DI and registers the results.
-3. **Logger injection** — retrieves `*slog.Logger` from DI and injects it into context. Wires hot-reload callbacks for `HotReloadable` modules.
+2. **Init** — for each module in resolved order: calls `LoadConfig` and validates the config, skips the module if it implements `Enabled()` and reports `false`, checks that its required dependencies have actually been registered, then calls `Init` with its parameters resolved from DI and registers the results. After a configuration problem no further module is initialized, but every remaining module's config is still loaded and validated so all problems are reported together.
+3. **Logger injection** — retrieves `*slog.Logger` from DI and injects it into context. Wires hot-reload callbacks for `HotReloadable` modules; after each reload the runtime logs, per module, which changed keys were applied and which take effect only after a restart (see [Reloadable settings](/lakta/core-concepts/configuration/#reloadable-settings)).
 4. **StartAsync** — all `AsyncModule` implementations start concurrently and must return quickly.
 5. **Start** — all `SyncModule` implementations start concurrently and block until shutdown.
 6. **Shutdown** — on signal, when any `Start` returns, or on a start error, calls `Shutdown` on all initialized modules in reverse init order with a 30-second deadline.
@@ -83,6 +83,8 @@ A module that implements `Enabled() bool` (`lakta.Disableable`) and reports `fal
 | Two modules provide the same type under the same instance name | Error before any `Init` fires, naming both modules |
 | Required dep whose provider is disabled or did not register it during its `Init` | Error before the dependent module's `Init`; already-initialized modules shut down in reverse order |
 | Dependency cycle detected | Error before any `Init` fires |
+| Unknown config key, missing required value or invalid value | No further module is initialized; every module's config problems are returned in one error; already-initialized modules shut down in reverse order |
+| Config section no module reads | Warning after all modules are initialized; an error with `config.WithStrict()` |
 | `Init` returns error | Remaining modules not started; already-initialized modules shut down in reverse order |
 | `StartAsync` returns error | Shutdown triggered for all initialized modules |
 | `Start` returns error | Shutdown triggered for all initialized modules |

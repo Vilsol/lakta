@@ -294,6 +294,55 @@ func TestReload_MaxSizeChangeKeepsEntries(t *testing.T) {
 	testza.AssertFalse(t, spy.contains("dropped"))
 }
 
+func TestReload_BoundingAnUnboundedCacheTakesEffect(t *testing.T) {
+	t.Parallel()
+	reg, m, _ := setup(t, map[string]any{prefix + "r.ttl": "1h"})
+
+	c, err := cache.Named[int, int](reg, "r")
+	testza.AssertNoError(t, err)
+
+	m.OnReload(loadKoanf(t, map[string]any{prefix + "r.ttl": "1h", prefix + "r.max_size": 2}))
+
+	for i := range 500 {
+		c.Set(i, i)
+	}
+
+	deadline := time.Now().Add(2 * time.Second)
+	for c.Stats().Size > 2 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	testza.AssertTrue(t, c.Stats().Size <= 2)
+}
+
+func TestReload_KeepsCachesDeclaredInCode(t *testing.T) {
+	t.Parallel()
+
+	const (
+		declared = "declared"
+		added    = "added"
+	)
+
+	reg, m, _ := setup(t, map[string]any{},
+		func(c *memory.Config) { c.Caches = map[string]memory.Spec{declared: {MaxSize: 10}} },
+		memory.WithCache("registered", memory.Spec{MaxSize: 10}),
+	)
+
+	m.OnReload(loadKoanf(t, map[string]any{prefix + added + ".max_size": 10}))
+
+	for _, name := range []string{declared, "registered", added} {
+		_, err := cache.Named[string, int](reg, name)
+		testza.AssertNoError(t, err, name)
+	}
+
+	// A cache that only the reloaded config declared goes away with it.
+	m.OnReload(loadKoanf(t, map[string]any{}))
+
+	_, err := cache.Named[string, int](reg, added)
+	testza.AssertNotNil(t, err)
+	_, err = cache.Named[string, int](reg, declared)
+	testza.AssertNoError(t, err)
+}
+
 func TestShutdown_StopsCaches(t *testing.T) {
 	t.Parallel()
 	reg, m, _ := setup(t, map[string]any{prefix + "a.max_size": 10, prefix + "b.max_size": 10})

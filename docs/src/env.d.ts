@@ -17,13 +17,6 @@ declare module 'virtual:lakta-docs' {
 		description?: string;
 	}
 
-	interface Passthrough {
-		targetType: string;
-		targetPackage: string;
-		targetVersion: string;
-		docsUrl: string;
-	}
-
 	interface ModuleDoc {
 		category: string;
 		type: string;
@@ -32,7 +25,6 @@ declare module 'virtual:lakta-docs' {
 		description: string;
 		fields: Field[];
 		codeOnly?: CodeOnlyOption[];
-		passthrough?: Passthrough;
 	}
 
 	interface LaktaDocs {

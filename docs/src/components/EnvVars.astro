@@ -1,46 +1,15 @@
 ---
 import docs from 'virtual:lakta-docs';
+import { type ModuleDoc, concreteEnv, concreteKey, flatten, headingFor } from './configTree';
 
-interface Field {
-	key: string;
-	envVar?: string;
-	fields?: Field[];
-}
-
-interface Module {
-	configPath: string;
-	fields?: Field[];
-}
-
-function headingFor(configPath: string): string {
-	return configPath.replace(/\.<name>$/, '');
-}
-
-// concretize swaps the <name>/<NAME> placeholders for the "default" instance so
-// the reference shows copy-pasteable keys.
-function configKey(configPath: string, key: string): string {
-	return `${configPath.replace('<name>', 'default')}.${key}`;
-}
-
-function envVar(raw: string): string {
-	return raw.replace('<NAME>', 'DEFAULT');
-}
-
-// Nested struct blocks (e.g. pgx `migrations`) have no envVar of their own;
-// flatten to dotted keys so only leaf fields (which do) produce rows.
-function flattenFields(fields: Field[], prefix = ''): Field[] {
-	return fields.flatMap((f) =>
-		f.fields?.length ? flattenFields(f.fields, prefix + f.key + '.') : [{ ...f, key: prefix + f.key }],
-	);
-}
-
-const modules = (docs.modules as Module[])
-	.filter((m) => (m.fields ?? []).length > 0)
-	.slice()
-	.sort((a, b) => headingFor(a.configPath).localeCompare(headingFor(b.configPath)));
+// Only leaf keys take a value; nested blocks contribute their keys, dotted.
+const modules = (docs.modules as ModuleDoc[])
+	.map((mod) => ({ mod, rows: flatten(mod.fields ?? []).filter((r) => !r.group) }))
+	.filter((m) => m.rows.length > 0)
+	.sort((a, b) => headingFor(a.mod.configPath).localeCompare(headingFor(b.mod.configPath)));
 ---
 
-{modules.map((mod) => (
+{modules.map(({ mod, rows }) => (
 	<>
 		<h3 id={`env-${headingFor(mod.configPath)}`}>{headingFor(mod.configPath)}</h3>
 		<table>
@@ -51,10 +20,14 @@ const modules = (docs.modules as Module[])
 				</tr>
 			</thead>
 			<tbody>
-				{flattenFields(mod.fields ?? []).map((f) => (
+				{rows.map((r) => (
 					<tr>
-						<td><code>{configKey(mod.configPath, f.key)}</code></td>
-						<td><code>{envVar(f.envVar ?? '')}</code></td>
+						<td><code>{concreteKey(mod.configPath, r.path)}</code></td>
+						<td>
+							{r.field.envVar
+								? <code>{concreteEnv(mod.configPath, r.field.envVar)}</code>
+								: <em>config file only (list item)</em>}
+						</td>
 					</tr>
 				))}
 			</tbody>

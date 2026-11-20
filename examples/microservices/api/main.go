@@ -17,7 +17,6 @@ import (
 	"github.com/Vilsol/lakta/pkg/logging/slog"
 	"github.com/Vilsol/lakta/pkg/logging/tint"
 	"github.com/Vilsol/lakta/pkg/otel"
-	"github.com/gofiber/fiber/v3"
 )
 
 func main() {
@@ -41,10 +40,10 @@ func main() {
 		),
 		lakta.Provide(newHandlers),
 		fiberserver.NewModule(
-			fiberserver.WithDefaults(fiber.Config{
-				ReadTimeout:  30 * time.Second, //nolint:mnd
-				WriteTimeout: 30 * time.Second, //nolint:mnd
-			}),
+			func(c *fiberserver.Config) {
+				c.ReadTimeout = 30 * time.Second  //nolint:mnd
+				c.WriteTimeout = 30 * time.Second //nolint:mnd
+			},
 			fiberserver.WithRouter(registerRoutes),
 		),
 	)

@@ -10,7 +10,7 @@ import ModuleCodeOnly from '../../../components/ModuleCodeOnly.astro';
 
 ## Setup
 
-The module is **disabled by default** and binds to `127.0.0.1:6060`. Enable it via config or `WithEnabled`:
+The module is **disabled by default** and binds to `127.0.0.1:6060`. Enable it via config, or in code by setting `Enabled`:
 
 ```go compile=skip
 lakta.NewRuntime(
@@ -23,10 +23,12 @@ lakta.NewRuntime(
     otel.NewModule(),
     health.NewModule(),
     actuator.NewModule(
-        actuator.WithEnabled(true),
+        func(c *actuator.Config) { c.Enabled = true },
     ),
 )
 ```
+
+A value set in code is a default: `enabled: false` in configuration still switches the module off.
 
 Sources such as `*lakta.RuntimeInfo`, `*health.Health`, `*koanf.Koanf`, the routes registry, and the slog `LevelController` are optional parameters of the module's `Init`. Whatever is present is exposed; whatever is missing degrades gracefully. The routes registry is the one the first fiber module provides; the actuator does not create its own, so without a fiber module in the runtime `/routes` lists no instances.
 
@@ -64,6 +66,8 @@ All paths are relative to `BasePath` (default `/debug`). Endpoints marked with a
 
 The `/vars`, `/pprof`, and `/loggers` groups can be toggled off entirely via the `endpoints` config block.
 
+`/config` reads the config module's current values, so after a config hot reload it serves the reloaded configuration.
+
 ### Dependency graph
 
 `/di` draws the wiring the runtime resolved, from the same `*lakta.RuntimeInfo` that backs `/modules`. Each module is a node, labelled with its Go type and its instance name when it has one. An edge points from a module to the module that provides a type it consumes and is labelled with that type: solid for a required dependency, dashed for an optional one. The edges come from each module's `Init` signature and its `Provides()`/`Dependencies()` declarations. A value looked up with `lakta.Invoke` inside `Init`, or registered with `lakta.ProvideValue` without a declaration, draws no edge.
@@ -90,14 +94,34 @@ This module exposes sensitive runtime internals, so its defaults are fail-closed
 - **Loopback-bound** — binds `127.0.0.1` by default; localhost-only is not sufficient safety inside a container.
 - **Sensitive endpoints always require auth** — `/goroutine`, `/vars`, `/pprof/*`, and `/loggers` are gated on *every* bind, including loopback. Without `WithAuth`, they reject all requests with `401`.
 - **Non-loopback refuses to start without auth** — binding a public address without `WithAuth` fails boot. Set `allow_insecure: true` to downgrade the refusal to a warning (sensitive endpoints still reject).
-- **Values masked by default** — `show_values: never` renders matched config leaves as `******`. Choose `always` or `when_authorized`, and extend the redaction key set with `redact_patterns`.
+- **Values masked by default** — `show_values: never` renders matched config leaves as `******`. Choose `always` or `when_authorized` (see [Showing values](#showing-values)), and extend the redaction key set with `redact_patterns`.
 - **pprof duration cap** — a `?seconds=` above 30 on `/pprof/profile` and `/pprof/trace` is rejected to close the unbounded-CPU-profile DoS vector.
 
 ```go compile=skip
 actuator.NewModule(
-    actuator.WithEnabled(true),
+    func(c *actuator.Config) { c.Enabled = true },
     actuator.WithAuth(myJWTMiddleware), // fiber.Handler gating sensitive endpoints
 )
+```
+
+These rules are part of config validation, so a violation is reported before the module is initialized, together with any other configuration problem: a non-loopback `host` without `WithAuth` or `allow_insecure`, a `host` that is not an IP address (unless `WithMount` is used), a `show_values` other than `never`, `always` or `when_authorized`, or a `redact_patterns` entry that is not a valid regular expression. A disabled actuator is not validated.
+
+### Showing values
+
+`show_values` decides who sees unmasked values on `/config` and in the build settings of `/info`:
+
+| `show_values` | Effect |
+|---------------|--------|
+| `never` (default) | Values are masked for everyone |
+| `always` | Values are shown to everyone who can reach the endpoint |
+| `when_authorized` | A request that passes the `WithAuth` handler sees the real values; every other request gets the same response with values masked |
+
+With `when_authorized` the two endpoints stay open to everyone. The module runs the `WithAuth` handler on each request only to decide about masking: the handler accepts a request by calling `c.Next()`, and when it does not, its rejection is discarded and the masked response is served instead of a `401`.
+
+Without `WithAuth` no request can pass, so `when_authorized` masks everything, as `never` does. The module then logs a warning at startup:
+
+```
+actuator: show_values=when_authorized but no auth configured; every value stays masked
 ```
 
 Use `WithMount` to serve the endpoints under an existing fiber router instead of a private listener — an escape hatch that inherits the host router's own middleware and exposure.

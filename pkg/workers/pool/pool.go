@@ -20,12 +20,34 @@ var ErrPoolClosed = errors.New("worker pool is closed")
 
 // PoolConfig configures a single pool.
 type PoolConfig struct {
-	// Workers is the number of concurrent workers. Zero or less uses NumCPU.
+	// Workers is the number of concurrent workers. Zero means one per CPU.
 	Workers int `koanf:"workers"`
 
-	// QueueSize is the pending-task queue capacity. Nil uses the default
-	// (1024); zero means direct handoff to an idle worker.
+	// QueueSize is the pending-task queue capacity; zero means direct handoff
+	// to an idle worker. It is a pointer to keep zero apart from unset: pools
+	// are map entries, so WithDefaults fills an unset size (1024) instead of
+	// NewDefaultConfig.
 	QueueSize *int `koanf:"queue_size"`
+}
+
+// WithDefaults returns c with what a pool entry leaves unset filled in.
+func (c PoolConfig) WithDefaults() PoolConfig {
+	if c.QueueSize == nil {
+		c.QueueSize = new(defaultQueueSize)
+	}
+	return c
+}
+
+// Validate checks the rules tags cannot express. Pools are map entries, which
+// are validated by value, hence the value receiver.
+func (c PoolConfig) Validate() error {
+	if c.Workers < 0 {
+		return oops.Errorf("workers must not be negative")
+	}
+	if c.QueueSize != nil && *c.QueueSize < 0 {
+		return oops.Errorf("queue_size must not be negative")
+	}
+	return nil
 }
 
 type task struct {
@@ -47,17 +69,15 @@ type Pool struct {
 
 // New creates a pool and starts its workers.
 func New(cfg PoolConfig) *Pool {
+	cfg = cfg.WithDefaults()
+
 	workers := cfg.Workers
 	if workers <= 0 {
 		workers = runtime.NumCPU()
 	}
-	queueSize := defaultQueueSize
-	if cfg.QueueSize != nil {
-		queueSize = *cfg.QueueSize
-	}
 
 	p := &Pool{
-		queue: make(chan task, queueSize),
+		queue: make(chan task, *cfg.QueueSize),
 		stop:  make(chan struct{}),
 		done:  make(chan struct{}),
 	}

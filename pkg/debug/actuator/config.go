@@ -1,6 +1,7 @@
 package actuator
 
 import (
+	"errors"
 	"net/netip"
 	"strings"
 
@@ -9,11 +10,7 @@ import (
 	"github.com/samber/oops"
 )
 
-const (
-	defaultHost     = "127.0.0.1"
-	defaultPort     = 6060
-	defaultBasePath = "/debug"
-)
+const defaultPort = 6060
 
 // ShowValues enum values for the show_values config key.
 const (
@@ -52,30 +49,34 @@ type Config struct {
 	// Name is the instance name.
 	Name string `koanf:"-"`
 
-	// Enabled gates the whole module; when false the runtime skips it. Default false.
+	// Enabled gates the whole module; when false the runtime skips it.
 	Enabled bool `koanf:"enabled"`
 
-	// Host to bind the private actuator listener. Default 127.0.0.1.
+	// Host to bind the private actuator listener. Unused with WithMount.
 	Host string `koanf:"host"`
 
-	// Port to bind. Default 6060.
+	// Port to bind.
 	Port uint16 `koanf:"port"`
 
-	// BasePath prefixes every endpoint. Default /debug.
+	// BasePath prefixes every endpoint.
 	BasePath string `koanf:"base_path"`
 
-	// ShowValues controls config-value masking: never|always|when_authorized.
-	// Default never (matched leaves render as ******).
-	ShowValues string `enum:"never,always,when_authorized" koanf:"show_values"`
+	// ShowValues controls config-value masking: never renders matched leaves
+	// as ******, always shows them, when_authorized shows them only to callers
+	// that pass Auth. Endpoints that do not require auth still answer everyone
+	// else, with values masked; without Auth nobody passes, so when_authorized
+	// masks like never.
+	ShowValues string `enum:"never,always,when_authorized" koanf:"show_values" required:"true"`
 
-	// RedactPatterns extends (does not replace) the default key-redaction set.
+	// RedactPatterns are regular expressions that extend (do not replace) the
+	// default key-redaction set.
 	RedactPatterns []string `koanf:"redact_patterns"`
 
-	// Endpoints toggles optional endpoint groups. All default true.
+	// Endpoints toggles optional endpoint groups.
 	Endpoints EndpointToggles `koanf:"endpoints"`
 
-	// AllowInsecure downgrades the fail-closed security refusals (non-loopback
-	// without auth; sensitive endpoints without auth) to a warn. Default false.
+	// AllowInsecure lets the module start on a non-loopback Host without Auth,
+	// with a warning. Sensitive endpoints still reject every request.
 	AllowInsecure bool `koanf:"allow_insecure"`
 
 	// Mount, when set, mounts endpoints under the caller's router instead of a
@@ -92,9 +93,9 @@ func NewDefaultConfig() Config {
 	return Config{
 		Name:       config.DefaultInstanceName,
 		Enabled:    false,
-		Host:       defaultHost,
+		Host:       "127.0.0.1",
 		Port:       defaultPort,
-		BasePath:   defaultBasePath,
+		BasePath:   "/debug",
 		ShowValues: ShowNever,
 		Endpoints:  EndpointToggles{Pprof: true, Expvar: true, UI: true, Loggers: true},
 	}
@@ -102,6 +103,29 @@ func NewDefaultConfig() Config {
 
 // NewConfig returns configuration with provided options based on defaults.
 func NewConfig(options ...Option) Config { return config.Apply(NewDefaultConfig(), options...) }
+
+// Validate checks the redaction patterns, the listen address of the private
+// listener, and the fail-closed rule that a non-loopback Host needs Auth
+// unless AllowInsecure is set.
+func (c *Config) Validate() error {
+	var problems []error
+
+	if _, err := c.SecretRedactor(); err != nil {
+		problems = append(problems, err)
+	}
+
+	if c.Mount == nil {
+		if _, err := c.addrPort(); err != nil {
+			problems = append(problems, err)
+		}
+	}
+
+	if c.Auth == nil && !c.AllowInsecure && !c.isLoopback() {
+		problems = append(problems, oops.Errorf("host %q is not loopback and no auth is configured: provide WithAuth or set allow_insecure=true", c.Host))
+	}
+
+	return errors.Join(problems...)
+}
 
 // SecretRedactor compiles the default key patterns plus RedactPatterns into a
 // ready Redactor honoring ShowValues.
@@ -148,15 +172,6 @@ type Option func(m *Config)
 
 // WithName sets the instance name.
 func WithName(name string) Option { return func(m *Config) { m.Name = name } }
-
-// WithEnabled toggles the module in code (config normally drives this).
-func WithEnabled(enabled bool) Option { return func(m *Config) { m.Enabled = enabled } }
-
-// WithHost sets the bind host in code.
-func WithHost(host string) Option { return func(m *Config) { m.Host = host } }
-
-// WithPort sets the bind port in code.
-func WithPort(port uint16) Option { return func(m *Config) { m.Port = port } }
 
 // WithMount mounts endpoints under the caller's router instead of a private
 // listener (code-only escape hatch).

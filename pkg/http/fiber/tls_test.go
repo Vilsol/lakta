@@ -25,7 +25,10 @@ import (
 	"github.com/gofiber/fiber/v3"
 )
 
-const testServerName = "localhost"
+const (
+	testServerName = "localhost"
+	loopbackHost   = "127.0.0.1"
+)
 
 // writeTestCert generates a self-signed cert usable as cert/key and as its own
 // CA, writing PEM files to t.TempDir() and returning their paths.
@@ -39,7 +42,7 @@ func writeTestCert(t *testing.T) (string, string) {
 		SerialNumber:          big.NewInt(1),
 		Subject:               pkix.Name{CommonName: testServerName},
 		DNSNames:              []string{testServerName},
-		IPAddresses:           []net.IP{net.ParseIP("127.0.0.1")},
+		IPAddresses:           []net.IP{net.ParseIP(loopbackHost)},
 		NotBefore:             time.Now().Add(-time.Hour),
 		NotAfter:              time.Now().Add(time.Hour),
 		KeyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign,
@@ -108,8 +111,10 @@ func TestFiberModule_TLS_ServesHTTPS(t *testing.T) {
 	testza.AssertNil(t, err)
 
 	m := fiberserver.NewModule(
-		fiberserver.WithHost("127.0.0.1"),
-		fiberserver.WithPort(0),
+		func(c *fiberserver.Config) {
+			c.Host = loopbackHost
+			c.Port = 0
+		},
 		fiberserver.WithTLSConfig(serverTLS),
 		fiberserver.WithRouter(func(app *fiber.App) {
 			app.Get("/ping", func(c fiber.Ctx) error {

@@ -63,7 +63,7 @@ func main() {
             grpcclient.WithClient(v1.NewDataServiceClient),
         ),
         fiberserver.NewModule(
-            fiberserver.WithDefaults(fiber.Config{ReadTimeout: 30 * time.Second}),
+            func(c *fiberserver.Config) { c.ReadTimeout = 10 * time.Second },
             fiberserver.WithRouter(registerRoutes),
         ),
     ).Run(); err != nil {

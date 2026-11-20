@@ -18,6 +18,17 @@ spiffe.NewModule(),
 connect.NewModule(connect.WithTLSProvider(spiffe.ServerTLS())),
 ```
 
+`socket_path` and `trust_domain` are required and have no default; `trust_domain` must be a valid SPIFFE trust domain. A missing or malformed value is a configuration error at startup.
+
+```yaml
+modules:
+  auth:
+    spiffe:
+      default:
+        socket_path: "unix:///spiffe-workload-api/spire-agent.sock"
+        trust_domain: "example.org"
+```
+
 `spiffe.ServerTLS()` accepts any member of the trust domain at the handshake (the connect server enforces its own caller allow-list); `spiffe.ClientTLS(serverID)` accepts only the expected server. `spiffetest` provides a fake Workload API and CA for tests.
 
 ## Configuration Reference

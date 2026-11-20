@@ -3,8 +3,6 @@ package reflectcfg
 import (
 	"bytes"
 	"flag"
-	"os"
-	"path/filepath"
 	"testing"
 
 	"github.com/MarvinJWendt/testza"
@@ -16,20 +14,28 @@ var update = flag.Bool("update", false, "update golden files")
 
 // Repeated test-data tokens named to keep the emitter package goconst-clean.
 const (
-	catDemo   = "demo"
-	typWidget = "widget"
-	typRaw    = "raw"
-	keyHost   = "host"
-	keyPort   = "port"
-	inPtrInt  = "*int"
-	inMapSS   = "map[string]string"
-	inSliceS  = "[]string"
-	testID    = "https://vilsol.github.io/lakta/lakta.schema.json"
+	catDemo     = "demo"
+	typWidget   = "widget"
+	typRaw      = "raw"
+	keyHost     = "host"
+	keyPort     = "port"
+	inPtrInt    = "*int"
+	inMapSS     = "map[string]string"
+	inSliceS    = "[]string"
+	keyTLS      = "tls"
+	keyMaxItems = "max_items"
+	testID      = "https://vilsol.github.io/lakta/lakta.schema.json"
 )
 
-// syntheticOutput exercises every row of the type map plus Passthrough and
-// code-only exclusion, so the golden freezes the emitter's full behavior.
+// syntheticOutput exercises every row of the type map, nested blocks, both
+// collection levels, a bound (non-module) path and code-only exclusion, so the
+// golden freezes the emitter's full behavior.
 func syntheticOutput() Output {
+	endpoint := []FieldDoc{
+		{Key: keyHost, Type: goTypeString, Required: true, Default: "localhost"},
+		{Key: "weight", Type: goTypeInt, Default: "1"},
+	}
+
 	return Output{Modules: []ModuleDoc{
 		{
 			Category:    catDemo,
@@ -44,15 +50,17 @@ func syntheticOutput() Output {
 				{Key: "level", Type: goTypeString, Enum: "debug,info,warn", EnvVar: "LAKTA_MODULES__DEMO__WIDGET__<NAME>__LEVEL"},
 				{Key: "tags", Type: inMapSS, EnvVar: "LAKTA_MODULES__DEMO__WIDGET__<NAME>__TAGS"},
 				{Key: "hosts", Type: inSliceS, EnvVar: "LAKTA_MODULES__DEMO__WIDGET__<NAME>__HOSTS"},
-				{Key: "ratio", Type: goTypeFloat64, EnvVar: "LAKTA_MODULES__DEMO__WIDGET__<NAME>__RATIO"},
-				{Key: "enabled", Type: goTypeBool, EnvVar: "LAKTA_MODULES__DEMO__WIDGET__<NAME>__ENABLED"},
-				{Key: "endpoints", Type: "[]widget.EndpointConfig", EnvVar: "LAKTA_MODULES__DEMO__WIDGET__<NAME>__ENDPOINTS", Fields: []FieldDoc{
-					{Key: keyHost, Type: goTypeString, Required: true, Default: "localhost"},
-					{Key: "weight", Type: goTypeInt, Default: "1"},
+				{Key: "ratio", Type: goTypeFloat64, Default: "0", EnvVar: "LAKTA_MODULES__DEMO__WIDGET__<NAME>__RATIO"},
+				{Key: "enabled", Type: goTypeBool, Default: "false", EnvVar: "LAKTA_MODULES__DEMO__WIDGET__<NAME>__ENABLED"},
+				{Key: "extra", Type: "map[string]any", EnvVar: "LAKTA_MODULES__DEMO__WIDGET__<NAME>__EXTRA"},
+				{Key: keyTLS, Type: "config.TLS", Description: "transport security", Fields: []FieldDoc{
+					{Key: "cert_file", Type: goTypeString, EnvVar: "LAKTA_MODULES__DEMO__WIDGET__<NAME>__TLS__CERT_FILE"},
 				}},
-				{Key: "routes", Type: "map[string]widget.EndpointConfig", EnvVar: "LAKTA_MODULES__DEMO__WIDGET__<NAME>__ROUTES", Fields: []FieldDoc{
-					{Key: keyHost, Type: goTypeString, Required: true},
-					{Key: "weight", Type: goTypeInt},
+				{Key: "endpoints", Type: "[]widget.EndpointConfig", Required: true, Fields: []FieldDoc{
+					{Key: SliceItemKey, Type: "widget.EndpointConfig", Fields: endpoint},
+				}},
+				{Key: "routes", Type: "map[string]widget.EndpointConfig", Fields: []FieldDoc{
+					{Key: MapKeyPlaceholder, Type: "widget.EndpointConfig", Fields: endpoint},
 				}},
 			},
 			CodeOnly: []CodeOnlyDoc{{Option: "WithLogger", Type: "*slog.Logger", Description: "sets the logger"}},
@@ -62,11 +70,12 @@ func syntheticOutput() Output {
 			Type:       typRaw,
 			Package:    "github.com/Vilsol/lakta/pkg/demo/raw",
 			ConfigPath: "modules.demo.raw.<name>",
-			Passthrough: &PassthroughDoc{
-				TargetType:    "T",
-				TargetPackage: "github.com/gofiber/fiber/v3",
-				TargetVersion: "v3.3.0",
-				DocsURL:       "https://pkg.go.dev/github.com/gofiber/fiber/v3@v3.3.0#Config",
+		},
+		{
+			Package:    "example.com/svc/internal/app",
+			ConfigPath: fixtureBoundPath,
+			Fields: []FieldDoc{
+				{Key: keyMaxItems, Type: goTypeInt, Default: "0", Required: true, EnvVar: "LAKTA_APP__LIMITS__MAX_ITEMS"},
 			},
 		},
 	}}
@@ -78,16 +87,7 @@ func TestSchemaGolden(t *testing.T) {
 	var buf bytes.Buffer
 	testza.AssertNoError(t, EncodeSchema(&buf, syntheticOutput(), testID))
 
-	goldenPath := filepath.Join("testdata", "schema_synthetic.golden.json")
-
-	if *update {
-		testza.AssertNoError(t, os.WriteFile(goldenPath, buf.Bytes(), 0o600))
-		return
-	}
-
-	want, err := os.ReadFile(goldenPath) //nolint:gosec // fixed test fixture path
-	testza.AssertNoError(t, err)
-	testza.AssertEqual(t, string(want), buf.String())
+	assertGolden(t, "schema_synthetic.golden.json", buf.Bytes())
 }
 
 func TestSchemaDraft2020Valid(t *testing.T) {
@@ -134,45 +134,45 @@ func TestFieldSchemaTypeMap(t *testing.T) {
 	testza.AssertNotNil(t, sl.Items)
 	testza.AssertEqual(t, jsTypeString, sl.Items.Type)
 
+	// like the loader, an optional enum also accepts the empty (unset) value
 	en := fieldSchema(FieldDoc{Type: goTypeString, Enum: "a,b,c"})
-	testza.AssertEqual(t, []string{"a", "b", "c"}, en.Enum)
+	testza.AssertEqual(t, []string{"", "a", "b", "c"}, en.Enum)
 	testza.AssertEqual(t, "", en.Type)
+	testza.AssertEqual(t, []string{"a", "b", "c"}, fieldSchema(FieldDoc{Type: goTypeString, Enum: "a,b,c", Required: true}).Enum)
+
+	// an untyped value is left unconstrained rather than called a string
+	testza.AssertEqual(t, "", fieldSchema(FieldDoc{Type: goTypeAny}).Type)
 
 	dd := fieldSchema(FieldDoc{Type: goTypeString, Default: "x", Description: "d"})
 	testza.AssertEqual(t, "x", dd.Default)
 	testza.AssertEqual(t, "d", dd.Description)
 }
 
-func TestDefSchemaRequiredAndPassthrough(t *testing.T) {
+func TestFieldSchemaReloadableNote(t *testing.T) {
 	t.Parallel()
 
-	// A non-pointer required field joins `required`; a pointer required field does not.
-	def := defSchema(ModuleDoc{Fields: []FieldDoc{
+	testza.AssertEqual(t, "d. "+reloadableNote, fieldSchema(FieldDoc{Type: goTypeString, Description: "d", Reloadable: true}).Description)
+	testza.AssertEqual(t, reloadableNote, fieldSchema(FieldDoc{Type: goTypeString, Reloadable: true}).Description)
+
+	block := fieldSchema(FieldDoc{Type: "p.Block", Description: "b", Reloadable: true, Fields: []FieldDoc{{Key: keyHost, Type: goTypeString}}})
+	testza.AssertEqual(t, "b. "+reloadableNote, block.Description)
+	testza.AssertEqual(t, "", block.Properties[keyHost].Description)
+}
+
+func TestObjectSchemaRequiredAndClosed(t *testing.T) {
+	t.Parallel()
+
+	// required mirrors the tag the loader enforces, pointer fields included
+	def := objectSchema([]FieldDoc{
 		{Key: "dsn", Type: goTypeString, Required: true},
 		{Key: keyPort, Type: inPtrInt, Required: true},
 		{Key: keyHost, Type: goTypeString},
-	}})
-	testza.AssertEqual(t, []string{"dsn"}, def.Required)
+	})
+	testza.AssertEqual(t, []string{"dsn", keyPort}, def.Required)
 	testza.AssertEqual(t, false, def.AdditionalProperties)
 
-	// Passthrough flips additionalProperties:true and uses the docs URL as description.
-	pt := defSchema(ModuleDoc{Passthrough: &PassthroughDoc{DocsURL: "https://example.test/#T"}})
-	testza.AssertEqual(t, true, pt.AdditionalProperties)
-	testza.AssertEqual(t, "https://example.test/#T", pt.Description)
-}
-
-func TestDefSchemaExcludesCodeOnly(t *testing.T) {
-	t.Parallel()
-
-	def := defSchema(ModuleDoc{
-		Fields:   []FieldDoc{{Key: keyHost, Type: goTypeString}},
-		CodeOnly: []CodeOnlyDoc{{Option: "WithLogger", Type: "*slog.Logger"}},
-	})
-	testza.AssertLen(t, def.Properties, 1)
-	_, hasHost := def.Properties[keyHost]
-	testza.AssertTrue(t, hasHost)
-	_, hasLogger := def.Properties["WithLogger"]
-	testza.AssertFalse(t, hasLogger)
+	// a struct without config keys is still a closed object
+	testza.AssertEqual(t, false, objectSchema(nil).AdditionalProperties)
 }
 
 func TestBuildSchemaShape(t *testing.T) {
@@ -182,18 +182,39 @@ func TestBuildSchemaShape(t *testing.T) {
 
 	testza.AssertEqual(t, SchemaDialect, s.Schema)
 	testza.AssertEqual(t, testID, s.ID)
+	// the root stays open: an app keeps its own keys next to modules
+	testza.AssertNil(t, s.AdditionalProperties)
+
+	// modules and category levels are closed, so a misspelled one is flagged
+	modules := s.Properties[modulesRoot]
+	testza.AssertEqual(t, false, modules.AdditionalProperties)
+	testza.AssertEqual(t, false, modules.Properties[catDemo].AdditionalProperties)
 
 	// Instance level uses patternProperties + additionalProperties:false.
-	widget := s.Properties["modules"].Properties[catDemo].Properties[typWidget]
+	widget := modules.Properties[catDemo].Properties[typWidget]
 	testza.AssertEqual(t, false, widget.AdditionalProperties)
 	ref := widget.PatternProperties[instanceNamePattern]
 	testza.AssertEqual(t, "#/$defs/demo_widget", ref.Ref)
 
-	// $def exists for each module type.
-	_, ok := s.Defs["demo_widget"]
+	// $def exists for each module type; code-only options stay out of it.
+	def, ok := s.Defs["demo_widget"]
 	testza.AssertTrue(t, ok)
+	_, hasLogger := def.Properties["WithLogger"]
+	testza.AssertFalse(t, hasLogger)
 	_, ok = s.Defs["demo_raw"]
 	testza.AssertTrue(t, ok)
+
+	// a nested block is an object, not a string
+	testza.AssertEqual(t, jsTypeObject, def.Properties[keyTLS].Type)
+	testza.AssertEqual(t, false, def.Properties[keyTLS].AdditionalProperties)
+
+	// a bound struct sits at its path from the root, under an open parent
+	app := s.Properties["app"]
+	testza.AssertNil(t, app.AdditionalProperties)
+	limits := app.Properties["limits"]
+	testza.AssertEqual(t, false, limits.AdditionalProperties)
+	testza.AssertEqual(t, []string{keyMaxItems}, limits.Required)
+	testza.AssertEqual(t, any(int64(0)), limits.Properties[keyMaxItems].Default)
 }
 
 func TestFieldSchemaTypedDefaults(t *testing.T) {
@@ -204,6 +225,9 @@ func TestFieldSchemaTypedDefaults(t *testing.T) {
 	testza.AssertEqual(t, any(true), fieldSchema(FieldDoc{Type: goTypeBool, Default: "true"}).Default)
 	testza.AssertEqual(t, any(0.5), fieldSchema(FieldDoc{Type: goTypeFloat64, Default: "0.5"}).Default)
 	testza.AssertEqual(t, any("x"), fieldSchema(FieldDoc{Type: goTypeString, Default: "x"}).Default)
+	// zero defaults are emitted, not dropped
+	testza.AssertEqual(t, any(int64(0)), fieldSchema(FieldDoc{Type: goTypeInt, Default: "0"}).Default)
+	testza.AssertEqual(t, any(false), fieldSchema(FieldDoc{Type: goTypeBool, Default: "false"}).Default)
 	// duration fields are string-typed in the schema, so the default stays "30s"
 	testza.AssertEqual(t, any("30s"), fieldSchema(FieldDoc{Type: goTypeDuration, Default: "30s"}).Default)
 	// JSON-rendered collection defaults parse into real arrays

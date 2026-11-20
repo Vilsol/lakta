@@ -41,7 +41,10 @@ func start(t *testing.T) (string, *deps) {
 		return nil
 	}
 
-	m := management.NewModule(management.WithHost("127.0.0.1"), management.WithPort(0))
+	m := management.NewModule(func(c *management.Config) {
+		c.Host = "127.0.0.1"
+		c.Port = 0
+	})
 	testkit.NewRuntimeHarness(t, provider, m)
 
 	return "http://" + testkit.WaitForAddr(t, m).String(), d

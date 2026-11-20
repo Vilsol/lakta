@@ -2,6 +2,7 @@ package slog
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"runtime"
 	"runtime/debug"
@@ -65,8 +66,12 @@ func (m *Module) Init(ctx context.Context, provided lakta.Optional[slog.Handler]
 		return nil, nil, err
 	}
 
-	m.config.ParseLevel()
-	m.config.ParseLevels()
+	if err := m.config.ParseLevel(); err != nil {
+		return nil, nil, err
+	}
+	if err := m.config.ParseLevels(); err != nil {
+		return nil, nil, err
+	}
 
 	m.validateLevelPrefixes(ctx)
 
@@ -124,7 +129,7 @@ func (m *Module) claimGlobal(ctx context.Context) error {
 			With("instance", m.Name()).
 			With("claimed_by", owners[0]).
 			Errorf(
-				"slog instances %q and %q both claim the process-wide slog default: set `global: false` (or WithGlobal(false)) on one of them",
+				"slog instances %q and %q both claim the process-wide slog default: set `global: false` on one of them",
 				owners[0], m.Name(),
 			)
 	}
@@ -135,7 +140,7 @@ func (m *Module) claimGlobal(ctx context.Context) error {
 }
 
 func (m *Module) OnReload(k *koanf.Koanf) {
-	cfg := NewDefaultConfig()
+	cfg := m.CodeConfig()
 	path := m.ConfigPath()
 	if k.Exists(path) {
 		if err := config.UnmarshalKoanf(&cfg, k, path); err != nil {
@@ -144,8 +149,11 @@ func (m *Module) OnReload(k *koanf.Koanf) {
 		}
 	}
 
-	cfg.ParseLevel()
-	cfg.ParseLevels()
+	// A reload that names an unknown level keeps the levels in force.
+	if err := errors.Join(cfg.ParseLevel(), cfg.ParseLevels()); err != nil {
+		slog.Error("failed to reload logging config", slog.Any("error", err))
+		return
+	}
 
 	m.levelMu.Lock()
 	m.config = cfg

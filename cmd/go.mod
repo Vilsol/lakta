@@ -80,7 +80,7 @@ require (
 	atomicgo.dev/cursor v0.2.0 // indirect
 	atomicgo.dev/keyboard v0.2.10 // indirect
 	atomicgo.dev/schedule v0.1.0 // indirect
-	github.com/Vilsol/lakta v0.5.1 // indirect
+	github.com/Vilsol/lakta v0.5.1
 	github.com/Vilsol/lakta/pkg/reflectcfg v0.0.0-00010101000000-000000000000
 	github.com/Vilsol/slox v0.1.0 // indirect
 	github.com/andybalholm/brotli v1.2.2 // indirect

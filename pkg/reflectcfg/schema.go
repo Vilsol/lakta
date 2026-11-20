@@ -17,6 +17,9 @@ const (
 	instanceNamePattern = "^[A-Za-z0-9_-]+$"
 	// schemaIndent is the JSON indentation for the emitted schema.
 	schemaIndent = "  "
+	// reloadableNote is the sentence a reloadable key's description ends with:
+	// an editor shows descriptions on hover, a custom keyword it would not.
+	reloadableNote = "Applied on config reload without a restart"
 )
 
 // JSON Schema primitive type names emitted in the "type" keyword.
@@ -39,11 +42,12 @@ const (
 	goTypeInt      = "int"
 	goTypeInt32    = "int32"
 	goTypeFloat64  = "float64"
+	goTypeAny      = "any"
 )
 
 // Schema is a minimal Draft 2020-12 node — only the keywords the config surface
-// needs. AdditionalProperties is `any` because it is either a bool (false at the
-// category/type levels, true for Passthrough) or a nested *Schema (for maps).
+// needs. AdditionalProperties is `any` because it is either false (a closed
+// object) or a nested *Schema (the element schema of a map).
 type Schema struct {
 	Schema               string             `json:"$schema,omitempty"`
 	ID                   string             `json:"$id,omitempty"`
@@ -61,24 +65,30 @@ type Schema struct {
 	Defs                 map[string]*Schema `json:"$defs,omitempty"`
 }
 
-// BuildSchema assembles the root schema from the doc tree. id is the hosted "$id"
-// URL. Category and type levels get fixed known keys (schema ships all built-ins);
-// the instance level uses patternProperties + additionalProperties:false.
+// BuildSchema assembles the root schema from the doc tree. id is the hosted
+// "$id" URL. The schema says what the loader enforces: every object it knows
+// is closed, so a misspelled category, type or key is flagged like the unknown
+// key it would be at load time, and required/enum mirror the struct tags.
+// Modules sit under modules.<category>.<type>.<instance>, each type a "$defs"
+// entry shared by its instances; config bound at any other path sits at that
+// path from the root, which stays open for whatever else an app keeps there.
 func BuildSchema(out Output, id string) *Schema {
-	categories := map[string]*Schema{}
+	root := &Schema{Schema: SchemaDialect, ID: id, Type: jsTypeObject, Properties: map[string]*Schema{}}
 	defs := map[string]*Schema{}
 
 	for _, m := range out.Modules {
-		defKey := m.Category + "_" + m.Type
-		defs[defKey] = defSchema(m)
+		def := objectSchema(m.Fields)
 
-		cat, ok := categories[m.Category]
-		if !ok {
-			cat = &Schema{Type: jsTypeObject, Properties: map[string]*Schema{}}
-			categories[m.Category] = cat
+		if m.Category == "" || m.Type == "" {
+			placeBound(root, strings.Split(m.ConfigPath, "."), def)
+			continue
 		}
 
-		cat.Properties[m.Type] = &Schema{
+		defKey := m.Category + "_" + m.Type
+		defs[defKey] = def
+
+		category := closedChild(closedChild(root, modulesRoot), m.Category)
+		category.Properties[m.Type] = &Schema{
 			Type: jsTypeObject,
 			PatternProperties: map[string]*Schema{
 				instanceNamePattern: {Ref: "#/$defs/" + defKey},
@@ -87,17 +97,40 @@ func BuildSchema(out Output, id string) *Schema {
 		}
 	}
 
-	return &Schema{
-		Schema: SchemaDialect,
-		ID:     id,
-		Type:   jsTypeObject,
-		Properties: map[string]*Schema{
-			"modules": {
-				Type:       jsTypeObject,
-				Properties: categories,
-			},
-		},
-		Defs: defs,
+	root.Defs = defs
+
+	return root
+}
+
+// closedChild returns the object under parent's key, creating it closed.
+func closedChild(parent *Schema, key string) *Schema {
+	child, ok := parent.Properties[key]
+	if !ok {
+		child = &Schema{Type: jsTypeObject, Properties: map[string]*Schema{}, AdditionalProperties: false}
+		parent.Properties[key] = child
+	}
+	return child
+}
+
+// placeBound nests a bound config's schema at its path under the root. Path
+// segments it has to create stay open: nothing is known about their other keys.
+func placeBound(root *Schema, path []string, def *Schema) {
+	node := root
+	for i, segment := range path {
+		if node.Properties == nil {
+			node.Properties = map[string]*Schema{}
+		}
+		if i == len(path)-1 {
+			node.Properties[segment] = def
+			return
+		}
+
+		child, ok := node.Properties[segment]
+		if !ok {
+			child = &Schema{Type: jsTypeObject}
+			node.Properties[segment] = child
+		}
+		node = child
 	}
 }
 
@@ -112,61 +145,35 @@ func EncodeSchema(w io.Writer, out Output, id string) error {
 	return nil
 }
 
-// defSchema builds the $def object for one module type ($defs key "<cat>_<type>").
-func defSchema(m ModuleDoc) *Schema {
-	def := &Schema{Type: jsTypeObject, Properties: map[string]*Schema{}}
-
-	var required []string
-	for _, f := range m.Fields {
-		def.Properties[f.Key] = fieldSchema(f)
-		// *T is optional; a non-pointer required:"true" field joins `required`.
-		if f.Required && !strings.HasPrefix(f.Type, "*") {
-			required = append(required, f.Key)
-		}
-	}
-	def.Required = required
-
-	// CodeOnly fields are intentionally excluded — not user-settable via config.
-	if m.Passthrough != nil {
-		def.AdditionalProperties = true // Passthrough[T]: arbitrary extra keys allowed
-		def.Description = m.Passthrough.DocsURL
-	} else {
-		def.AdditionalProperties = false
-	}
-
-	return def
-}
-
-// fieldSchema is the type-map switch (§5a). It keys off the stringified Type that
-// formatType already produced, so pointer/map/slice detection is prefix-based.
+// fieldSchema maps one node of the doc tree to its schema: an object for a
+// nested block, the element schema under additionalProperties / items for a
+// map / slice of config structs, and the type-map switch for a scalar, keyed
+// off the stringified Type that formatType produced.
 func fieldSchema(f FieldDoc) *Schema {
-	// Documented sub-fields: a nested struct block, or a collection whose
-	// same-package struct elements were recursed into — the []/map[ prefix
-	// decides whether the object node describes the field itself, its items,
-	// or its map values.
 	if len(f.Fields) > 0 {
-		obj := objectSchema(f.Fields)
 		var s *Schema
-		switch {
-		case strings.HasPrefix(f.Type, "[]"):
-			s = &Schema{Type: jsTypeArray, Items: obj}
-		case strings.HasPrefix(f.Type, "map["):
-			s = &Schema{Type: jsTypeObject, AdditionalProperties: obj}
+		switch f.Fields[0].Key {
+		case MapKeyPlaceholder:
+			s = &Schema{Type: jsTypeObject, AdditionalProperties: fieldSchema(f.Fields[0])}
+		case SliceItemKey:
+			s = &Schema{Type: jsTypeArray, Items: fieldSchema(f.Fields[0])}
 		default:
-			s = obj
+			s = objectSchema(f.Fields)
 		}
-		if f.Description != "" {
-			s.Description = f.Description
-		}
+		s.Description = schemaDescription(f)
 		return s
 	}
 
-	t := strings.TrimPrefix(f.Type, "*") // pointer unwrap; optionality handled in defSchema
+	t := strings.TrimPrefix(f.Type, "*")
 
 	var s *Schema
 	switch {
 	case f.Enum != "":
 		s = &Schema{Enum: strings.Split(f.Enum, ",")}
+		if !f.Required {
+			// the loader checks only a non-empty value against the enum
+			s.Enum = append([]string{""}, s.Enum...)
+		}
 	case t == goTypeDuration:
 		s = &Schema{Type: jsTypeString, Pattern: durationPattern}
 	case strings.HasPrefix(t, "map["):
@@ -179,6 +186,8 @@ func fieldSchema(f FieldDoc) *Schema {
 		s = &Schema{Type: jsTypeInteger}
 	case isFloatType(t):
 		s = &Schema{Type: jsTypeNumber}
+	case t == goTypeAny:
+		s = &Schema{} // any value is valid
 	default:
 		s = &Schema{Type: jsTypeString}
 	}
@@ -186,11 +195,20 @@ func fieldSchema(f FieldDoc) *Schema {
 	if f.Default != "" {
 		s.Default = typedDefault(s.Type, f.Default)
 	}
-	if f.Description != "" {
-		s.Description = f.Description
-	}
+	s.Description = schemaDescription(f)
 
 	return s
+}
+
+func schemaDescription(f FieldDoc) string {
+	switch {
+	case !f.Reloadable:
+		return f.Description
+	case f.Description == "":
+		return reloadableNote
+	default:
+		return f.Description + ". " + reloadableNote
+	}
 }
 
 // typedDefault converts the doc tree's string default to the schema node's
@@ -220,20 +238,16 @@ func typedDefault(jsType, raw string) any {
 	return raw
 }
 
-// objectSchema builds the object node for documented struct fields (a nested
-// config block or a collection element type).
+// objectSchema builds the closed object node for a struct's fields: a module's
+// config, a nested block or a collection element. required mirrors the
+// required:"true" tag the loader enforces, on pointer fields as well.
 func objectSchema(fields []FieldDoc) *Schema {
-	props := map[string]*Schema{}
-	var required []string
-	for _, sub := range fields {
-		props[sub.Key] = fieldSchema(sub)
-		if sub.Required && !strings.HasPrefix(sub.Type, "*") {
-			required = append(required, sub.Key)
+	obj := &Schema{Type: jsTypeObject, Properties: map[string]*Schema{}, AdditionalProperties: false}
+	for _, f := range fields {
+		obj.Properties[f.Key] = fieldSchema(f)
+		if f.Required {
+			obj.Required = append(obj.Required, f.Key)
 		}
-	}
-	obj := &Schema{Type: jsTypeObject, Properties: props, AdditionalProperties: false}
-	if len(required) > 0 {
-		obj.Required = required
 	}
 	return obj
 }

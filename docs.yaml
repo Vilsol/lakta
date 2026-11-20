@@ -3,208 +3,269 @@ modules:
     type: spiffe
     package: github.com/Vilsol/lakta/pkg/auth/spiffe
     configPath: modules.auth.spiffe.<name>
-    description: represents configuration for the SPIFFE [Module]
+    description: Represents configuration for the SPIFFE [Module]
     fields:
       - key: socket_path
         type: string
+        required: true
         envVar: LAKTA_MODULES__AUTH__SPIFFE__<NAME>__SOCKET_PATH
-        description: socketPath is the Workload API address, e.g. unix:///spiffe-workload-api/spire-agent.sock
+        description: The Workload API address, e.g. unix:///spiffe-workload-api/spire-agent.sock
       - key: trust_domain
         type: string
+        required: true
         envVar: LAKTA_MODULES__AUTH__SPIFFE__<NAME>__TRUST_DOMAIN
-        description: trustDomain is the trust domain peers must belong to
+        description: The trust domain peers must belong to
   - category: auth
     type: verifier
     package: github.com/Vilsol/lakta/pkg/auth/verifier
     configPath: modules.auth.verifier.<name>
-    description: is unmarshaled from modules.auth.verifier.<instance>
+    description: Unmarshaled from modules.auth.verifier.<instance>
     fields:
       - key: issuers
         type: '[]verifier.IssuerConfig'
-        envVar: LAKTA_MODULES__AUTH__VERIFIER__<NAME>__ISSUERS
+        reloadable: true
         fields:
-          - key: issuer
-            type: string
-            description: issuer is matched against the token iss exactly (no prefix/substring)
-          - key: audience
-            type: '[]string'
-            description: audience MUST be non-empty; the token aud must intersect it
-          - key: jwks_url
-            type: string
-            description: JWKSURL is the JWKS endpoint; empty triggers OIDC discovery from Issuer
-          - key: algorithms
-            type: '[]string'
-            description: algorithms is a hard allowlist, e.g. [RS256, ES256]; alg:none is rejected
-          - key: clock_skew
-            type: time.Duration
-            description: clockSkew is capped at maxClockSkew
-          - key: token_type
-            type: string
-            description: tokenType, when set, requires the payload claim "typ" to equal it
+          - key: '[]'
+            type: verifier.IssuerConfig
+            reloadable: true
+            description: One trusted JWKS/OIDC issuer
+            fields:
+              - key: issuer
+                type: string
+                required: true
+                reloadable: true
+                description: Matched against the token iss exactly (no prefix/substring)
+              - key: audience
+                type: '[]string'
+                required: true
+                reloadable: true
+                description: The set the token aud must intersect
+              - key: jwks_url
+                type: string
+                reloadable: true
+                description: The JWKS endpoint; empty triggers OIDC discovery from Issuer
+              - key: algorithms
+                type: '[]string'
+                required: true
+                reloadable: true
+                description: A hard allowlist, e.g. [RS256, ES256]; alg:none is rejected
+              - key: clock_skew
+                type: time.Duration
+                default: 0s
+                reloadable: true
+                description: 'The tolerance on time claims, at most 5m. Zero means 1m: issuers are list entries, so WithDefaults fills it instead of NewDefaultConfig'
+              - key: token_type
+                type: string
+                reloadable: true
+                description: TokenType, when set, requires the payload claim "typ" to equal it (Keycloak access tokens carry typ=Bearer; refresh/ID tokens do not)
       - key: static_key
-        type: '*verifier.StaticKey'
+        type: verifier.StaticKey
+        reloadable: true
+        description: The HS256 dev path; it is active only while Secret is set
         fields:
           - key: algorithm
             type: string
+            default: HS256
+            enum: HS256
+            reloadable: true
             envVar: LAKTA_MODULES__AUTH__VERIFIER__<NAME>__STATIC_KEY__ALGORITHM
           - key: secret
             type: string
             secret: true
+            reloadable: true
             envVar: LAKTA_MODULES__AUTH__VERIFIER__<NAME>__STATIC_KEY__SECRET
+            description: Enables the static key when set
           - key: profiles
             type: '[]string'
+            default: '["dev","local","test"]'
+            reloadable: true
             envVar: LAKTA_MODULES__AUTH__VERIFIER__<NAME>__STATIC_KEY__PROFILES
+            description: Lists the runtime profiles the secret may load under; under any other profile, or none, startup is refused
+          - key: clock_skew
+            type: time.Duration
+            default: 1m0s
+            reloadable: true
+            envVar: LAKTA_MODULES__AUTH__VERIFIER__<NAME>__STATIC_KEY__CLOCK_SKEW
+            description: The tolerance on time claims, at most 5m
       - key: scope_claim
         type: string
         default: scope
+        reloadable: true
         envVar: LAKTA_MODULES__AUTH__VERIFIER__<NAME>__SCOPE_CLAIM
       - key: roles_claim
         type: string
+        reloadable: true
         envVar: LAKTA_MODULES__AUTH__VERIFIER__<NAME>__ROLES_CLAIM
   - category: cache
     type: memory
     package: github.com/Vilsol/lakta/pkg/cache/memory
     configPath: modules.cache.memory.<name>
-    description: 'mirrors pool.Config: config Caches overlay code-only CodeCaches by name'
+    description: 'Mirrors pool.Config: config Caches overlay code-only CodeCaches by name'
     fields:
       - key: caches
         type: map[string]memory.Spec
-        envVar: LAKTA_MODULES__CACHE__MEMORY__<NAME>__CACHES
-        description: caches holds config-declared caches. Prefer snake_case names; hyphens
+        reloadable: true
+        description: Holds config-declared caches. Prefer snake_case names; hyphens cannot be overridden via environment variables
         fields:
-          - key: max_size
-            type: int
-            description: entry-count bound -> otter MaximumSize
-          - key: ttl
-            type: time.Duration
-            description: expire-after-write; 0 = none
-          - key: ttl_access
-            type: time.Duration
-            description: expire-after-access; 0 = none
-          - key: record_stats
-            type: bool
-            description: attach the otel StatsRecorder
+          - key: <name>
+            type: memory.Spec
+            reloadable: true
+            description: Declares one named cache's sizing. v1 keys only — refresh_after and max_weight are intentionally trimmed
+            fields:
+              - key: max_size
+                type: int
+                default: "0"
+                reloadable: true
+                envVar: LAKTA_MODULES__CACHE__MEMORY__<NAME>__CACHES__<NAME>__MAX_SIZE
+                description: Entry-count bound -> otter MaximumSize; 0 = unbounded
+              - key: ttl
+                type: time.Duration
+                default: 0s
+                reloadable: true
+                envVar: LAKTA_MODULES__CACHE__MEMORY__<NAME>__CACHES__<NAME>__TTL
+                description: Expire-after-write; 0 = none
+              - key: ttl_access
+                type: time.Duration
+                default: 0s
+                reloadable: true
+                envVar: LAKTA_MODULES__CACHE__MEMORY__<NAME>__CACHES__<NAME>__TTL_ACCESS
+                description: Expire-after-access; 0 = none
+              - key: record_stats
+                type: bool
+                default: "false"
+                reloadable: true
+                envVar: LAKTA_MODULES__CACHE__MEMORY__<NAME>__CACHES__<NAME>__RECORD_STATS
+                description: Attach the otel StatsRecorder
     codeOnly:
       - option: WithCache
-        type: map[string]memory.Spec
-        description: registers a cache in code (code-only); config with the same name
+        type: string, memory.Spec
+        description: Registers a cache in code (code-only); config with the same name takes precedence
   - category: db
     type: pgx
     package: github.com/Vilsol/lakta/pkg/db/drivers/pgx
     configPath: modules.db.pgx.<name>
-    description: represents configuration for SQL Databse [Module]
+    description: Represents configuration for SQL Databse [Module]
     fields:
       - key: dsn
         type: string
-        required: true
         secret: true
         envVar: LAKTA_MODULES__DB__PGX__<NAME>__DSN
-        description: DSN is the database connection string used to configure the database connection
+        description: The database connection string, as a URL or in keyword/value form. Anything it leaves out, which is everything when it is empty, comes from the standard PG* environment variables (PGHOST, PGUSER, PGDATABASE, ...) and then from pgx's own defaults
       - key: max_open_conns
         type: int32
         default: "10"
         envVar: LAKTA_MODULES__DB__PGX__<NAME>__MAX_OPEN_CONNS
-        description: maxOpenConns specifies the maximum number of open connections to the database. It maps to the "max_open_conns" configuration
+        description: Specifies the maximum number of open connections to the database; at least 1
       - key: log_level
         type: string
         default: info
-        enum: trace,debug,info,warn,error,none
+        enum: trace,debug,info,warn,warning,error,none
         envVar: LAKTA_MODULES__DB__PGX__<NAME>__LOG_LEVEL
-        description: logLevel specifies the logging level for database operations, supporting values like trace, debug, info, warn, error, none
+        description: The most verbose level of pgx's own events (queries, connects) that is logged; "none" silences them and "warning" is the same as "warn"
       - key: health_check
         type: bool
+        default: "false"
         envVar: LAKTA_MODULES__DB__PGX__<NAME>__HEALTH_CHECK
-        description: healthCheck enables or disables the database health check mechanism
+        description: Enables or disables the database health check mechanism
       - key: min_conns
         type: int32
+        default: "0"
         envVar: LAKTA_MODULES__DB__PGX__<NAME>__MIN_CONNS
-        description: minConns is the minimum number of idle connections kept in the pool
+        description: The minimum number of idle connections kept in the pool
       - key: max_conn_lifetime
         type: time.Duration
         default: 1h0m0s
         envVar: LAKTA_MODULES__DB__PGX__<NAME>__MAX_CONN_LIFETIME
-        description: maxConnLifetime is the maximum age of a connection before it is closed
+        description: The maximum age of a connection before it is closed
       - key: max_conn_idle_time
         type: time.Duration
         default: 30m0s
         envVar: LAKTA_MODULES__DB__PGX__<NAME>__MAX_CONN_IDLE_TIME
-        description: maxConnIdleTime is the maximum idle time before a connection is closed
+        description: The maximum idle time before a connection is closed
       - key: health_check_period
         type: time.Duration
         default: 1m0s
         envVar: LAKTA_MODULES__DB__PGX__<NAME>__HEALTH_CHECK_PERIOD
-        description: healthCheckPeriod is how often the pool checks idle connection health
+        description: How often the pool checks idle connection health
       - key: statement_timeout
         type: time.Duration
         default: 30s
         envVar: LAKTA_MODULES__DB__PGX__<NAME>__STATEMENT_TIMEOUT
-        description: statementTimeout sets the per-statement timeout (Postgres statement_timeout). Zero disables it
+        description: Sets the per-statement timeout (Postgres statement_timeout). Zero disables it
       - key: migrations
         type: pgx.MigrationsConfig
-        description: migrations configures goose-driven schema migrations for this instance
+        description: Configures goose-driven schema migrations for this instance
         fields:
           - key: run_on_start
             type: bool
+            default: "false"
             envVar: LAKTA_MODULES__DB__PGX__<NAME>__MIGRATIONS__RUN_ON_START
-            description: runOnStart applies pending migrations during StartAsync. Default false —
+            description: Applies pending migrations during StartAsync. Leaving it off and migrating out-of-band from an init-container is the prod-safe path
           - key: table
             type: string
             default: schema_migrations
             envVar: LAKTA_MODULES__DB__PGX__<NAME>__MIGRATIONS__TABLE
-            description: table is the migration history table name
+            description: The migration history table name. Empty uses goose's own "goose_db_version"
           - key: dir
             type: string
             default: migrations
             envVar: LAKTA_MODULES__DB__PGX__<NAME>__MIGRATIONS__DIR
-            description: dir is the sub-path within the embedded FS that holds the .sql files
+            description: The sub-path within the embedded FS that holds the .sql files (the //go:embed migrations/*.sql idiom). Empty or "." means the FS root
           - key: lock
             type: string
             default: advisory
             enum: advisory,none
             envVar: LAKTA_MODULES__DB__PGX__<NAME>__MIGRATIONS__LOCK
-            description: 'lock selects the on-start locking strategy: "advisory" uses a Postgres'
+            description: 'Selects the on-start locking strategy: "advisory" uses a Postgres session advisory lock (replica-safe), "none" disables locking'
           - key: allow_missing
             type: bool
+            default: "false"
             envVar: LAKTA_MODULES__DB__PGX__<NAME>__MIGRATIONS__ALLOW_MISSING
-            description: allowMissing applies out-of-order (missing) migrations instead of erroring
+            description: Applies out-of-order (missing) migrations instead of erroring
+    codeOnly:
+      - option: WithMigrations
+        type: fs.FS
+        description: Sets the embedded migration filesystem (code-only; not from YAML). The FS root is expected to contain the Dir sub-path (default "migrations"), matching the //go:embed migrations/*.sql idiom
   - category: debug
     type: actuator
     package: github.com/Vilsol/lakta/pkg/debug/actuator
     configPath: modules.debug.actuator.<name>
-    description: represents configuration for the actuator [Module]. Defaults are
+    description: 'Represents configuration for the actuator [Module]. Defaults are security-conservative: disabled, loopback-bound, values masked'
     fields:
       - key: enabled
         type: bool
+        default: "false"
         envVar: LAKTA_MODULES__DEBUG__ACTUATOR__<NAME>__ENABLED
-        description: enabled gates the whole module; when false the runtime skips it. Default false
+        description: Gates the whole module; when false the runtime skips it
       - key: host
         type: string
         default: 127.0.0.1
         envVar: LAKTA_MODULES__DEBUG__ACTUATOR__<NAME>__HOST
-        description: host to bind the private actuator listener. Default 127.0.0.1
+        description: Host to bind the private actuator listener. Unused with WithMount
       - key: port
         type: uint16
         default: "6060"
         envVar: LAKTA_MODULES__DEBUG__ACTUATOR__<NAME>__PORT
-        description: port to bind. Default 6060
+        description: Port to bind
       - key: base_path
         type: string
         default: /debug
         envVar: LAKTA_MODULES__DEBUG__ACTUATOR__<NAME>__BASE_PATH
-        description: basePath prefixes every endpoint. Default /debug
+        description: Prefixes every endpoint
       - key: show_values
         type: string
         default: never
         enum: never,always,when_authorized
+        required: true
         envVar: LAKTA_MODULES__DEBUG__ACTUATOR__<NAME>__SHOW_VALUES
-        description: 'showValues controls config-value masking: never|always|when_authorized'
+        description: 'Controls config-value masking: never renders matched leaves as ******, always shows them, when_authorized shows them only to callers that pass Auth. Endpoints that do not require auth still answer everyone else, with values masked; without Auth nobody passes, so when_authorized masks like never'
       - key: redact_patterns
         type: '[]string'
         envVar: LAKTA_MODULES__DEBUG__ACTUATOR__<NAME>__REDACT_PATTERNS
-        description: redactPatterns extends (does not replace) the default key-redaction set
+        description: Regular expressions that extend (do not replace) the default key-redaction set
       - key: endpoints
         type: actuator.EndpointToggles
-        description: endpoints toggles optional endpoint groups. All default true
+        description: Toggles optional endpoint groups
         fields:
           - key: pprof
             type: bool
@@ -224,227 +285,351 @@ modules:
             envVar: LAKTA_MODULES__DEBUG__ACTUATOR__<NAME>__ENDPOINTS__LOGGERS
       - key: allow_insecure
         type: bool
+        default: "false"
         envVar: LAKTA_MODULES__DEBUG__ACTUATOR__<NAME>__ALLOW_INSECURE
-        description: allowInsecure downgrades the fail-closed security refusals (non-loopback
+        description: Lets the module start on a non-loopback Host without Auth, with a warning. Sensitive endpoints still reject every request
     codeOnly:
       - option: WithMount
         type: fiber.Router
-        description: mounts endpoints under the caller's router instead of a private
+        description: Mounts endpoints under the caller's router instead of a private listener (code-only escape hatch)
       - option: WithAuth
-        type: ""
-        description: sets the auth middleware gating sensitive endpoints (code-only)
+        type: fiber.Handler
+        description: Sets the auth middleware gating sensitive endpoints (code-only)
   - category: events
     type: bus
     package: github.com/Vilsol/lakta/pkg/events/bus
     configPath: modules.events.bus.<name>
-    description: represents configuration for the event bus [Module]
+    description: Represents configuration for the event bus [Module]
     fields:
       - key: buffer_size
         type: int
         default: "1024"
         envVar: LAKTA_MODULES__EVENTS__BUS__<NAME>__BUFFER_SIZE
-        description: bufferSize is the queue capacity for each async subscription
+        description: The queue capacity for each async subscription
   - category: features
     type: flags
     package: github.com/Vilsol/lakta/pkg/features/flags
     configPath: modules.features.flags.<name>
-    description: represents configuration for the feature flags [Module]
+    description: Represents configuration for the feature flags [Module]
     fields:
       - key: flags
         type: map[string]any
+        reloadable: true
         envVar: LAKTA_MODULES__FEATURES__FLAGS__<NAME>__FLAGS
-        description: 'flags holds the raw flag definitions: scalars for plain values, or'
+        description: 'Holds the raw flag definitions: scalars for plain values, or {value, rollout} objects for percentage rollouts. Prefer snake_case flag names; hyphens cannot be overridden via environment variables'
   - category: grpc
     type: client
     package: github.com/Vilsol/lakta/pkg/grpc/client
     configPath: modules.grpc.client.<name>
-    description: holds gRPC client connection settings
+    description: Holds gRPC client connection settings
     fields:
       - key: target
         type: string
         default: localhost:50051
+        required: true
         envVar: LAKTA_MODULES__GRPC__CLIENT__<NAME>__TARGET
-        description: target specifies the target address for the gRPC client connection
+        description: Specifies the target address for the gRPC client connection
       - key: insecure
         type: bool
+        default: "false"
         envVar: LAKTA_MODULES__GRPC__CLIENT__<NAME>__INSECURE
-        description: insecure determines whether transport credentials should use an insecure configuration
+        description: Determines whether transport credentials should use an insecure configuration
+      - key: keepalive
+        type: client.Keepalive
+        description: Configures HTTP/2 keepalive pings
+        fields:
+          - key: time
+            type: time.Duration
+            default: 30s
+            envVar: LAKTA_MODULES__GRPC__CLIENT__<NAME>__KEEPALIVE__TIME
+            description: How long a connection may see no activity before the client pings the server
+          - key: timeout
+            type: time.Duration
+            default: 20s
+            envVar: LAKTA_MODULES__GRPC__CLIENT__<NAME>__KEEPALIVE__TIMEOUT
+            description: How long the client waits for a ping to be acknowledged before closing the connection
+          - key: permit_without_stream
+            type: bool
+            default: "false"
+            envVar: LAKTA_MODULES__GRPC__CLIENT__<NAME>__KEEPALIVE__PERMIT_WITHOUT_STREAM
+            description: Sends pings while no RPC is in flight. Servers commonly disconnect clients that do so without their permission
       - key: tls
         type: config.TLS
-        envVar: LAKTA_MODULES__GRPC__CLIENT__<NAME>__TLS
-        description: TLS configures file-path based transport security (client cert for mutual
+        description: Configures file-path based transport security (client cert for mutual TLS, CA bundle to verify the server). Ignored if Insecure or Credentials is set
+        fields:
+          - key: cert_file
+            type: string
+            envVar: LAKTA_MODULES__GRPC__CLIENT__<NAME>__TLS__CERT_FILE
+            description: The path to the PEM-encoded certificate (server identity, or client identity for mutual TLS). Empty, together with KeyFile, leaves a server on plaintext and a client without a certificate of its own
+          - key: key_file
+            type: string
+            envVar: LAKTA_MODULES__GRPC__CLIENT__<NAME>__TLS__KEY_FILE
+            description: The path to the PEM-encoded private key for CertFile; the two are set together
+          - key: client_ca_file
+            type: string
+            envVar: LAKTA_MODULES__GRPC__CLIENT__<NAME>__TLS__CLIENT_CA_FILE
+            description: The path to a PEM bundle of CAs used by a server to verify client certificates. Setting it enables mutual TLS; empty verifies client certificates, if ClientAuth asks for them, against the system trust store
+          - key: ca_file
+            type: string
+            envVar: LAKTA_MODULES__GRPC__CLIENT__<NAME>__TLS__CA_FILE
+            description: The path to a PEM bundle of CAs used by a client to verify the server certificate. Leave empty to use the system trust store
+          - key: client_auth
+            type: string
+            enum: none,request,require,verify,require_and_verify
+            envVar: LAKTA_MODULES__GRPC__CLIENT__<NAME>__TLS__CLIENT_AUTH
+            description: Overrides the server's client-certificate policy. Empty means "require_and_verify" when ClientCAFile is set and "none" otherwise
     codeOnly:
       - option: WithCredentials
         type: credentials.TransportCredentials
-        description: sets explicit transport credentials, overriding Insecure and
+        description: Sets explicit transport credentials, overriding Insecure and TLS file config. Use for in-process sources such as SPIFFE/SPIRE (code-only)
       - option: WithClient
-        type: '[]client.ClientRegistrar'
-        description: registers a typed client constructor (code-only)
+        type: func(grpc.ClientConnInterface) T
+        description: Registers a typed client constructor (code-only)
   - category: grpc
     type: server
     package: github.com/Vilsol/lakta/pkg/grpc/server
     configPath: modules.grpc.server.<name>
-    description: represents configuration for GRPC server [Module]
+    description: Represents configuration for GRPC server [Module]
     fields:
       - key: host
         type: string
         default: 0.0.0.0
         envVar: LAKTA_MODULES__GRPC__SERVER__<NAME>__HOST
-        description: host specifies the address for the GRPC server to bind to
+        description: Specifies the address for the GRPC server to bind to
       - key: port
         type: uint16
         default: "50051"
         envVar: LAKTA_MODULES__GRPC__SERVER__<NAME>__PORT
-        description: port represents the port number on which the GRPC server listens
+        description: Represents the port number on which the GRPC server listens
       - key: health_check
         type: bool
+        default: "false"
         envVar: LAKTA_MODULES__GRPC__SERVER__<NAME>__HEALTH_CHECK
-        description: healthCheck determines whether gRPC health checking is enabled or disabled
+        description: Determines whether gRPC health checking is enabled or disabled
+      - key: keepalive
+        type: server.Keepalive
+        description: Configures HTTP/2 keepalive pings and idle-connection handling
+        fields:
+          - key: max_connection_idle
+            type: time.Duration
+            default: 5m0s
+            envVar: LAKTA_MODULES__GRPC__SERVER__<NAME>__KEEPALIVE__MAX_CONNECTION_IDLE
+            description: Closes a connection that has had no RPC in flight for this long. Zero never closes idle connections
+          - key: time
+            type: time.Duration
+            default: 2h0m0s
+            envVar: LAKTA_MODULES__GRPC__SERVER__<NAME>__KEEPALIVE__TIME
+            description: How long a connection may see no activity before the server pings the client
+          - key: timeout
+            type: time.Duration
+            default: 20s
+            envVar: LAKTA_MODULES__GRPC__SERVER__<NAME>__KEEPALIVE__TIMEOUT
+            description: How long the server waits for a ping to be acknowledged before closing the connection
+          - key: min_time
+            type: time.Duration
+            default: 30s
+            envVar: LAKTA_MODULES__GRPC__SERVER__<NAME>__KEEPALIVE__MIN_TIME
+            description: The shortest interval a client may ping at; a client pinging more often is disconnected
+          - key: permit_without_stream
+            type: bool
+            default: "true"
+            envVar: LAKTA_MODULES__GRPC__SERVER__<NAME>__KEEPALIVE__PERMIT_WITHOUT_STREAM
+            description: Lets clients ping while no RPC is in flight
       - key: tls
         type: config.TLS
-        envVar: LAKTA_MODULES__GRPC__SERVER__<NAME>__TLS
-        description: TLS configures file-path based transport security. When unset the server
+        description: Configures file-path based transport security. When unset the server listens in plaintext
+        fields:
+          - key: cert_file
+            type: string
+            envVar: LAKTA_MODULES__GRPC__SERVER__<NAME>__TLS__CERT_FILE
+            description: The path to the PEM-encoded certificate (server identity, or client identity for mutual TLS). Empty, together with KeyFile, leaves a server on plaintext and a client without a certificate of its own
+          - key: key_file
+            type: string
+            envVar: LAKTA_MODULES__GRPC__SERVER__<NAME>__TLS__KEY_FILE
+            description: The path to the PEM-encoded private key for CertFile; the two are set together
+          - key: client_ca_file
+            type: string
+            envVar: LAKTA_MODULES__GRPC__SERVER__<NAME>__TLS__CLIENT_CA_FILE
+            description: The path to a PEM bundle of CAs used by a server to verify client certificates. Setting it enables mutual TLS; empty verifies client certificates, if ClientAuth asks for them, against the system trust store
+          - key: ca_file
+            type: string
+            envVar: LAKTA_MODULES__GRPC__SERVER__<NAME>__TLS__CA_FILE
+            description: The path to a PEM bundle of CAs used by a client to verify the server certificate. Leave empty to use the system trust store
+          - key: client_auth
+            type: string
+            enum: none,request,require,verify,require_and_verify
+            envVar: LAKTA_MODULES__GRPC__SERVER__<NAME>__TLS__CLIENT_AUTH
+            description: Overrides the server's client-certificate policy. Empty means "require_and_verify" when ClientCAFile is set and "none" otherwise
     codeOnly:
       - option: WithService
-        type: map[*grpc.ServiceDesc]any
-        description: adds service to the list of services to be registered (code-only)
+        type: '*grpc.ServiceDesc, any'
+        description: Adds service to the list of services to be registered (code-only). service is either the implementation itself or a constructor function whose parameters are resolved from DI and whose first result is the implementation
       - option: WithCredentials
         type: credentials.TransportCredentials
-        description: sets explicit transport credentials, overriding TLS file
+        description: Sets explicit transport credentials, overriding TLS file config. Use for in-process sources such as SPIFFE/SPIRE (code-only)
       - option: WithUnaryInterceptor
-        type: '[]lakta.Constructor'
-        description: appends a unary interceptor, applied after the built-in
+        type: any
+        description: 'Appends a unary interceptor, applied after the built-in contextInjector/logging/recovery trio (code-only). interceptor is either a grpc.UnaryServerInterceptor or a constructor returning one, whose parameters are resolved from DI:'
       - option: WithStreamInterceptor
-        type: '[]lakta.Constructor'
-        description: appends a stream interceptor, applied after the built-in
+        type: any
+        description: Appends a stream interceptor, applied after the built-in trio (code-only). Like WithUnaryInterceptor it also accepts a constructor
   - category: health
     type: health
     package: github.com/Vilsol/lakta/pkg/health
     configPath: modules.health.health.<name>
-    description: represents configuration for health check [Module]
+    description: Represents configuration for health check [Module]
     fields:
       - key: component_name
         type: string
         envVar: LAKTA_MODULES__HEALTH__HEALTH__<NAME>__COMPONENT_NAME
-        description: componentName defines the name of the component
+        description: Defines the name of the component
       - key: component_version
         type: string
         envVar: LAKTA_MODULES__HEALTH__HEALTH__<NAME>__COMPONENT_VERSION
-        description: componentVersion represents the version of the component
+        description: Represents the version of the component
     codeOnly:
       - option: WithCheck
-        type: '[]health.Config'
-        description: adds a health check to be registered on initialization (code-only)
+        type: health.Config
+        description: Adds a health check to be registered on initialization (code-only)
   - category: http
     type: connect
     package: github.com/Vilsol/lakta/pkg/http/connect
     configPath: modules.http.connect.<name>
-    description: represents configuration for the Connect-RPC server [Module]. One
+    description: Represents configuration for the Connect-RPC server [Module]. One net/http+h2c handler serves Connect, gRPC-Web, and gRPC on a single port
     fields:
       - key: host
         type: string
         default: 0.0.0.0
         envVar: LAKTA_MODULES__HTTP__CONNECT__<NAME>__HOST
-        description: host specifies the address for the server to bind to
+        description: Specifies the address for the server to bind to
       - key: port
         type: uint16
         default: "8080"
         envVar: LAKTA_MODULES__HTTP__CONNECT__<NAME>__PORT
-        description: port represents the port number on which the server listens
+        description: Represents the port number on which the server listens
       - key: h2c
         type: bool
         default: "true"
         envVar: LAKTA_MODULES__HTTP__CONNECT__<NAME>__H2C
-        description: h2C enables cleartext HTTP/2 (h2c) so gRPC clients work without TLS. When
+        description: Enables cleartext HTTP/2 (h2c) so gRPC clients work without TLS. When TLS is set, standard HTTP/2-over-TLS is used and H2C is ignored
       - key: read_timeout
         type: time.Duration
+        default: 0s
         envVar: LAKTA_MODULES__HTTP__CONNECT__<NAME>__READ_TIMEOUT
-        description: readTimeout bounds reading the entire request incl. body for unary
+        description: Bounds reading the entire request incl. body for unary procedures only (a per-request read deadline). Zero means no limit. Streams are never bounded by it
       - key: read_max_bytes
         type: int
+        default: "0"
         envVar: LAKTA_MODULES__HTTP__CONNECT__<NAME>__READ_MAX_BYTES
-        description: readMaxBytes caps each request message (connect ResourceExhausted beyond
+        description: Caps each request message (connect ResourceExhausted beyond it) and the whole body of unary procedures. Zero means no cap
       - key: max_header_bytes
         type: int
+        default: "1048576"
         envVar: LAKTA_MODULES__HTTP__CONNECT__<NAME>__MAX_HEADER_BYTES
-        description: maxHeaderBytes caps request header size (http.Server.MaxHeaderBytes)
+        description: Caps request header size (http.Server.MaxHeaderBytes)
       - key: default_deadline
         type: time.Duration
+        default: 0s
         envVar: LAKTA_MODULES__HTTP__CONNECT__<NAME>__DEFAULT_DEADLINE
-        description: defaultDeadline is applied to unary calls whose client sent none
+        description: Applied to unary calls whose client sent none. Zero leaves them without a deadline
       - key: max_deadline
         type: time.Duration
+        default: 0s
         envVar: LAKTA_MODULES__HTTP__CONNECT__<NAME>__MAX_DEADLINE
-        description: maxDeadline caps unary client deadlines. Default 0 (no cap)
+        description: Caps unary client deadlines. Zero means no cap
       - key: allow_get
         type: bool
+        default: "false"
         envVar: LAKTA_MODULES__HTTP__CONNECT__<NAME>__ALLOW_GET
-        description: allowGet permits Connect GET requests (side-effect-free RPCs). Default
+        description: Permits Connect GET requests (side-effect-free RPCs); otherwise GET is refused with 405
       - key: allowed_callers
         type: '[]string'
         envVar: LAKTA_MODULES__HTTP__CONNECT__<NAME>__ALLOWED_CALLERS
-        description: allowedCallers lists the SPIFFE IDs allowed to call this server when peer
+        description: Lists the SPIFFE IDs allowed to call this server when peer auth is active (TLSProvider set or RequirePeerAuth). Empty denies everyone
       - key: trusted_ip_callers
         type: '[]string'
         envVar: LAKTA_MODULES__HTTP__CONNECT__<NAME>__TRUSTED_IP_CALLERS
-        description: trustedIPCallers lists the SPIFFE IDs whose X-Client-IP header is believed
+        description: Lists the SPIFFE IDs whose X-Client-IP header is believed
       - key: require_peer_auth
         type: bool
+        default: "false"
         envVar: LAKTA_MODULES__HTTP__CONNECT__<NAME>__REQUIRE_PEER_AUTH
-        description: requirePeerAuth makes mTLS and a non-empty AllowedCallers mandatory under
+        description: Makes mTLS and a non-empty AllowedCallers mandatory under a production profile (anything but dev/test), failing Init otherwise
       - key: read_header_timeout
         type: time.Duration
         default: 10s
         envVar: LAKTA_MODULES__HTTP__CONNECT__<NAME>__READ_HEADER_TIMEOUT
-        description: readHeaderTimeout bounds reading request headers (maps to
+        description: Bounds reading request headers (maps to http.Server.ReadHeaderTimeout), as a slowloris guard. Zero means no limit
       - key: tls
         type: config.TLS
-        envVar: LAKTA_MODULES__HTTP__CONNECT__<NAME>__TLS
-        description: TLS configures file-path based transport security. When unset the server
+        description: Configures file-path based transport security. When unset the server listens in plaintext (h2c if H2C is true)
+        fields:
+          - key: cert_file
+            type: string
+            envVar: LAKTA_MODULES__HTTP__CONNECT__<NAME>__TLS__CERT_FILE
+            description: The path to the PEM-encoded certificate (server identity, or client identity for mutual TLS). Empty, together with KeyFile, leaves a server on plaintext and a client without a certificate of its own
+          - key: key_file
+            type: string
+            envVar: LAKTA_MODULES__HTTP__CONNECT__<NAME>__TLS__KEY_FILE
+            description: The path to the PEM-encoded private key for CertFile; the two are set together
+          - key: client_ca_file
+            type: string
+            envVar: LAKTA_MODULES__HTTP__CONNECT__<NAME>__TLS__CLIENT_CA_FILE
+            description: The path to a PEM bundle of CAs used by a server to verify client certificates. Setting it enables mutual TLS; empty verifies client certificates, if ClientAuth asks for them, against the system trust store
+          - key: ca_file
+            type: string
+            envVar: LAKTA_MODULES__HTTP__CONNECT__<NAME>__TLS__CA_FILE
+            description: The path to a PEM bundle of CAs used by a client to verify the server certificate. Leave empty to use the system trust store
+          - key: client_auth
+            type: string
+            enum: none,request,require,verify,require_and_verify
+            envVar: LAKTA_MODULES__HTTP__CONNECT__<NAME>__TLS__CLIENT_AUTH
+            description: Overrides the server's client-certificate policy. Empty means "require_and_verify" when ClientCAFile is set and "none" otherwise
     codeOnly:
       - option: WithTLSProvider
-        type: ""
-        description: builds the server TLS config during Init
+        type: func(ctx context.Context) (*tls.Config, error)
+        description: Builds the server TLS config during Init
       - option: WithHandler
-        type: map[string]http.Handler
-        description: registers a pre-built (path, handler) pair directly; spreads a
+        type: string, any
+        description: 'Registers a pre-built (path, handler) pair directly; spreads a connect constructor''s return: connect.WithHandler(greetv1connect.NewGreetServiceHandler(svc)). handler is either an http.Handler or a constructor function whose parameters are resolved from DI at Init and whose first result is the http.Handler. CAVEAT: the shared interceptor chain is NOT injected here — the handler is registered as-is, so the caller owns any options it was built with. Prefer WithService (which receives the assembled chain) unless the handler is already fully configured'
       - option: WithService
-        type: '[]connect.ServiceRegistrar'
-        description: 'is the recommended registrar: it defers handler construction to Init'
+        type: any
+        description: 'The recommended registrar: it defers handler construction to Init and RECEIVES the assembled shared []connect.HandlerOption (interceptor chain) to pass into the connect constructor. Not generic — connect constructors already return the concrete (path, handler) pair'
       - option: WithInterceptors
-        type: '[]connect.Interceptor'
-        description: appends extra connect interceptors after every slot
+        type: '...connect.Interceptor'
+        description: Appends extra connect interceptors after every slot
       - option: WithSlot
-        type: map[connect.Slot]lakta.Constructor
-        description: sets the factory for a slot, replacing the built-in one if any
+        type: connect.Slot, any
+        description: 'Sets the factory for a slot, replacing the built-in one if any. factory is an InterceptorFactory or any constructor function: its parameters, besides an optional context.Context, are resolved from DI at Init, and its result is the connect.Interceptor, optionally followed by an error:'
       - option: WithHTTPMiddleware
-        type: '[]'
-        description: wraps the server handler; the first registered runs outermost
+        type: func(http.Handler) http.Handler
+        description: Wraps the server handler; the first registered runs outermost
       - option: WithMountedHook
-        type: '[]connect.MountedHook'
-        description: registers a hook that receives the mounted services
+        type: connect.MountedHook
+        description: Registers a hook that receives the mounted services
       - option: WithRequiredSlots
-        type: '[]connect.Slot'
-        description: makes Init fail when a listed slot has no interceptor, and
+        type: '...connect.Slot'
+        description: 'Makes Init fail when a listed slot has no interceptor, and when any handler is mounted outside the slot chain: a WithHandler entry, or a registrar whose path is not a protobuf service'
   - category: http
     type: connect_client
     package: github.com/Vilsol/lakta/pkg/http/connect/client
     configPath: modules.http.connect_client.<name>
-    description: represents configuration for the outbound client [Module]
+    description: Represents configuration for the outbound client [Module]
     fields:
       - key: base_url
         type: string
+        required: true
         envVar: LAKTA_MODULES__HTTP__CONNECT_CLIENT__<NAME>__BASE_URL
-        description: baseURL of the downstream service, e.g. https://dbsvc.errs.svc:8080
+        description: BaseURL of the downstream service, e.g. https://dbsvc.errs.svc:8080
       - key: max_deadline
         type: time.Duration
         default: 30s
         envVar: LAKTA_MODULES__HTTP__CONNECT_CLIENT__<NAME>__MAX_DEADLINE
-        description: 'maxDeadline caps every call: the deadline is min(inbound remaining, MaxDeadline)'
+        description: 'Caps every call: the deadline is min(inbound remaining, MaxDeadline). Zero means no cap'
       - key: token_url
         type: string
         envVar: LAKTA_MODULES__HTTP__CONNECT_CLIENT__<NAME>__TOKEN_URL
-        description: tokenURL, ClientID and ClientSecretFile configure AsService
+        description: TokenURL, ClientID and ClientSecretFile configure AsService (OAuth2 client credentials). The secret is read from the file at Init. ClientID and ClientSecretFile are required once TokenURL is set
       - key: client_id
         type: string
         envVar: LAKTA_MODULES__HTTP__CONNECT_CLIENT__<NAME>__CLIENT_ID
@@ -458,400 +643,576 @@ modules:
         type: time.Duration
         default: 5s
         envVar: LAKTA_MODULES__HTTP__CONNECT_CLIENT__<NAME>__TOKEN_TIMEOUT
-        description: tokenTimeout bounds each token endpoint request
+        description: Bounds each token endpoint request. Zero means no limit
     codeOnly:
       - option: WithTLSProvider
-        type: ""
-        description: sets the client TLS config builder
+        type: func(ctx context.Context) (*tls.Config, error)
+        description: Sets the client TLS config builder
   - category: http
     type: fiber
     package: github.com/Vilsol/lakta/pkg/http/fiber
     configPath: modules.http.fiber.<name>
-    description: represents configuration for HTTP Fiber server [Module]
+    description: Represents configuration for HTTP Fiber server [Module]
     fields:
       - key: host
         type: string
         default: 0.0.0.0
         envVar: LAKTA_MODULES__HTTP__FIBER__<NAME>__HOST
-        description: host specifies the server's hostname or IP address to bind
+        description: Specifies the server's hostname or IP address to bind
       - key: port
         type: uint16
         default: "8080"
         envVar: LAKTA_MODULES__HTTP__FIBER__<NAME>__PORT
-        description: port specifies the port number the server listens on
+        description: Specifies the port number the server listens on
       - key: health_path
         type: string
         envVar: LAKTA_MODULES__HTTP__FIBER__<NAME>__HEALTH_PATH
-        description: healthPath defines the endpoint path for the health check
+        description: Defines the endpoint path for the health check
+      - key: app_name
+        type: string
+        envVar: LAKTA_MODULES__HTTP__FIBER__<NAME>__APP_NAME
+        description: The application name fiber reports
+      - key: read_timeout
+        type: time.Duration
+        default: 30s
+        envVar: LAKTA_MODULES__HTTP__FIBER__<NAME>__READ_TIMEOUT
+        description: Bounds reading a full request including its body. Zero means no limit
+      - key: write_timeout
+        type: time.Duration
+        default: 1m0s
+        envVar: LAKTA_MODULES__HTTP__FIBER__<NAME>__WRITE_TIMEOUT
+        description: Bounds writing a response. Zero means no limit; streaming or long-lived endpoints may need that or a larger value
+      - key: idle_timeout
+        type: time.Duration
+        default: 2m0s
+        envVar: LAKTA_MODULES__HTTP__FIBER__<NAME>__IDLE_TIMEOUT
+        description: Bounds the wait for the next request on a keep-alive connection. Zero uses ReadTimeout
+      - key: body_limit
+        type: int
+        default: "4194304"
+        envVar: LAKTA_MODULES__HTTP__FIBER__<NAME>__BODY_LIMIT
+        description: The largest request body accepted, in bytes
+      - key: read_buffer_size
+        type: int
+        default: "4096"
+        envVar: LAKTA_MODULES__HTTP__FIBER__<NAME>__READ_BUFFER_SIZE
+        description: The per-connection read buffer in bytes, which also caps the request line plus headers
+      - key: write_buffer_size
+        type: int
+        default: "4096"
+        envVar: LAKTA_MODULES__HTTP__FIBER__<NAME>__WRITE_BUFFER_SIZE
+        description: The per-connection write buffer in bytes
+      - key: proxy_header
+        type: string
+        envVar: LAKTA_MODULES__HTTP__FIBER__<NAME>__PROXY_HEADER
+        description: Names the header c.IP() reads the client address from, e.g. X-Forwarded-For. Empty uses the TCP peer address
+      - key: trust_proxy
+        type: bool
+        default: "false"
+        envVar: LAKTA_MODULES__HTTP__FIBER__<NAME>__TRUST_PROXY
+        description: Makes ProxyHeader and the X-Forwarded-* headers count only when the request comes from a proxy allowed by TrustProxyConfig
+      - key: trust_proxy_config
+        type: fiber.TrustProxyConfig
+        description: Lists the proxies trusted when TrustProxy is set
+        fields:
+          - key: proxies
+            type: '[]string'
+            envVar: LAKTA_MODULES__HTTP__FIBER__<NAME>__TRUST_PROXY_CONFIG__PROXIES
+            description: Lists trusted proxy IP addresses or CIDR ranges
+          - key: loopback
+            type: bool
+            default: "false"
+            envVar: LAKTA_MODULES__HTTP__FIBER__<NAME>__TRUST_PROXY_CONFIG__LOOPBACK
+            description: Trusts every loopback address (127.0.0.0/8, ::1)
+          - key: link_local
+            type: bool
+            default: "false"
+            envVar: LAKTA_MODULES__HTTP__FIBER__<NAME>__TRUST_PROXY_CONFIG__LINK_LOCAL
+            description: Trusts every link-local address (169.254.0.0/16, fe80::/10)
+          - key: private
+            type: bool
+            default: "false"
+            envVar: LAKTA_MODULES__HTTP__FIBER__<NAME>__TRUST_PROXY_CONFIG__PRIVATE
+            description: Trusts every private address (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, fc00::/7)
+          - key: unix_socket
+            type: bool
+            default: "false"
+            envVar: LAKTA_MODULES__HTTP__FIBER__<NAME>__TRUST_PROXY_CONFIG__UNIX_SOCKET
+            description: Trusts connections arriving over a Unix domain socket
+      - key: enable_ip_validation
+        type: bool
+        default: "false"
+        envVar: LAKTA_MODULES__HTTP__FIBER__<NAME>__ENABLE_IP_VALIDATION
+        description: Makes c.IP() and c.IPs() skip values that are not IP addresses, at some cost per request
       - key: tls
         type: config.TLS
-        envVar: LAKTA_MODULES__HTTP__FIBER__<NAME>__TLS
-        description: TLS configures file-path based transport security. When unset the server
-    passthrough:
-      targetType: Config
-      targetPackage: github.com/gofiber/fiber/v3
-      targetVersion: v3.4.0
-      docsUrl: https://pkg.go.dev/github.com/gofiber/fiber/v3@v3.4.0#Config
+        description: Configures file-path based transport security. When unset the server listens in plaintext
+        fields:
+          - key: cert_file
+            type: string
+            envVar: LAKTA_MODULES__HTTP__FIBER__<NAME>__TLS__CERT_FILE
+            description: The path to the PEM-encoded certificate (server identity, or client identity for mutual TLS). Empty, together with KeyFile, leaves a server on plaintext and a client without a certificate of its own
+          - key: key_file
+            type: string
+            envVar: LAKTA_MODULES__HTTP__FIBER__<NAME>__TLS__KEY_FILE
+            description: The path to the PEM-encoded private key for CertFile; the two are set together
+          - key: client_ca_file
+            type: string
+            envVar: LAKTA_MODULES__HTTP__FIBER__<NAME>__TLS__CLIENT_CA_FILE
+            description: The path to a PEM bundle of CAs used by a server to verify client certificates. Setting it enables mutual TLS; empty verifies client certificates, if ClientAuth asks for them, against the system trust store
+          - key: ca_file
+            type: string
+            envVar: LAKTA_MODULES__HTTP__FIBER__<NAME>__TLS__CA_FILE
+            description: The path to a PEM bundle of CAs used by a client to verify the server certificate. Leave empty to use the system trust store
+          - key: client_auth
+            type: string
+            enum: none,request,require,verify,require_and_verify
+            envVar: LAKTA_MODULES__HTTP__FIBER__<NAME>__TLS__CLIENT_AUTH
+            description: Overrides the server's client-certificate policy. Empty means "require_and_verify" when ClientCAFile is set and "none" otherwise
     codeOnly:
       - option: WithDefaults
-        type: '*fiber.Config'
-        description: sets typed fiber.Config defaults that can be overridden by Raw/koanf values
+        type: fiber.Config
+        description: Sets the base fiber.Config (code-only). Settings Config has no field for are used as given. A setting that is also a Config field becomes that field's code default when it is set here, so configuration can still override it like any other default
       - option: WithTLSConfig
         type: '*tls.Config'
-        description: sets an explicit *tls.Config, overriding TLS file config. Use
+        description: Sets an explicit *tls.Config, overriding TLS file config. Use for in-process sources such as SPIFFE/SPIRE (code-only)
       - option: WithErrorHandler
-        type: '*'
-        description: sets the fiber.Config-level error handler (code-only)
+        type: fiber.ErrorHandler
+        description: Sets the fiber.Config-level error handler (code-only)
       - option: WithStructValidator
         type: fiber.StructValidator
-        description: sets the fiber.Config-level struct validator (code-only)
+        description: Sets the fiber.Config-level struct validator (code-only). ctx.Bind().Body(&dto) then auto-invokes it
       - option: WithRouter
-        type: '[]lakta.Constructor'
-        description: adds a router function, invoked during Init in registration order
+        type: any
+        description: 'Adds a router function, invoked during Init in registration order (code-only). The router takes the *fiber.App, optionally a context.Context, and any further parameters are resolved from DI; it may return an error:'
   - category: http
     type: management
     package: github.com/Vilsol/lakta/pkg/http/management
     configPath: modules.http.management.<name>
-    description: represents configuration for the management server [Module]
+    description: Represents configuration for the management server [Module]
     fields:
       - key: host
         type: string
         default: 0.0.0.0
         envVar: LAKTA_MODULES__HTTP__MANAGEMENT__<NAME>__HOST
-        description: host specifies the address for the server to bind to
+        description: Specifies the address for the server to bind to
       - key: port
         type: uint16
         default: "8081"
         envVar: LAKTA_MODULES__HTTP__MANAGEMENT__<NAME>__PORT
-        description: port represents the port number on which the server listens
+        description: Represents the port number on which the server listens
+      - key: read_header_timeout
+        type: time.Duration
+        default: 5s
+        envVar: LAKTA_MODULES__HTTP__MANAGEMENT__<NAME>__READ_HEADER_TIMEOUT
+        description: Bounds reading request headers, as a slowloris guard. Zero means no limit
   - category: logging
     type: slog
     package: github.com/Vilsol/lakta/pkg/logging/slog
     configPath: modules.logging.slog.<name>
-    description: represents configuration for slog [Module]
+    description: Represents configuration for slog [Module]
     fields:
       - key: level
         type: string
         default: info
+        enum: debug,info,warn,warning,error
+        reloadable: true
         envVar: LAKTA_MODULES__LOGGING__SLOG__<NAME>__LEVEL
-        description: level represents the default log level to be used in the configuration
+        description: The default log level; "warning" is the same as "warn"
       - key: levels
         type: map[string]string
+        reloadable: true
         envVar: LAKTA_MODULES__LOGGING__SLOG__<NAME>__LEVELS
-        description: levels defines a map of per-package log level overrides
+        description: Overrides the level per package path prefix, with the same level names as Level
       - key: global
         type: bool
         default: "true"
         envVar: LAKTA_MODULES__LOGGING__SLOG__<NAME>__GLOBAL
-        description: global makes this instance's logger the process-wide slog default, which
+        description: 'Makes this instance''s logger the process-wide slog default, which code logging without a context or an injected logger writes to. Only one instance in a runtime may claim it: set it to false on the others, which then serve their logger through DI only'
       - key: format
         type: string
         enum: json,text
         envVar: LAKTA_MODULES__LOGGING__SLOG__<NAME>__FORMAT
-        description: 'format selects a built-in output handler: "json" (stdlib JSON with keys'
+        description: 'Selects a built-in output handler: "json" (stdlib JSON with keys time, level, message) or "text" (tint, for local development). Empty uses the slog.Handler another module provides in DI'
       - key: service
         type: string
         envVar: LAKTA_MODULES__LOGGING__SLOG__<NAME>__SERVICE
-        description: service is added to every line as "service" when Format is set
+        description: Added to every line as "service" when Format is set
       - key: version
         type: string
         envVar: LAKTA_MODULES__LOGGING__SLOG__<NAME>__VERSION
-        description: version is added to every line as "version" when Format is set
+        description: Added to every line as "version" when Format is set
+      - key: time_format
+        type: string
+        default: 2006-01-02T15:04:05Z07:00
+        envVar: LAKTA_MODULES__LOGGING__SLOG__<NAME>__TIME_FORMAT
+        description: The Go time layout of the "text" format's timestamps; empty uses tint's own layout. The "json" format always writes RFC 3339
     codeOnly:
       - option: WithWriter
         type: io.Writer
-        description: sets where built-in handlers write
+        description: Sets where built-in handlers write
   - category: logging
     type: tint
     package: github.com/Vilsol/lakta/pkg/logging/tint
     configPath: modules.logging.tint.<name>
-    description: represents configuration for Tint [Module]
+    description: Represents configuration for Tint [Module]
     fields:
       - key: time_format
         type: string
         default: 2006-01-02T15:04:05Z07:00
         envVar: LAKTA_MODULES__LOGGING__TINT__<NAME>__TIME_FORMAT
-        description: timeFormat specifies the format for timestamping log entries
+        description: The Go time layout of log timestamps; empty uses tint's own layout
     codeOnly:
       - option: WithWriter
         type: io.Writer
-        description: sets the output writer (code-only, cannot be configured via files)
+        description: Sets the output writer (code-only, cannot be configured via files)
   - category: otel
     type: otel
     package: github.com/Vilsol/lakta/pkg/otel
     configPath: modules.otel.otel.<name>
-    description: represents configuration for OTEL [Module]
+    description: Represents configuration for OTEL [Module]
     fields:
       - key: service_name
         type: string
         default: lakta
         envVar: LAKTA_MODULES__OTEL__OTEL__<NAME>__SERVICE_NAME
-        description: serviceName specifies the OpenTelemetry service name
+        description: Specifies the OpenTelemetry service name
       - key: service_version
         type: string
         envVar: LAKTA_MODULES__OTEL__OTEL__<NAME>__SERVICE_VERSION
-        description: serviceVersion is included as semconv.ServiceVersionKey in the resource
+        description: Included as semconv.ServiceVersionKey in the resource
       - key: service_namespace
         type: string
         envVar: LAKTA_MODULES__OTEL__OTEL__<NAME>__SERVICE_NAMESPACE
-        description: serviceNamespace is included as semconv.ServiceNamespaceKey in the resource
+        description: Included as semconv.ServiceNamespaceKey in the resource
       - key: environment
         type: string
         envVar: LAKTA_MODULES__OTEL__OTEL__<NAME>__ENVIRONMENT
-        description: environment is the deployment environment (e.g. "production", "staging")
+        description: The deployment environment (e.g. "production", "staging")
       - key: endpoint
         type: string
         envVar: LAKTA_MODULES__OTEL__OTEL__<NAME>__ENDPOINT
-        description: endpoint overrides the OTLP exporter endpoint. Empty uses the SDK default (env vars)
+        description: Overrides the OTLP exporter endpoint. Empty uses the SDK default (env vars)
       - key: protocol
         type: string
         default: grpc
+        enum: grpc,http/protobuf,http/json
         envVar: LAKTA_MODULES__OTEL__OTEL__<NAME>__PROTOCOL
-        description: 'protocol sets the OTLP transport: "grpc" (default), "http/protobuf", or "http/json"'
+        description: Sets the OTLP transport. "http/json" is accepted for parity with OTEL_EXPORTER_OTLP_PROTOCOL but is sent as "http/protobuf", the only HTTP encoding the Go exporters implement
       - key: insecure
         type: bool
+        default: "false"
         envVar: LAKTA_MODULES__OTEL__OTEL__<NAME>__INSECURE
-        description: insecure disables TLS on the OTLP connection — useful for local collectors
+        description: Disables TLS on the OTLP connection — useful for local collectors
       - key: headers
         type: map[string]string
         envVar: LAKTA_MODULES__OTEL__OTEL__<NAME>__HEADERS
-        description: headers are additional headers sent with every OTLP export (e.g. auth tokens)
+        description: Additional headers sent with every OTLP export (e.g. auth tokens)
       - key: sample_rate
         type: float64
         default: "1"
         envVar: LAKTA_MODULES__OTEL__OTEL__<NAME>__SAMPLE_RATE
-        description: sampleRate sets the trace sampling ratio. 1.0 = always sample, 0.0 = never sample
+        description: Sets the trace sampling ratio, from 0.0 (never sample) to 1.0 (always sample)
       - key: metric_interval
         type: time.Duration
         default: 1m0s
         envVar: LAKTA_MODULES__OTEL__OTEL__<NAME>__METRIC_INTERVAL
-        description: metricInterval sets the periodic metric export interval
+        description: Sets the periodic metric export interval; it must be positive
       - key: runtime_interval
         type: time.Duration
         default: 1s
         envVar: LAKTA_MODULES__OTEL__OTEL__<NAME>__RUNTIME_INTERVAL
-        description: runtimeInterval sets the minimum Go runtime stats collection interval
+        description: Sets the minimum Go runtime stats collection interval; it must be positive
       - key: enabled
         type: bool
         default: "true"
         envVar: LAKTA_MODULES__OTEL__OTEL__<NAME>__ENABLED
-        description: enabled controls whether OTEL is set up. When false, noop providers are registered
+        description: Controls whether OTEL is set up. When false, noop providers are registered
       - key: required
         type: bool
+        default: "false"
         envVar: LAKTA_MODULES__OTEL__OTEL__<NAME>__REQUIRED
-        description: required makes telemetry setup failures fatal. When false (default), setup
+        description: Makes telemetry setup failures fatal. When false, setup failures are logged and the app continues with noop providers
       - key: global
         type: bool
         default: "true"
         envVar: LAKTA_MODULES__OTEL__OTEL__<NAME>__GLOBAL
-        description: global makes this instance set the process-wide OpenTelemetry tracer, meter
+        description: 'Makes this instance set the process-wide OpenTelemetry tracer, meter and logger providers, propagator and error handler, which instrumentation reads when it is handed no provider. Only one instance in a runtime may claim them: set it to false on the others, which then serve their providers through DI only'
       - key: signals
         type: '[]string'
         default: '["traces","metrics","logs"]'
         envVar: LAKTA_MODULES__OTEL__OTEL__<NAME>__SIGNALS
-        description: 'signals lists which telemetry signals to enable: "traces", "metrics", "logs"'
+        description: 'Lists which telemetry signals to enable: "traces", "metrics", "logs". An empty list enables none'
       - key: exporters
         type: map[string]string
         envVar: LAKTA_MODULES__OTEL__OTEL__<NAME>__EXPORTERS
-        description: 'exporters selects the exporter per signal ("traces", "metrics", "logs"):'
+        description: 'Selects the exporter per signal ("traces", "metrics", "logs"): "otlp" or "none". When set, it replaces Signals: traces and metrics always get an SDK provider (so spans record and trace IDs reach logs, and the Prometheus registry is fed), with an OTLP exporter only for "otlp"; logs get a provider only for "otlp". A signal left out means "none"'
   - category: resilience
     type: policy
     package: github.com/Vilsol/lakta/pkg/resilience/policy
     configPath: modules.resilience.policy.<name>
-    description: represents configuration for the resilience policy [Module]
+    description: Represents configuration for the resilience policy [Module]
     fields:
       - key: policies
         type: map[string]policy.PolicyConfig
-        envVar: LAKTA_MODULES__RESILIENCE__POLICY__<NAME>__POLICIES
-        description: policies defines the named policies this module manages. Prefer
+        description: Defines the named policies this module manages. Prefer snake_case names; hyphens cannot be overridden via environment variables
         fields:
-          - key: timeout
-            type: time.Duration
-            description: timeout bounds each execution attempt. Zero disables it
-          - key: retry
-            type: '*policy.RetryConfig'
-            description: retry retries failed executions
+          - key: <name>
+            type: policy.PolicyConfig
+            description: 'Defines one named policy chain. Primitives compose in a fixed order, outermost to innermost: hedge, retry, circuit breaker, rate limit, adaptive limiter, bulkhead, timeout'
             fields:
-              - key: max_attempts
-                type: int
-                description: maxAttempts is the total number of attempts, including the first
-              - key: delay
+              - key: timeout
                 type: time.Duration
-                description: delay is the base delay between attempts. Zero means immediate retry
-              - key: max_delay
-                type: time.Duration
-                description: maxDelay caps exponential backoff; requires Delay. Zero keeps the
-              - key: jitter
-                type: time.Duration
-                description: jitter randomizes each delay by up to this duration
-          - key: circuit_breaker
-            type: '*policy.BreakerConfig'
-            description: circuitBreaker rejects executions while failures exceed a threshold
-            fields:
-              - key: failure_threshold
-                type: int
-                description: failureThreshold is the number of failures that opens the breaker
-              - key: success_threshold
-                type: int
-                description: successThreshold is the number of half-open successes that close it
-              - key: delay
-                type: time.Duration
-                description: delay is how long the breaker stays open before half-opening
-          - key: rate_limit
-            type: '*policy.RateLimitConfig'
-            description: rateLimit bounds the execution rate
-            fields:
-              - key: max
-                type: int
-                description: max is the number of executions allowed per period
-              - key: period
-                type: time.Duration
-                description: period is the window Max applies to. Defaults to one second
-              - key: bursty
-                type: bool
-                description: bursty allows Max executions at once instead of smoothing them
-              - key: max_wait
-                type: time.Duration
-                description: maxWait is how long an execution may wait for a permit before being
-          - key: hedge
-            type: '*policy.HedgeConfig'
-            description: hedge starts redundant attempts after a delay to trim tail latency
-            fields:
-              - key: delay
-                type: time.Duration
-                description: delay before starting a hedged attempt. Required (> 0)
-              - key: max_hedges
-                type: int
-                description: maxHedges is the max number of hedged attempts. 0 = library default (1)
-          - key: adaptive_limiter
-            type: '*policy.AdaptiveLimiterConfig'
-            description: adaptiveLimiter sheds load by self-tuning a concurrency limit
-            fields:
-              - key: min
-                type: uint
-                description: min is the minimum concurrency limit
-              - key: max
-                type: uint
-                description: max is the maximum concurrency limit; must be >= 1
-              - key: initial
-                type: uint
-                description: initial is the starting limit; Min <= Initial <= Max
-              - key: max_wait
-                type: time.Duration
-                description: maxWait is how long to wait for a permit before rejecting. Zero rejects
-              - key: queueing
-                type: '*policy.QueueingConfig'
-                description: queueing enables absorbing short spikes before rejecting. Nil disables it
+                default: 0s
+                envVar: LAKTA_MODULES__RESILIENCE__POLICY__<NAME>__POLICIES__<NAME>__TIMEOUT
+                description: Bounds each execution attempt. Zero disables it
+              - key: retry
+                type: '*policy.RetryConfig'
+                description: Retries failed executions
                 fields:
-                  - key: initial_factor
-                    type: float64
-                    description: initialFactor is the queue depth (times the limit) before rejections
-                  - key: max_factor
-                    type: float64
-                    description: maxFactor is the queue depth (times the limit) at which all excess is
-          - key: bulkhead
-            type: '*policy.BulkheadConfig'
-            description: bulkhead caps concurrency with a hard ceiling nearest the call
-            fields:
-              - key: max_concurrent
-                type: uint
-                description: maxConcurrent is the hard concurrency ceiling; must be >= 1
-              - key: max_wait
-                type: time.Duration
-                description: maxWait is how long to wait for a slot before rejecting. Zero rejects
+                  - key: max_attempts
+                    type: int
+                    required: true
+                    envVar: LAKTA_MODULES__RESILIENCE__POLICY__<NAME>__POLICIES__<NAME>__RETRY__MAX_ATTEMPTS
+                    description: The total number of attempts, including the first
+                  - key: delay
+                    type: time.Duration
+                    default: 0s
+                    envVar: LAKTA_MODULES__RESILIENCE__POLICY__<NAME>__POLICIES__<NAME>__RETRY__DELAY
+                    description: The base delay between attempts. Zero means immediate retry
+                  - key: max_delay
+                    type: time.Duration
+                    default: 0s
+                    envVar: LAKTA_MODULES__RESILIENCE__POLICY__<NAME>__POLICIES__<NAME>__RETRY__MAX_DELAY
+                    description: Caps exponential backoff; requires Delay. Zero keeps the delay fixed
+                  - key: jitter
+                    type: time.Duration
+                    default: 0s
+                    envVar: LAKTA_MODULES__RESILIENCE__POLICY__<NAME>__POLICIES__<NAME>__RETRY__JITTER
+                    description: Randomizes each delay by up to this duration
+              - key: circuit_breaker
+                type: '*policy.BreakerConfig'
+                description: Rejects executions while failures exceed a threshold
+                fields:
+                  - key: failure_threshold
+                    type: int
+                    required: true
+                    envVar: LAKTA_MODULES__RESILIENCE__POLICY__<NAME>__POLICIES__<NAME>__CIRCUIT_BREAKER__FAILURE_THRESHOLD
+                    description: The number of failures that opens the breaker
+                  - key: success_threshold
+                    type: int
+                    default: "0"
+                    envVar: LAKTA_MODULES__RESILIENCE__POLICY__<NAME>__POLICIES__<NAME>__CIRCUIT_BREAKER__SUCCESS_THRESHOLD
+                    description: The number of half-open successes that close it
+                  - key: delay
+                    type: time.Duration
+                    default: 0s
+                    envVar: LAKTA_MODULES__RESILIENCE__POLICY__<NAME>__POLICIES__<NAME>__CIRCUIT_BREAKER__DELAY
+                    description: How long the breaker stays open before half-opening
+              - key: rate_limit
+                type: '*policy.RateLimitConfig'
+                description: Bounds the execution rate
+                fields:
+                  - key: max
+                    type: int
+                    required: true
+                    envVar: LAKTA_MODULES__RESILIENCE__POLICY__<NAME>__POLICIES__<NAME>__RATE_LIMIT__MAX
+                    description: The number of executions allowed per period
+                  - key: period
+                    type: time.Duration
+                    default: 0s
+                    envVar: LAKTA_MODULES__RESILIENCE__POLICY__<NAME>__POLICIES__<NAME>__RATE_LIMIT__PERIOD
+                    description: 'The window Max applies to. Zero means one second: policies are map entries, so WithDefaults fills it instead of NewDefaultConfig'
+                  - key: bursty
+                    type: bool
+                    default: "false"
+                    envVar: LAKTA_MODULES__RESILIENCE__POLICY__<NAME>__POLICIES__<NAME>__RATE_LIMIT__BURSTY
+                    description: Allows Max executions at once instead of smoothing them evenly across the period
+                  - key: max_wait
+                    type: time.Duration
+                    default: 0s
+                    envVar: LAKTA_MODULES__RESILIENCE__POLICY__<NAME>__POLICIES__<NAME>__RATE_LIMIT__MAX_WAIT
+                    description: How long an execution may wait for a permit before being rejected. Zero rejects immediately
+              - key: hedge
+                type: '*policy.HedgeConfig'
+                description: Starts redundant attempts after a delay to trim tail latency
+                fields:
+                  - key: delay
+                    type: time.Duration
+                    required: true
+                    envVar: LAKTA_MODULES__RESILIENCE__POLICY__<NAME>__POLICIES__<NAME>__HEDGE__DELAY
+                    description: Delay before starting a hedged attempt
+                  - key: max_hedges
+                    type: int
+                    default: "0"
+                    envVar: LAKTA_MODULES__RESILIENCE__POLICY__<NAME>__POLICIES__<NAME>__HEDGE__MAX_HEDGES
+                    description: The max number of hedged attempts. 0 = library default (1)
+              - key: adaptive_limiter
+                type: '*policy.AdaptiveLimiterConfig'
+                description: Sheds load by self-tuning a concurrency limit
+                fields:
+                  - key: min
+                    type: uint
+                    default: "0"
+                    envVar: LAKTA_MODULES__RESILIENCE__POLICY__<NAME>__POLICIES__<NAME>__ADAPTIVE_LIMITER__MIN
+                    description: The minimum concurrency limit
+                  - key: max
+                    type: uint
+                    required: true
+                    envVar: LAKTA_MODULES__RESILIENCE__POLICY__<NAME>__POLICIES__<NAME>__ADAPTIVE_LIMITER__MAX
+                    description: The maximum concurrency limit
+                  - key: initial
+                    type: uint
+                    default: "0"
+                    envVar: LAKTA_MODULES__RESILIENCE__POLICY__<NAME>__POLICIES__<NAME>__ADAPTIVE_LIMITER__INITIAL
+                    description: The starting limit, between Min and Max
+                  - key: max_wait
+                    type: time.Duration
+                    default: 0s
+                    envVar: LAKTA_MODULES__RESILIENCE__POLICY__<NAME>__POLICIES__<NAME>__ADAPTIVE_LIMITER__MAX_WAIT
+                    description: How long to wait for a permit before rejecting. Zero rejects immediately
+                  - key: queueing
+                    type: '*policy.QueueingConfig'
+                    description: Enables absorbing short spikes before rejecting. Nil disables it
+                    fields:
+                      - key: initial_factor
+                        type: float64
+                        required: true
+                        envVar: LAKTA_MODULES__RESILIENCE__POLICY__<NAME>__POLICIES__<NAME>__ADAPTIVE_LIMITER__QUEUEING__INITIAL_FACTOR
+                        description: The queue depth (times the limit) before rejections begin, at least 1
+                      - key: max_factor
+                        type: float64
+                        required: true
+                        envVar: LAKTA_MODULES__RESILIENCE__POLICY__<NAME>__POLICIES__<NAME>__ADAPTIVE_LIMITER__QUEUEING__MAX_FACTOR
+                        description: The queue depth (times the limit) at which all excess is rejected, at least InitialFactor
+              - key: bulkhead
+                type: '*policy.BulkheadConfig'
+                description: Caps concurrency with a hard ceiling nearest the call
+                fields:
+                  - key: max_concurrent
+                    type: uint
+                    required: true
+                    envVar: LAKTA_MODULES__RESILIENCE__POLICY__<NAME>__POLICIES__<NAME>__BULKHEAD__MAX_CONCURRENT
+                    description: The hard concurrency ceiling
+                  - key: max_wait
+                    type: time.Duration
+                    default: 0s
+                    envVar: LAKTA_MODULES__RESILIENCE__POLICY__<NAME>__POLICIES__<NAME>__BULKHEAD__MAX_WAIT
+                    description: How long to wait for a slot before rejecting. Zero rejects immediately
     codeOnly:
       - option: WithPolicy
-        type: map[string][]failsafe.Policy[interface {}]
-        description: registers a policy chain in code (code-only), ordered outermost
+        type: string, ...failsafe.Policy[any]
+        description: Registers a policy chain in code (code-only), ordered outermost first; config with the same name takes precedence. Use for primitives not expressible in config (fallback), or hand-built prioritized limiters
   - category: workers
     type: pool
     package: github.com/Vilsol/lakta/pkg/workers/pool
     configPath: modules.workers.pool.<name>
-    description: represents configuration for the worker pool [Module]
+    description: Represents configuration for the worker pool [Module]
     fields:
       - key: pools
         type: map[string]pool.PoolConfig
-        envVar: LAKTA_MODULES__WORKERS__POOL__<NAME>__POOLS
-        description: pools defines the named pools this module manages. Prefer snake_case
+        description: Defines the named pools this module manages. Prefer snake_case pool names; hyphens cannot be overridden via environment variables
         fields:
-          - key: workers
-            type: int
-            description: workers is the number of concurrent workers. Zero or less uses NumCPU
-          - key: queue_size
-            type: '*int'
-            description: queueSize is the pending-task queue capacity. Nil uses the default
+          - key: <name>
+            type: pool.PoolConfig
+            description: Configures a single pool
+            fields:
+              - key: workers
+                type: int
+                default: "0"
+                envVar: LAKTA_MODULES__WORKERS__POOL__<NAME>__POOLS__<NAME>__WORKERS
+                description: The number of concurrent workers. Zero means one per CPU
+              - key: queue_size
+                type: '*int'
+                envVar: LAKTA_MODULES__WORKERS__POOL__<NAME>__POOLS__<NAME>__QUEUE_SIZE
+                description: 'The pending-task queue capacity; zero means direct handoff to an idle worker. It is a pointer to keep zero apart from unset: pools are map entries, so WithDefaults fills an unset size (1024) instead of NewDefaultConfig'
     codeOnly:
       - option: WithPool
-        type: map[string]pool.PoolConfig
-        description: registers a pool in code (code-only); config with the same name
+        type: string, pool.PoolConfig
+        description: Registers a pool in code (code-only); config with the same name takes precedence
   - category: workers
     type: scheduler
     package: github.com/Vilsol/lakta/pkg/workers/scheduler
     configPath: modules.workers.scheduler.<name>
-    description: 'is the worker-scheduler module config. Mirrors pool.Config: a config'
+    description: 'The worker-scheduler module config. Mirrors pool.Config: a config map (Jobs) overlays a code-only map (CodeJobs) by name via MergedJobs'
     fields:
       - key: timezone
         type: string
         default: UTC
         envVar: LAKTA_MODULES__WORKERS__SCHEDULER__<NAME>__TIMEZONE
-        description: timezone is the scheduler-wide default location (IANA name). Per-job
+        description: The scheduler-wide default location (IANA name). Per-job JobSpec.Timezone overrides it
       - key: jobs
         type: map[string]scheduler.JobSpec
-        envVar: LAKTA_MODULES__WORKERS__SCHEDULER__<NAME>__JOBS
-        description: jobs holds config-declared job overlays. Prefer snake_case names;
+        reloadable: true
+        description: Holds config-declared job overlays. Prefer snake_case names; hyphens cannot be overridden via environment variables
         fields:
-          - key: schedule
-            type: string
-            description: 6-field cron (seconds) or "@every 5m"
-          - key: timezone
-            type: string
-            description: per-job override of Config.Timezone; "" inherits
-          - key: jitter
-            type: time.Duration
-            description: 0 = none
-          - key: overlap
-            type: scheduler.OverlapPolicy
-            description: '"" defaults to OverlapSkip in translation'
-          - key: enabled
-            type: '*bool'
-            description: enabled uses nil = true; false = never registered. This is the OPPOSITE
+          - key: <name>
+            type: scheduler.JobSpec
+            reloadable: true
+            description: 'Declares one scheduled job. Handler is code-owned (never from YAML); every other field is config-overridable by job name. A config entry is laid over the code-registered job field by field, so an unset field carries no default of its own: it means "keep what the code set"'
+            fields:
+              - key: schedule
+                type: string
+                reloadable: true
+                envVar: LAKTA_MODULES__WORKERS__SCHEDULER__<NAME>__JOBS__<NAME>__SCHEDULE
+                description: 6-field cron (seconds) or "@every 5m"
+              - key: timezone
+                type: string
+                reloadable: true
+                envVar: LAKTA_MODULES__WORKERS__SCHEDULER__<NAME>__JOBS__<NAME>__TIMEZONE
+                description: Per-job override of Config.Timezone; "" inherits
+              - key: jitter
+                type: time.Duration
+                default: 0s
+                reloadable: true
+                envVar: LAKTA_MODULES__WORKERS__SCHEDULER__<NAME>__JOBS__<NAME>__JITTER
+                description: 0 = none
+              - key: overlap
+                type: scheduler.OverlapPolicy
+                enum: skip,queue,allow
+                reloadable: true
+                envVar: LAKTA_MODULES__WORKERS__SCHEDULER__<NAME>__JOBS__<NAME>__OVERLAP
+                description: Left empty keeps the code-set policy; a job nothing sets one for skips overlapping runs
+              - key: enabled
+                type: '*bool'
+                reloadable: true
+                envVar: LAKTA_MODULES__WORKERS__SCHEDULER__<NAME>__JOBS__<NAME>__ENABLED
+                description: 'A pointer so a config entry can switch off a job the code registered: nil keeps it on, false means it is never registered'
     codeOnly:
       - option: WithJob
-        type: map[string]scheduler.JobSpec
-        description: registers a code-owned job. Seeds CodeJobs[name] with Schedule +
+        type: string, string, any
+        description: Registers a code-owned job. Seeds CodeJobs[name] with Schedule + Handler; the remaining JobSpec fields keep their zero defaults and config may override them by the same name
   - category: workflows
     type: temporal
     package: github.com/Vilsol/lakta/pkg/workflows/temporal
     configPath: modules.workflows.temporal.<name>
-    description: holds Temporal client and worker connection settings
+    description: Holds Temporal client and worker connection settings
     fields:
       - key: target
         type: string
         default: localhost:7233
         envVar: LAKTA_MODULES__WORKFLOWS__TEMPORAL__<NAME>__TARGET
-        description: target specifies the Temporal server's target address for client connections
+        description: Specifies the Temporal server's target address for client connections
       - key: task_queue
         type: string
-        required: true
         envVar: LAKTA_MODULES__WORKFLOWS__TEMPORAL__<NAME>__TASK_QUEUE
-        description: taskQueue specifies the Temporal task queue name for workflow and activity execution
+        description: Specifies the Temporal task queue name for workflow and activity execution. Needed only while the worker is enabled
       - key: namespace
         type: string
         default: default
         envVar: LAKTA_MODULES__WORKFLOWS__TEMPORAL__<NAME>__NAMESPACE
-        description: namespace defines the Temporal namespace to be used for client and worker operations
+        description: Defines the Temporal namespace to be used for client and worker operations
       - key: insecure
         type: bool
+        default: "false"
         envVar: LAKTA_MODULES__WORKFLOWS__TEMPORAL__<NAME>__INSECURE
-        description: insecure indicates whether transport credentials should be bypassed, enabling an insecure connection
+        description: Indicates whether transport credentials should be bypassed, enabling an insecure connection
       - key: enabled
         type: bool
         default: "true"
         envVar: LAKTA_MODULES__WORKFLOWS__TEMPORAL__<NAME>__ENABLED
-        description: enabled turns the worker on. When false no worker runs and Start just
+        description: Turns the worker on. When false no worker runs and Start just waits for shutdown; the lazy client is still registered so dependents start, and it connects only if something uses it
     codeOnly:
-      - option: Credentials
-        type: credentials.TransportCredentials
       - option: WithRegistrar
-        type: '[]lakta.Constructor'
-        description: adds a workflow/activity registrar (code-only). registrar is a
+        type: any
+        description: 'Adds a workflow/activity registrar (code-only). registrar is a function taking the worker.Worker, optionally a context.Context, and any number of dependencies resolved from DI; it may return an error:'

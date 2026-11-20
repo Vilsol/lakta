@@ -14,6 +14,7 @@ import (
 
 	"github.com/gofiber/fiber/v3"
 	"github.com/gofiber/fiber/v3/middleware/adaptor"
+	"github.com/knadh/koanf/v2"
 	"github.com/samber/oops"
 )
 
@@ -23,25 +24,17 @@ import (
 func (m *Module) registerHandlers(r fiber.Router) {
 	authMW := m.authMiddleware()
 
-	get := func(path string, h fiber.Handler) {
-		if m.config.RequiresAuth(path) {
-			r.Get(path, authMW, h)
-			return
-		}
-		r.Get(path, h)
-	}
-
-	get(epModules, m.handleModules)
-	get(epStartup, m.handleStartup)
-	get(epConfig, m.handleConfig)
-	get(epRoutes, m.handleRoutes)
-	get(epInfo, m.handleInfo)
-	get(epHealth, m.handleHealth)
-	get(epDI, m.handleDI)
-	get(epGoroutine, m.handleGoroutine)
+	m.get(r, epModules, m.handleModules)
+	m.get(r, epStartup, m.handleStartup)
+	m.getRedacted(r, epConfig, m.handleConfig)
+	m.get(r, epRoutes, m.handleRoutes)
+	m.getRedacted(r, epInfo, m.handleInfo)
+	m.get(r, epHealth, m.handleHealth)
+	m.get(r, epDI, m.handleDI)
+	m.get(r, epGoroutine, m.handleGoroutine)
 
 	if m.config.Endpoints.Expvar {
-		get(epVars, m.handleExpvar)
+		m.get(r, epVars, m.handleExpvar)
 	}
 	if m.config.Endpoints.Pprof {
 		m.registerPprof(r, authMW)
@@ -49,6 +42,28 @@ func (m *Module) registerHandlers(r fiber.Router) {
 	if m.config.Endpoints.Loggers {
 		r.Post(epLoggers, authMW, m.handleSetLoggers)
 	}
+}
+
+// get mounts a GET endpoint, behind the auth middleware when it is sensitive.
+// A request that got through reaches the handler marked authorized.
+func (m *Module) get(r fiber.Router, path string, h fiber.Handler) {
+	if m.config.RequiresAuth(path) {
+		r.Get(path, m.authMiddleware(), markAuthorized, h)
+		return
+	}
+	r.Get(path, h)
+}
+
+// getRedacted mounts a GET endpoint whose handler masks values by
+// isAuthorized. An endpoint that is open to everyone has no auth middleware to
+// mark its callers, so when show_values depends on authorization it probes the
+// configured auth instead.
+func (m *Module) getRedacted(r fiber.Router, path string, h fiber.Handler) {
+	if m.config.RequiresAuth(path) || m.config.Auth == nil || m.config.ShowValues != ShowWhenAuthorized {
+		m.get(r, path, h)
+		return
+	}
+	r.Get(path, m.probeAuth(h), markAuthorized, h)
 }
 
 // writeJSON encodes data as the JSON response, wrapping any encode error.
@@ -147,12 +162,22 @@ type ConfigResponse struct {
 	Provenance map[string]string `json:"provenance,omitempty"`
 }
 
+// currentKoanf prefers the config module's instance over the one captured at
+// Init: a hot reload swaps in a new instance rather than updating the old one.
+func (m *Module) currentKoanf() *koanf.Koanf {
+	if m.configModule != nil {
+		return m.configModule.Koanf()
+	}
+	return m.koanf
+}
+
 func (m *Module) handleConfig(c fiber.Ctx) error {
-	if m.koanf == nil {
+	k := m.currentKoanf()
+	if k == nil {
 		return fiber.NewError(fiber.StatusNotImplemented, "config unavailable")
 	}
 
-	resp := ConfigResponse{Values: m.redactor.Redact(m.koanf.Raw(), false)}
+	resp := ConfigResponse{Values: m.redactor.Redact(k.Raw(), isAuthorized(c))}
 
 	if c.Query("provenance") == "1" && m.configModule != nil {
 		prov := make(map[string]string)
@@ -227,7 +252,7 @@ func (m *Module) handleInfo(c fiber.Ctx) error {
 	for _, s := range bi.Settings {
 		rawSettings[s.Key] = s.Value
 	}
-	redacted := m.redactor.Redact(rawSettings, false)
+	redacted := m.redactor.Redact(rawSettings, isAuthorized(c))
 	settings := make(map[string]string, len(redacted))
 	for k, v := range redacted {
 		settings[k] = fmt.Sprint(v)

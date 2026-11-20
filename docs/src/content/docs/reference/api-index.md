@@ -31,6 +31,8 @@ pkg/config: Apply, Config, NewConfig, NewDefaultConfig (low-level/boilerplate co
 | `SyncModule` | Adds `Start(ctx) error` |
 | `AsyncModule` | Adds `StartAsync(ctx) error` |
 | `Configurable` | Adds `ConfigPath() string`, `LoadConfig(*koanf.Koanf) error` |
+| `ConfigValidator` | Adds `ValidateConfig() error`; called after `LoadConfig` and before `Init` (not for disabled modules). The runtime reports every module's config problems together. `config.Base` supplies it |
+| `StrictConfig` | `bool` the config module provides in DI under `config.WithStrict()`; when `true`, config sections no module reads fail startup instead of logging a warning |
 | `Disableable` | Adds `Enabled() bool`; a module reporting `false` after its config is loaded is not initialized, started or shut down |
 | `Provider` | Adds `Provides() []reflect.Type`, for provided types the `Init` signature cannot express |
 | `Dependent` | Adds `Dependencies() (required, optional []reflect.Type)`, for dependencies the `Init` signature cannot express |
@@ -39,7 +41,7 @@ pkg/config: Apply, Config, NewConfig, NewDefaultConfig (low-level/boilerplate co
 | `NamedBase` | Embed to satisfy `NamedModule` in a module without configuration; configurable modules embed `config.Base` instead |
 | `NewNamedBase(name string) NamedBase` | Constructor for `NamedBase` |
 | `InstanceAttribute` | Telemetry attribute key (`lakta.instance`) modules put their instance name under on metrics and spans |
-| `InitModule(ctx, m Module) error` | Run a module's `Init` the way the runtime does (parameters from DI, results registered); for tests and one-off commands |
+| `InitModule(ctx, m Module) error` | Run a module's `Init` the way the runtime does (config validated first, parameters from DI, results registered); for tests and one-off commands |
 | `WiringOf(m Module) (Wiring, error)` | What a module provides and depends on, derived without initializing anything |
 | `Wiring` | `Provides`, `Required`, `Optional` type lists returned by `WiringOf` |
 | `SyncCtx` | Embed to get `RuntimeCtx() context.Context` in `Start` |
@@ -61,9 +63,13 @@ pkg/config: Apply, Config, NewConfig, NewDefaultConfig (low-level/boilerplate co
 | `ValidatableModule` | Adds `ValidateReload(*koanf.Koanf) error`; can veto a config hot-reload before it is committed |
 | `Runtime.WithDescriber(fn Describer) *Runtime` | Set the renderer used when `LAKTA_DESCRIBE=config` |
 | `Describer` | `func(w io.Writer, entries []DescribedConfig) error` describe-mode renderer, e.g. `reflectcfg.Describe` |
-| `DescribedConfig` | One module's configuration (`Path`, `Value`) at its koanf path |
+| `DescribedConfig` | One module's configuration at its koanf path: `Path`, the effective `Value`, the code-level `Default` (nil without a `ConfigDefaulter`) and the `Origins` of the loaded keys (nil without an `OriginDescriber`) |
 | `ConfigDescriber` | Adds `DescribeConfig(*koanf.Koanf) (any, error)`; reports effective config without initializing the module |
+| `ConfigDefaulter` | Adds `DefaultConfig() any`; reports the config as set in code, before any configuration source (`config.Base` supplies it) |
 | `DescribeLoader` | Adds `LoadForDescribe() (*koanf.Koanf, error)`; loads config files only for describe mode |
+| `OriginDescriber` | Adds `DescribeOrigins() (map[string]string, error)` to a `DescribeLoader`; names the source of every key it loads (the config module implements it) |
+| `ConfigChangeReporter` | Adds `ConfigChanges(previous, current *koanf.Koanf) []ConfigChange`; lets the runtime log on each hot reload what was applied and what needs a restart (`config.Base` supplies it) |
+| `ConfigChange` | One changed config key (`Key`) and whether its field is tagged `reload:"true"` (`Reloadable`) |
 
 ## pkg/config
 
@@ -77,20 +83,21 @@ pkg/config: Apply, Config, NewConfig, NewDefaultConfig (low-level/boilerplate co
 | `WithProfile(name string) Option` | Overlay `lakta.<name>.<ext>` on the base config (default: `LAKTA_PROFILE`) |
 | `WithDebounceDelay(d time.Duration) Option` | Debounce window for fsnotify hot-reload events |
 | `WithValues(values map[string]any) Option` | Programmatic overrides by dotted koanf path; beat files/env/flags and survive reloads |
+| `WithStrict() Option` | Make config sections no module in the service reads a startup error instead of a warning |
 | `Bind[T](path ...string) Module` | Bind a config sub-tree to a typed struct; adds as a module |
 | `Get[T](ctx) *T` | Read the current bound value (atomic, zero-alloc) |
 | `GetBinding[T](ctx) *Binding[T]` | Access the binding to register `OnChange` callbacks |
 | `ModulePath(category, type, instance string) string` | Generate a `modules.<category>.<type>.<instance>` path |
-| `Base[C]` | Embed in a configurable module to get `Name()`, `ConfigPath()`, `LoadConfig()` and `DescribeConfig()` |
+| `Base[C]` | Embed in a configurable module to get `Name()`, `ConfigPath()`, `LoadConfig()`, `ValidateConfig()`, `DescribeConfig()`, `DefaultConfig()`, `CodeConfig()` (the code-set config with its static type, the starting point for rebuilding config in `OnReload`) and `ConfigChanges()` |
 | `NewBase[C](category, moduleType, name string, cfg *C) Base[C]` | Bind a module instance to `modules.<category>.<moduleType>.<name>` and to the config struct loaded from it |
-| `UnmarshalKoanf[C](c *C, k *koanf.Koanf, path string) error` | Decode a config sub-tree into a typed struct (what `Base.LoadConfig` calls) |
-| `Passthrough[T]` | `map[string]any` field type that captures extra keys for raw passthrough |
-| `TLS` | Embeddable file-path TLS config (`cert_file`/`key_file`/`ca_file`/`client_ca_file`/`client_auth`); builds server/client `*tls.Config` |
-| `Validatable` | Adds `Validate() error`; bound configs are validated on load/reload |
+| `UnmarshalKoanf[C](c *C, k *koanf.Koanf, path string) error` | Decode a config sub-tree into a typed struct (what `Base.LoadConfig` calls); a key the struct has no field for is an error naming the key and the closest valid one |
+| `Validate(cfg any, path string) error` | Check a config struct against its `required`/`enum` tags and the `Validate()` methods of it and its nested structs (what `Base.ValidateConfig` calls); reports every problem, prefixed with `path` |
+| `TLS` | Embeddable file-path TLS config (`cert_file`/`key_file`/`ca_file`/`client_ca_file`/`client_auth`); builds server/client `*tls.Config`. Validated: `cert_file` and `key_file` are set together, `client_auth` is one of `none`, `request`, `require`, `verify`, `require_and_verify`, and client-certificate settings need a server certificate |
+| `Validatable` | Adds `Validate() error`; implemented by config structs (and nested ones) for rules tags cannot express. Bound configs are validated on load/reload |
 | `ReloadNotifier` | Subscribe to hot-reload events |
 | `ReloadNotifier.OnReload(fn)` | Register a reload callback |
 | `ReloadNotifier.OnValidate(fn)` | Register a validator that can veto a reload before commit |
-| `ProvenanceEntry` | Per-key config origin (`file`/`env`/`flag`/`default`) from `Module.ProvenanceSnapshot()` |
+| `ProvenanceEntry` | Per-key config origin (`file`/`env`/`flag`/`override`/`default`) from `Module.ProvenanceSnapshot()` |
 | `Profile` | Active config profile, provided in DI (also `Module.Profile()`) |
 
 ## pkg/testkit

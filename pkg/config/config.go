@@ -9,8 +9,6 @@ import (
 	"time"
 
 	"github.com/Vilsol/lakta/pkg/lakta"
-	"github.com/knadh/koanf/v2"
-	"github.com/samber/oops"
 )
 
 const (
@@ -50,6 +48,11 @@ type Config struct {
 	// applied after CLI flags, so they win over every other layer, and they are
 	// replayed on reload. Meant for values known only at runtime (tests).
 	Values map[string]any
+
+	// Strict makes a config section that no module in the service reads a
+	// startup error instead of a warning. Leave it off when several services
+	// share one config file.
+	Strict bool
 }
 
 // Option manipulates Config.
@@ -127,15 +130,18 @@ func WithValues(values map[string]any) Option {
 	}
 }
 
+// WithStrict makes config sections that no module reads a startup error
+// instead of a warning.
+func WithStrict() Option {
+	return func(cfg *Config) {
+		cfg.Strict = true
+	}
+}
+
 // Apply applies options to a copy of defaults and returns the result.
 func Apply[C any, O ~func(*C)](defaults C, opts ...O) C { //nolint:ireturn
 	for _, o := range opts {
 		o(&defaults)
 	}
 	return defaults
-}
-
-// UnmarshalKoanf loads configuration from koanf at the given path into c.
-func UnmarshalKoanf[C any](c *C, k *koanf.Koanf, path string) error {
-	return oops.Wrapf(k.Unmarshal(path, c), "failed to load config from koanf at path %s", path)
 }

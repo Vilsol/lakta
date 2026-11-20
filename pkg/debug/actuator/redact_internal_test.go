@@ -17,10 +17,10 @@ func TestRedactMatchedTopLevelKey(t *testing.T) {
 	t.Parallel()
 
 	r := newTestRedactor(t, nil, ShowNever)
-	out := r.Redact(map[string]any{"password": "hunter2", "host": "localhost"}, false) //nolint:goconst
+	out := r.Redact(map[string]any{"password": "hunter2", "host": localhost}, false) //nolint:goconst
 
 	testza.AssertEqual(t, redactMask, out["password"])
-	testza.AssertEqual(t, "localhost", out["host"])
+	testza.AssertEqual(t, localhost, out["host"])
 }
 
 func TestRedactNestedMapUnderMatchedKey(t *testing.T) {
@@ -149,10 +149,10 @@ func TestRedactAdditivePatternsExtend(t *testing.T) {
 	out := r.Redact(map[string]any{
 		"custom_field": "sensitive",
 		"password":     "hunter2",
-		"host":         "localhost",
+		"host":         localhost,
 	}, false)
 
 	testza.AssertEqual(t, redactMask, out["custom_field"])
 	testza.AssertEqual(t, redactMask, out["password"])
-	testza.AssertEqual(t, "localhost", out["host"])
+	testza.AssertEqual(t, localhost, out["host"])
 }

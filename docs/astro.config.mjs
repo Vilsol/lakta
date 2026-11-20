@@ -105,7 +105,6 @@ export default defineConfig({
 					label: 'Guides',
 					items: [
 						{ label: 'Writing a Custom Module', slug: 'guides/custom-module' },
-						{ label: 'Config Passthrough', slug: 'guides/config-passthrough' },
 						{ label: 'Context-aware Logging', slug: 'guides/context-logging' },
 						{ label: 'Testing with testkit', slug: 'guides/testing' },
 						{ label: 'Generating Config Docs', slug: 'guides/config-docgen' },

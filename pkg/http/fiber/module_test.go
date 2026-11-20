@@ -29,8 +29,10 @@ func TestFiberModule_StartBindFailure(t *testing.T) {
 	port := uint16(tcpAddr.Port) //nolint:gosec // OS-assigned ephemeral port fits uint16
 
 	m := fiberserver.NewModule(
-		fiberserver.WithHost("127.0.0.1"),
-		fiberserver.WithPort(port),
+		func(c *fiberserver.Config) {
+			c.Host = loopbackHost
+			c.Port = port
+		},
 	)
 
 	rh := testkit.NewRuntimeHarness(t, m)
@@ -44,8 +46,10 @@ func TestFiberModule_Listens(t *testing.T) {
 	t.Parallel()
 
 	m := fiberserver.NewModule(
-		fiberserver.WithHost("127.0.0.1"),
-		fiberserver.WithPort(0),
+		func(c *fiberserver.Config) {
+			c.Host = loopbackHost
+			c.Port = 0
+		},
 		fiberserver.WithRouter(func(app *fiber.App) {
 			app.Get("/ping", func(c fiber.Ctx) error {
 				return c.SendString("pong")
@@ -64,8 +68,10 @@ func TestFiberModule_ServesRoute(t *testing.T) {
 	t.Parallel()
 
 	m := fiberserver.NewModule(
-		fiberserver.WithHost("127.0.0.1"),
-		fiberserver.WithPort(0),
+		func(c *fiberserver.Config) {
+			c.Host = loopbackHost
+			c.Port = 0
+		},
 		fiberserver.WithRouter(func(app *fiber.App) {
 			app.Get("/ping", func(c fiber.Ctx) error {
 				return c.SendString("pong")
@@ -91,11 +97,13 @@ func TestFiberModule_ServesRoute(t *testing.T) {
 func TestFiberModule_HealthPath(t *testing.T) {
 	t.Parallel()
 
-	healthM := health.NewModule(health.WithComponentName("test"))
+	healthM := health.NewModule(func(c *health.Config) { c.ComponentName = "test" })
 	fiberM := fiberserver.NewModule(
-		fiberserver.WithHost("127.0.0.1"),
-		fiberserver.WithPort(0),
-		fiberserver.WithHealthPath("/health"),
+		func(c *fiberserver.Config) {
+			c.Host = loopbackHost
+			c.Port = 0
+			c.HealthPath = "/health"
+		},
 	)
 
 	// health must init before fiber so *health.Health is in DI when fiber.Start runs
@@ -114,9 +122,11 @@ func TestFiberModule_HealthPathWithoutHealthFailsStart(t *testing.T) {
 	t.Parallel()
 
 	m := fiberserver.NewModule(
-		fiberserver.WithHost("127.0.0.1"),
-		fiberserver.WithPort(0),
-		fiberserver.WithHealthPath("/health"),
+		func(c *fiberserver.Config) {
+			c.Host = loopbackHost
+			c.Port = 0
+			c.HealthPath = "/health"
+		},
 	)
 
 	err := testkit.NewRuntimeHarness(t, m).Shutdown()
@@ -147,8 +157,10 @@ func TestFiberModule_TwoInstancesShareRoutesRegistry(t *testing.T) {
 	newInstance := func(name, path string) *fiberserver.Module {
 		return fiberserver.NewModule(
 			fiberserver.WithName(name),
-			fiberserver.WithHost("127.0.0.1"),
-			fiberserver.WithPort(0),
+			func(c *fiberserver.Config) {
+				c.Host = loopbackHost
+				c.Port = 0
+			},
 			fiberserver.WithRouter(func(app *fiber.App) {
 				app.Get(path, func(c fiber.Ctx) error { return c.SendString(name) })
 			}),
@@ -205,8 +217,10 @@ func TestFiberModule_RouterReceivesDependencies(t *testing.T) {
 	var order []string
 
 	m := fiberserver.NewModule(
-		fiberserver.WithHost("127.0.0.1"),
-		fiberserver.WithPort(0),
+		func(c *fiberserver.Config) {
+			c.Host = loopbackHost
+			c.Port = 0
+		},
 		fiberserver.WithRouter(func(app *fiber.App, g *greeting) {
 			order = append(order, "deps")
 			app.Get("/deps", func(c fiber.Ctx) error { return c.SendString(g.msg) })

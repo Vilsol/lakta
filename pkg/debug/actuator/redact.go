@@ -52,10 +52,6 @@ func NewRedactor(additive []string, showValues string) (*Redactor, error) {
 		return nil, oops.Wrapf(err, "failed to compile redaction patterns")
 	}
 
-	if showValues == "" {
-		showValues = ShowNever
-	}
-
 	return &Redactor{keyRe: re, showValues: showValues}, nil
 }
 
@@ -128,8 +124,8 @@ func (r *Redactor) redactValue(s string) string {
 	return s
 }
 
-// isPassthroughKey reports whether a key names a config.Passthrough (,remain)
-// subtree, redacted wholesale because its shape is unknown.
+// isPassthroughKey reports whether a key names a raw (,remain) subtree,
+// redacted wholesale because its shape is unknown.
 func isPassthroughKey(key string) bool {
 	return strings.EqualFold(key, "raw")
 }

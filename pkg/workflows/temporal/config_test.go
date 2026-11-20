@@ -35,10 +35,12 @@ func TestConfig_UnmarshalKoanf(t *testing.T) {
 	testza.AssertTrue(t, cfg.Insecure)
 }
 
+func insecure(c *pkgtemporal.Config) { c.Insecure = true }
+
 func TestConfig_GetCredentials_Insecure(t *testing.T) {
 	t.Parallel()
 
-	cfg := pkgtemporal.NewConfig(pkgtemporal.WithInsecure(true))
+	cfg := pkgtemporal.NewConfig(insecure)
 	testza.AssertNotNil(t, cfg.GetCredentials())
 }
 
@@ -65,7 +67,7 @@ func TestConfig_GetCredentials_ExplicitOverridesInsecure(t *testing.T) {
 	t.Parallel()
 
 	tlsCreds := credentials.NewClientTLSFromCert(nil, "")
-	cfg := pkgtemporal.NewConfig(pkgtemporal.WithInsecure(true))
+	cfg := pkgtemporal.NewConfig(insecure)
 	cfg.Credentials = tlsCreds
 
 	testza.AssertEqual(t, tlsCreds, cfg.GetCredentials())
@@ -74,7 +76,7 @@ func TestConfig_GetCredentials_ExplicitOverridesInsecure(t *testing.T) {
 func TestConfig_DialOptions_Insecure(t *testing.T) {
 	t.Parallel()
 
-	insecureCfg := pkgtemporal.NewConfig(pkgtemporal.WithInsecure(true))
+	insecureCfg := pkgtemporal.NewConfig(insecure)
 	defaultCfg := pkgtemporal.NewDefaultConfig()
 
 	// Insecure adds transport credentials; default (nil creds) does not.
@@ -98,11 +100,11 @@ func TestConfig_DialOptions_TLS(t *testing.T) {
 func TestConfig_ClientOptions(t *testing.T) {
 	t.Parallel()
 
-	cfg := pkgtemporal.NewConfig(
-		pkgtemporal.WithTarget("temporal:7233"),
-		pkgtemporal.WithNamespace("ns1"),
-		pkgtemporal.WithInsecure(true),
-	)
+	cfg := pkgtemporal.NewConfig(func(c *pkgtemporal.Config) {
+		c.Target = "temporal:7233"
+		c.Namespace = "ns1"
+		c.Insecure = true
+	})
 
 	logger := log.NewStructuredLogger(slog.New(slog.DiscardHandler))
 	interceptors := []interceptor.ClientInterceptor{}
@@ -133,10 +135,12 @@ func TestConfig_WithOptions(t *testing.T) {
 
 	cfg := pkgtemporal.NewConfig(
 		pkgtemporal.WithName("custom"),
-		pkgtemporal.WithTarget("host:1234"),
-		pkgtemporal.WithTaskQueue("queue"),
-		pkgtemporal.WithNamespace("ns"),
-		pkgtemporal.WithInsecure(true),
+		func(c *pkgtemporal.Config) {
+			c.Target = "host:1234"
+			c.TaskQueue = "queue"
+			c.Namespace = "ns"
+			c.Insecure = true
+		},
 	)
 
 	testza.AssertEqual(t, "custom", cfg.Name)

@@ -2,6 +2,7 @@ package tint
 
 import (
 	"testing"
+	"time"
 
 	"github.com/MarvinJWendt/testza"
 	"github.com/Vilsol/lakta/pkg/lakta"
@@ -18,28 +19,15 @@ var (
 func TestTintModule_LoadsTimeFormatFromKoanf(t *testing.T) {
 	t.Parallel()
 
-	k := koanf.New(".")
-	testza.AssertNil(t, k.Load(testkit.MapProvider(map[string]any{
-		"modules": map[string]any{
-			"logging": map[string]any{
-				"tint": map[string]any{
-					"default": map[string]any{
-						"time_format": "15:04:05",
-					},
-				},
-			},
-		},
-	}), nil))
-
 	m := NewModule()
-	testza.AssertNil(t, m.LoadConfig(k))
+	testza.AssertNil(t, m.LoadConfig(tintKoanf(t, map[string]any{keyTimeFormat: "15:04:05"})))
 	testza.AssertEqual(t, "15:04:05", m.config.TimeFormat)
 }
 
-func TestWithTimeFormat_SetsConfig(t *testing.T) {
+func TestNewConfig_OptionSetsTimeFormat(t *testing.T) {
 	t.Parallel()
 
-	cfg := NewConfig(WithTimeFormat("15:04"))
+	cfg := NewConfig(func(c *Config) { c.TimeFormat = "15:04" })
 	testza.AssertEqual(t, "15:04", cfg.TimeFormat)
 }
 
@@ -48,7 +36,43 @@ func TestNewDefaultConfig_Defaults(t *testing.T) {
 
 	cfg := NewDefaultConfig()
 	testza.AssertNotNil(t, cfg.Writer)
-	testza.AssertNotEqual(t, "", cfg.TimeFormat)
+	testza.AssertEqual(t, time.RFC3339, cfg.TimeFormat)
+}
+
+const keyTimeFormat = "time_format"
+
+func tintKoanf(t *testing.T, section map[string]any) *koanf.Koanf {
+	t.Helper()
+
+	k := koanf.New(".")
+	testza.AssertNil(t, k.Load(testkit.MapProvider(map[string]any{
+		"modules": map[string]any{
+			"logging": map[string]any{
+				"tint": map[string]any{"default": section},
+			},
+		},
+	}), nil))
+
+	return k
+}
+
+func TestLoadConfig_UnknownKeyFails(t *testing.T) {
+	t.Parallel()
+
+	err := NewModule().LoadConfig(tintKoanf(t, map[string]any{"timeformat": time.Kitchen}))
+	testza.AssertNotNil(t, err)
+	testza.AssertContains(t, err.Error(), "modules.logging.tint.default.timeformat")
+}
+
+// An empty time_format is not replaced by the default: it selects tint's own layout.
+func TestLoadConfig_TimeFormatCanBeEmptied(t *testing.T) {
+	t.Parallel()
+
+	m := NewModule()
+	testza.AssertNil(t, m.LoadConfig(tintKoanf(t, map[string]any{keyTimeFormat: ""})))
+	testza.AssertEqual(t, "", m.config.TimeFormat)
+	testza.AssertEqual(t, "", m.config.TintOptions().TimeFormat)
+	testza.AssertNil(t, m.ValidateConfig())
 }
 
 func TestTintOptions_Level(t *testing.T) {

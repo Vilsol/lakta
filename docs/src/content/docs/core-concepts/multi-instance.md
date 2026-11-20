@@ -138,12 +138,12 @@ This is what two unnamed pgx modules produce. It also covers two different modul
 
 ## Modules that own process-wide state
 
-`otel` sets the global OpenTelemetry providers, propagator and error handler, and `logging/slog` calls `slog.SetDefault`. Both have a `global` config key (default `true`) and a `WithGlobal(bool)` option. With `global: false` an instance registers its values in DI and leaves the process-wide state alone.
+`otel` sets the global OpenTelemetry providers, propagator and error handler, and `logging/slog` calls `slog.SetDefault`. Both have a `global` config key (default `true`). With `global: false` an instance registers its values in DI and leaves the process-wide state alone.
 
 Only one instance of each module may claim it. When two do, the second one's `Init` fails with an error that names both instances:
 
 ```
-otel instances "default" and "audit" both claim the process-wide OpenTelemetry globals: set `global: false` (or WithGlobal(false)) on one of them
+otel instances "default" and "audit" both claim the process-wide OpenTelemetry globals: set `global: false` on one of them
 ```
 
 ```yaml

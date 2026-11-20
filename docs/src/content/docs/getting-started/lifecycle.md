@@ -60,16 +60,18 @@ Modules are initialized one at a time in the resolved order. By the time a modul
 
 For each module the runtime:
 
-1. calls `LoadConfig` if the module implements `Configurable`;
+1. calls `LoadConfig` if the module implements `Configurable` and its config block exists, then validates the resulting config (`required` and `enum` tags, `Validate()` methods). A module that reports `Enabled() == false` is not validated;
 2. skips the module if it implements `Enabled()` and reports `false`. A disabled module is not initialized, started or shut down, and is reported with state `disabled`;
 3. checks that every required dependency has actually been registered. If the providing module is disabled, returned nil for the type, or registers it later in `Start`, startup fails with an error naming both modules;
 4. calls `Init` with its parameters resolved from DI and registers the results (minus a trailing `error`) under the module's instance name. A nil result is not registered.
+
+A configuration problem in step 1 (an unknown key, a missing required value, a value outside its allowed set) does not end the pass at once. No further module is initialized, but the remaining modules still have their config loaded and validated, so startup fails with one error that lists every problem. See [Configuration](/lakta/core-concepts/configuration/#checks-at-startup).
 
 ### 3. Logger injection
 
 After all inits succeed, the runtime retrieves `*slog.Logger` from DI and injects it into the context. All subsequent logging goes through this logger.
 
-Hot-reload callbacks are also wired here for any `HotReloadable` modules.
+Hot-reload callbacks are also wired here for any `HotReloadable` modules. Only settings marked reloadable are applied by a reload; see [Reloadable settings](/lakta/core-concepts/configuration/#reloadable-settings).
 
 ### 4. StartAsync (concurrent)
 

@@ -17,8 +17,7 @@ var (
 func TestNewPoolConfig_AppliesPoolDefaults(t *testing.T) {
 	t.Parallel()
 
-	c := NewConfig(WithDSN("postgres://u:p@localhost:5432/db"))
-	c.logLevelParsed = c.ParseLogLevel()
+	c := NewConfig(func(c *Config) { c.DSN = testDSN })
 
 	pc, err := c.NewPoolConfig()
 	testza.AssertNoError(t, err)
@@ -32,8 +31,10 @@ func TestNewPoolConfig_AppliesPoolDefaults(t *testing.T) {
 func TestNewPoolConfig_StatementTimeoutDisabledWhenZero(t *testing.T) {
 	t.Parallel()
 
-	c := NewConfig(WithDSN("postgres://u:p@localhost:5432/db"), WithStatementTimeout(0))
-	c.logLevelParsed = c.ParseLogLevel()
+	c := NewConfig(func(c *Config) {
+		c.DSN = testDSN
+		c.StatementTimeout = 0
+	})
 
 	pc, err := c.NewPoolConfig()
 	testza.AssertNoError(t, err)
@@ -45,8 +46,10 @@ func TestNewPoolConfig_StatementTimeoutDisabledWhenZero(t *testing.T) {
 func TestNewPoolConfig_StatementTimeoutCustomValue(t *testing.T) {
 	t.Parallel()
 
-	c := NewConfig(WithDSN("postgres://u:p@localhost:5432/db"), WithStatementTimeout(5*time.Second))
-	c.logLevelParsed = c.ParseLogLevel()
+	c := NewConfig(func(c *Config) {
+		c.DSN = testDSN
+		c.StatementTimeout = 5 * time.Second
+	})
 
 	pc, err := c.NewPoolConfig()
 	testza.AssertNoError(t, err)

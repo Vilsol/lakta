@@ -91,7 +91,9 @@ func (e *env) client(t *testing.T, opts ...connectclient.Option) *connectclient.
 	t.Helper()
 	caller := e.api.Issue("caller")
 	opts = append([]connectclient.Option{
-		connectclient.WithBaseURL(e.server.URL),
+		func(c *connectclient.Config) {
+			c.BaseURL = e.server.URL
+		},
 		connectclient.WithTLSProvider(func(context.Context) (*tls.Config, error) {
 			return caller.ClientTLS(e.api.ID("server")), nil
 		}),
@@ -189,7 +191,7 @@ func TestPropagatesRequestIDAndVerifiedClientIP(t *testing.T) {
 func TestDeadlineCappedAtMax(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t, "server")
-	testza.AssertNil(t, call(connectclient.WithToken(t.Context(), "t"), e.client(t, connectclient.WithMaxDeadline(2*time.Second))))
+	testza.AssertNil(t, call(connectclient.WithToken(t.Context(), "t"), e.client(t, func(c *connectclient.Config) { c.MaxDeadline = 2 * time.Second })))
 
 	ms, err := strconv.Atoi(e.down.last().Get("Connect-Timeout-Ms"))
 	testza.AssertNil(t, err)
@@ -222,17 +224,19 @@ func TestImpostorServerRejected(t *testing.T) {
 func TestInit_TLSProviderRequiresHTTPS(t *testing.T) {
 	t.Parallel()
 	m := connectclient.NewModule(
-		connectclient.WithBaseURL("http://dbsvc.errs.svc:8080"),
+		func(c *connectclient.Config) {
+			c.BaseURL = "http://dbsvc.errs.svc:8080"
+		},
 		connectclient.WithTLSProvider(func(context.Context) (*tls.Config, error) { return &tls.Config{MinVersion: tls.VersionTLS12}, nil }),
 	)
-	testza.AssertNotNil(t, lakta.InitModule(testkit.NewHarness(t).Ctx(), m), "a bearer token must never go out over plain HTTP")
+	testza.AssertNotNil(t, m.ValidateConfig(), "a bearer token must never go out over plain HTTP")
 }
 
 func TestInit_ProductionRequiresTLS(t *testing.T) {
 	t.Parallel()
 	h := testkit.NewHarness(t)
 	lakta.ProvideValue(h.Ctx(), config.Profile("prod"))
-	m := connectclient.NewModule(connectclient.WithBaseURL("https://dbsvc.errs.svc:8080"))
+	m := connectclient.NewModule(func(c *connectclient.Config) { c.BaseURL = "https://dbsvc.errs.svc:8080" })
 	testza.AssertNotNil(t, lakta.InitModule(h.Ctx(), m))
 }
 
@@ -254,7 +258,9 @@ func TestAsService_TokenEndpointHangBounded(t *testing.T) {
 	testza.AssertNil(t, os.WriteFile(secretFile, []byte("s3cret"), 0o600))
 	c := e.client(t,
 		connectclient.WithClientCredentials(tokenSrv.URL, "tmplsvc", secretFile),
-		connectclient.WithTokenTimeout(200*time.Millisecond),
+		func(c *connectclient.Config) {
+			c.TokenTimeout = 200 * time.Millisecond
+		},
 	)
 
 	done := make(chan error, 1)
@@ -298,7 +304,7 @@ func TestStream_DownstreamErrorNotPassedThrough(t *testing.T) {
 func TestStream_DeadlineCappedAtMax(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t, "server")
-	testza.AssertNil(t, callStream(connectclient.WithToken(t.Context(), "t"), e.client(t, connectclient.WithMaxDeadline(2*time.Second))))
+	testza.AssertNil(t, callStream(connectclient.WithToken(t.Context(), "t"), e.client(t, func(c *connectclient.Config) { c.MaxDeadline = 2 * time.Second })))
 
 	ms, err := strconv.Atoi(e.down.last().Get("Connect-Timeout-Ms"))
 	testza.AssertNil(t, err)
@@ -308,8 +314,8 @@ func TestStream_DeadlineCappedAtMax(t *testing.T) {
 func TestTwoInstances_ResolveByName(t *testing.T) {
 	t.Parallel()
 
-	users := connectclient.NewModule(connectclient.WithName("users"), connectclient.WithBaseURL("http://users.test"))
-	billing := connectclient.NewModule(connectclient.WithName("billing"), connectclient.WithBaseURL("http://billing.test"))
+	users := connectclient.NewModule(connectclient.WithName("users"), func(c *connectclient.Config) { c.BaseURL = "http://users.test" })
+	billing := connectclient.NewModule(connectclient.WithName("billing"), func(c *connectclient.Config) { c.BaseURL = "http://billing.test" })
 
 	h := testkit.NewHarness(t)
 	lakta.ProvideValue(h.Ctx(), config.Profile("test"))

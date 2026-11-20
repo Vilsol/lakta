@@ -28,3 +28,26 @@ func TestNewConfig_Defaults(t *testing.T) {
 	testza.AssertEqual(t, "default", cfg.Name)
 	testza.AssertEqual(t, defaultBufferSize, cfg.BufferSize)
 }
+
+func TestLoadConfig_UnknownKeyNamed(t *testing.T) {
+	t.Parallel()
+	k := koanf.New(".")
+	testza.AssertNoError(t, k.Load(confmap.Provider(map[string]any{
+		"modules.events.bus.default.buffer": 7,
+	}, "."), nil))
+
+	err := NewModule().LoadConfig(k)
+	testza.AssertNotNil(t, err)
+	testza.AssertContains(t, err.Error(), "modules.events.bus.default.buffer")
+}
+
+func TestValidateConfig_BufferSizeAtLeastOne(t *testing.T) {
+	t.Parallel()
+	testza.AssertNoError(t, NewModule().ValidateConfig())
+
+	for _, size := range []int{0, -1} {
+		err := NewModule(func(c *Config) { c.BufferSize = size }).ValidateConfig()
+		testza.AssertNotNil(t, err)
+		testza.AssertContains(t, err.Error(), "modules.events.bus.default: buffer_size must be at least 1")
+	}
+}

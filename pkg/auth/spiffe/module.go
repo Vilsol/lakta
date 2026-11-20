@@ -34,12 +34,9 @@ func NewModule(options ...Option) *Module {
 // Source returns the module's SVID source (nil before Init).
 func (m *Module) Source() *Source { return m.source }
 
-// Init validates config, provides the *Source and starts connecting to the
+// Init provides the *Source and starts connecting to the
 // agent in the background.
 func (m *Module) Init(ctx context.Context, profile lakta.Optional[config.Profile], h lakta.Optional[*health.Health]) (*Source, error) {
-	if m.config.SocketPath == "" {
-		return nil, oops.Errorf("spiffe: socket_path is required")
-	}
 	td, err := spiffeid.TrustDomainFromString(m.config.TrustDomain)
 	if err != nil {
 		return nil, oops.Wrapf(err, "spiffe: invalid trust_domain %q", m.config.TrustDomain)

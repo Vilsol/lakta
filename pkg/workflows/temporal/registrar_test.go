@@ -25,8 +25,10 @@ func (a *activities) register(w worker.Worker) { a.workers = append(a.workers, w
 
 func newRegistrarModule(options ...pkgtemporal.Option) *pkgtemporal.Module {
 	return pkgtemporal.NewModule(append([]pkgtemporal.Option{
-		pkgtemporal.WithTarget("127.0.0.1:1"),
-		pkgtemporal.WithTaskQueue("q"),
+		func(c *pkgtemporal.Config) {
+			c.Target = "127.0.0.1:1"
+			c.TaskQueue = "q"
+		},
 	}, options...)...)
 }
 

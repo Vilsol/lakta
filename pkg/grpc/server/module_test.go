@@ -29,8 +29,10 @@ func TestGRPCServerModule_Listens(t *testing.T) {
 	t.Parallel()
 
 	m := grpcserver.NewModule(
-		grpcserver.WithHost("127.0.0.1"),
-		grpcserver.WithPort(0),
+		func(c *grpcserver.Config) {
+			c.Host = loopbackHost
+			c.Port = 0
+		},
 	)
 
 	testkit.NewRuntimeHarness(t, m)
@@ -45,9 +47,11 @@ func TestGRPCServerModule_HealthCheck_NoHealth(t *testing.T) {
 
 	// Without a health.Module in DI, the health endpoint returns NOT_SERVING.
 	m := grpcserver.NewModule(
-		grpcserver.WithHost("127.0.0.1"),
-		grpcserver.WithPort(0),
-		grpcserver.WithHealthCheck(true),
+		func(c *grpcserver.Config) {
+			c.Host = loopbackHost
+			c.Port = 0
+			c.HealthCheck = true
+		},
 	)
 
 	testkit.NewRuntimeHarness(t, m)
@@ -69,9 +73,11 @@ func TestGRPCServerModule_HealthCheck_WithHealth(t *testing.T) {
 	// With a health.Module in DI, the health endpoint returns SERVING.
 	healthM := health.NewModule()
 	serverM := grpcserver.NewModule(
-		grpcserver.WithHost("127.0.0.1"),
-		grpcserver.WithPort(0),
-		grpcserver.WithHealthCheck(true),
+		func(c *grpcserver.Config) {
+			c.Host = loopbackHost
+			c.Port = 0
+			c.HealthCheck = true
+		},
 	)
 
 	testkit.NewRuntimeHarness(t, healthM, serverM)
@@ -119,8 +125,10 @@ func TestGRPCServerModule_StartBindFailure(t *testing.T) {
 	port := uint16(tcpAddr.Port) //nolint:gosec // OS-assigned ephemeral port fits uint16
 
 	m := grpcserver.NewModule(
-		grpcserver.WithHost("127.0.0.1"),
-		grpcserver.WithPort(port),
+		func(c *grpcserver.Config) {
+			c.Host = loopbackHost
+			c.Port = port
+		},
 	)
 
 	rh := testkit.NewRuntimeHarness(t, m)
@@ -134,8 +142,10 @@ func TestGRPCServerModule_PanicRecovery(t *testing.T) {
 	t.Parallel()
 
 	m := grpcserver.NewModule(
-		grpcserver.WithHost("127.0.0.1"),
-		grpcserver.WithPort(0),
+		func(c *grpcserver.Config) {
+			c.Host = loopbackHost
+			c.Port = 0
+		},
 		grpcserver.WithService(&healthpb.Health_ServiceDesc, panicHealthServer{}),
 	)
 

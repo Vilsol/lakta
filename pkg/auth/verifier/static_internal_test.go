@@ -20,13 +20,12 @@ const staticSecret = "dev-only-super-secret-value" //nolint:gosec // test-only f
 // registryWithStatic wires one JWKS issuer plus an isolated HS256 static path.
 func registryWithStatic(t *testing.T, jwksURL, secret string) *Registry {
 	t.Helper()
-	issuers, err := buildIssuers(context.Background(), []IssuerConfig{{
+	issuers := buildIssuers(context.Background(), []IssuerConfig{{
 		Issuer:     testIssuer,
 		Audience:   []string{testAudience},
 		JWKSURL:    jwksURL,
 		Algorithms: []string{algRS256},
 	}})
-	testza.AssertNoError(t, err)
 	r := &Registry{}
 	r.state.Store(&registryState{
 		issuers:    issuers,
@@ -94,7 +93,7 @@ func TestInit_StaticProfileGate_PermittedProfile(t *testing.T) {
 	h := testkit.NewHarness(t)
 
 	m := NewModule(WithName("default"))
-	m.config.StaticKey = &StaticKey{Secret: staticSecret, Profiles: []string{"dev", "local", "test"}}
+	m.config.StaticKey.Secret = staticSecret
 
 	err := lakta.InitModule(h.Ctx(), m)
 	testza.AssertNoError(t, err)
@@ -107,7 +106,7 @@ func TestInit_StaticProfileGate_UnsetProfileRefused(t *testing.T) {
 	h := testkit.NewHarness(t)
 
 	m := NewModule(WithName("default"))
-	m.config.StaticKey = &StaticKey{Secret: staticSecret}
+	m.config.StaticKey.Secret = staticSecret
 
 	err := lakta.InitModule(h.Ctx(), m)
 	testza.AssertNotNil(t, err)
@@ -118,7 +117,7 @@ func TestInit_StaticProfileGate_OutsideAllowlistRefused(t *testing.T) {
 	h := testkit.NewHarness(t)
 
 	m := NewModule(WithName("default"))
-	m.config.StaticKey = &StaticKey{Secret: staticSecret} // defaults to [dev,local,test]
+	m.config.StaticKey.Secret = staticSecret // profiles default to [dev,local,test]
 
 	err := lakta.InitModule(h.Ctx(), m)
 	testza.AssertNotNil(t, err)

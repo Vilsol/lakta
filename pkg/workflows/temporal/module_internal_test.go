@@ -40,6 +40,14 @@ func eventually(t *testing.T, cond func() bool) {
 	t.Fatal("condition not met within 5s")
 }
 
+// unreachable points the module at an address nothing listens on.
+func unreachable(c *Config) {
+	c.Target = "127.0.0.1:1"
+	c.TaskQueue = "q"
+}
+
+func disabled(c *Config) { c.Enabled = false }
+
 func TestModule_Provides_ClientType(t *testing.T) {
 	t.Parallel()
 	testza.AssertEqual(t, []reflect.Type{reflect.TypeFor[client.Client]()}, NewModule().Provides())
@@ -48,7 +56,7 @@ func TestModule_Provides_ClientType(t *testing.T) {
 func TestInit_DoesNotDial(t *testing.T) {
 	t.Parallel()
 	h := testkit.NewHarness(t)
-	m := NewModule(WithTarget("127.0.0.1:1"), WithTaskQueue("q"))
+	m := NewModule(unreachable)
 
 	start := time.Now()
 	testza.AssertNil(t, lakta.InitModule(h.Ctx(), m))
@@ -60,7 +68,7 @@ func TestInit_DoesNotDial(t *testing.T) {
 func TestInit_RegistrarErrorFails(t *testing.T) {
 	t.Parallel()
 	h := testkit.NewHarness(t)
-	m := NewModule(WithTarget("127.0.0.1:1"), WithTaskQueue("q"), WithRegistrar(func(context.Context, worker.Worker) error {
+	m := NewModule(unreachable, WithRegistrar(func(context.Context, worker.Worker) error {
 		return errors.New("bad registration")
 	}))
 	testza.AssertNotNil(t, lakta.InitModule(h.Ctx(), m))
@@ -69,7 +77,7 @@ func TestInit_RegistrarErrorFails(t *testing.T) {
 func TestStart_RetriesUntilWorkerStartsThenReadyFollowsHealth(t *testing.T) {
 	t.Parallel()
 	h := testkit.NewHarness(t)
-	m := NewModule(WithTarget("127.0.0.1:1"), WithTaskQueue("q"), withHealthInterval(20*time.Millisecond), withBackoff(10*time.Millisecond))
+	m := NewModule(unreachable, withHealthInterval(20*time.Millisecond), withBackoff(10*time.Millisecond))
 	testza.AssertNil(t, lakta.InitModule(h.Ctx(), m))
 
 	var attempts atomic.Int32
@@ -111,7 +119,7 @@ func TestStart_RetriesUntilWorkerStartsThenReadyFollowsHealth(t *testing.T) {
 func TestStart_DisabledBlocksUntilCancelled(t *testing.T) {
 	t.Parallel()
 	h := testkit.NewHarness(t)
-	m := NewModule(WithEnabled(false))
+	m := NewModule(disabled)
 	testza.AssertNil(t, lakta.InitModule(h.Ctx(), m))
 
 	ctx, cancel := context.WithCancel(h.Ctx())
@@ -131,7 +139,7 @@ func TestStart_DisabledBlocksUntilCancelled(t *testing.T) {
 func TestShutdown_WithoutStartDoesNotHang(t *testing.T) {
 	t.Parallel()
 	h := testkit.NewHarness(t)
-	m := NewModule(WithTarget("127.0.0.1:1"), WithTaskQueue("q"))
+	m := NewModule(unreachable)
 	testza.AssertNil(t, lakta.InitModule(h.Ctx(), m))
 
 	start := time.Now()
@@ -142,7 +150,7 @@ func TestShutdown_WithoutStartDoesNotHang(t *testing.T) {
 func TestStart_FatalWorkerErrorMakesNotReadyAndRestarts(t *testing.T) {
 	t.Parallel()
 	h := testkit.NewHarness(t)
-	m := NewModule(WithTarget("127.0.0.1:1"), WithTaskQueue("q"), withHealthInterval(20*time.Millisecond), withBackoff(10*time.Millisecond))
+	m := NewModule(unreachable, withHealthInterval(20*time.Millisecond), withBackoff(10*time.Millisecond))
 	testza.AssertNil(t, lakta.InitModule(h.Ctx(), m))
 
 	var attempts atomic.Int32
@@ -177,7 +185,7 @@ func TestStart_FatalWorkerErrorMakesNotReadyAndRestarts(t *testing.T) {
 func TestInit_DisabledStillRegistersClient(t *testing.T) {
 	t.Parallel()
 	h := testkit.NewHarness(t)
-	m := NewModule(WithEnabled(false))
+	m := NewModule(disabled)
 	testza.AssertNil(t, lakta.InitModule(h.Ctx(), m))
 	t.Cleanup(func() { _ = m.Shutdown(context.Background()) })
 
@@ -193,7 +201,7 @@ func TestModule_TwoInstancesInOneRuntime(t *testing.T) {
 	defer cancel()
 
 	newInstance := func(name string) *Module {
-		m := NewModule(WithName(name), WithTarget("127.0.0.1:1"), WithTaskQueue("q"))
+		m := NewModule(WithName(name), unreachable)
 		m.startWorker = func(context.Context, func(error)) (stopper, error) { return &fakeWorker{}, nil }
 		m.checkHealth = func(context.Context) error { return nil }
 		return m

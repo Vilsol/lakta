@@ -30,8 +30,10 @@ func TestConnectModule_ValidationParity(t *testing.T) {
 	t.Parallel()
 
 	m := connectmod.NewModule(
-		connectmod.WithHost("127.0.0.1"),
-		connectmod.WithPort(0),
+		func(c *connectmod.Config) {
+			c.Host = loopbackHost
+			c.Port = 0
+		},
 		connectmod.WithService(func(_ context.Context, opts []connect.HandlerOption) (string, http.Handler) {
 			return testv1connect.NewValidateServiceHandler(validateServer{}, opts...)
 		}),
@@ -85,8 +87,10 @@ func TestConnectModule_PanicRecovery(t *testing.T) {
 	t.Parallel()
 
 	m := connectmod.NewModule(
-		connectmod.WithHost("127.0.0.1"),
-		connectmod.WithPort(0),
+		func(c *connectmod.Config) {
+			c.Host = loopbackHost
+			c.Port = 0
+		},
 		connectmod.WithService(func(_ context.Context, opts []connect.HandlerOption) (string, http.Handler) {
 			return testv1connect.NewEchoServiceHandler(panicEcho{}, opts...)
 		}),
@@ -121,8 +125,10 @@ func TestConnectModule_WithServiceDIResolution(t *testing.T) {
 	testkit.WithValue(h, &greeter{prefix: "Hi "})
 
 	m := connectmod.NewModule(
-		connectmod.WithHost("127.0.0.1"),
-		connectmod.WithPort(0),
+		func(c *connectmod.Config) {
+			c.Host = loopbackHost
+			c.Port = 0
+		},
 		connectmod.WithService(func(ctx context.Context, opts []connect.HandlerOption) (string, http.Handler) {
 			g, err := lakta.Invoke[*greeter](ctx)
 			if err != nil {
@@ -154,8 +160,10 @@ func TestConnectModule_WithHandlerMountsAsIs(t *testing.T) {
 	})
 
 	m := connectmod.NewModule(
-		connectmod.WithHost("127.0.0.1"),
-		connectmod.WithPort(0),
+		func(c *connectmod.Config) {
+			c.Host = loopbackHost
+			c.Port = 0
+		},
 		connectmod.WithHandler("/raw", raw),
 	)
 	testkit.NewRuntimeHarness(t, m)

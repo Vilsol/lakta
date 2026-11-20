@@ -10,7 +10,7 @@ import ModuleCodeOnly from '../../../components/ModuleCodeOnly.astro';
 
 ## Setup
 
-Pass routes via `WithRouter` and Fiber defaults via `WithDefaults`. No separate module needed.
+Pass routes via `WithRouter`. Server settings are config keys; a function literal sets a code default for one. No separate module needed.
 
 ```go compile=skip
 lakta.NewRuntime(
@@ -28,10 +28,10 @@ lakta.NewRuntime(
     ),
     lakta.Provide(newHandlers),
     fiberserver.NewModule(
-        fiberserver.WithDefaults(fiber.Config{
-            ReadTimeout:  30 * time.Second,
-            WriteTimeout: 30 * time.Second,
-        }),
+        func(c *fiberserver.Config) {
+            c.ReadTimeout = 10 * time.Second
+            c.WriteTimeout = 30 * time.Second
+        },
         fiberserver.WithRouter(registerRoutes),
     ),
 )
@@ -109,6 +109,43 @@ modules:
 ```
 
 Each fiber module needs its own instance name. Every instance declares the shared `*fiberserver.RoutesRegistry`, so two fiber modules with the same name (including two without `WithName`) fail validation before anything starts. The first instance to initialize provides the registry and the others add their routes to it.
+
+## Server settings
+
+The Fiber settings worth tuning per deployment are config keys of the module: the timeouts, `body_limit`, the buffer sizes, `app_name`, and the proxy settings (`proxy_header`, `trust_proxy`, `trust_proxy_config`, `enable_ip_validation`). They have defaults (30s read, 60s write and 120s idle timeout, a 4 MiB body limit) and are listed in the [reference](#configuration-reference) below.
+
+```yaml
+modules:
+  http:
+    fiber:
+      default:
+        read_timeout: 10s
+        write_timeout: 30s
+        body_limit: 10485760
+        proxy_header: "X-Forwarded-For"
+        trust_proxy: true
+        trust_proxy_config:
+          proxies: ["10.0.0.0/8"]
+          loopback: true
+```
+
+There is no passthrough of arbitrary `fiber.Config` fields: a key that is not in the reference is an unknown-key error at startup. Everything else in `fiber.Config` is set in code with `WithDefaults`:
+
+```go compile imports="time,github.com/Vilsol/lakta/pkg/http/fiber,github.com/gofiber/fiber/v3"
+fiberserver.NewModule(
+    fiberserver.WithDefaults(fiber.Config{
+        ServerHeader:  "orders",
+        StrictRouting: true,
+        ReadTimeout:   10 * time.Second,
+    }),
+)
+```
+
+- A setting with no config key (`ServerHeader`, `StrictRouting`) is used as given.
+- A setting that is also a config key (`ReadTimeout`) becomes that key's code default, so configuration can still override it. A zero value in the literal means "not set" and leaves the module's default in place.
+- The error handler and struct validator have their own options, `WithErrorHandler` and `WithStructValidator`, which win over `WithDefaults`.
+
+Validation rejects what Fiber would silently replace or ignore: `host` must be an IP address, `body_limit`, `read_buffer_size` and `write_buffer_size` must be positive, and every `trust_proxy_config.proxies` entry must be an IP address or CIDR range. A timeout of `0` means no limit (for `idle_timeout`, the read timeout is used).
 
 ## Health endpoint
 

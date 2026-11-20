@@ -99,10 +99,6 @@ func (m *Module) Init(
 	mp lakta.Optional[otelmetric.MeterProvider],
 	h lakta.Optional[*health.Health],
 ) error {
-	if m.config.Enabled && m.config.TaskQueue == "" {
-		return oops.Errorf("task queue is required in temporal configuration")
-	}
-
 	var tracerOptions opentelemetry.TracerOptions
 	if provider, ok := tp.Get(); ok {
 		tracerOptions.Tracer = provider.Tracer(tracerName)

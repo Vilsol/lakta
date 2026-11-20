@@ -36,12 +36,12 @@ All four types are always registered — a no-op provider stands in where the SD
 
 By default the module also sets the process-wide OpenTelemetry state: the global tracer, meter and logger providers, the propagator and the error handler. Instrumentation that is handed no provider reads these globals.
 
-`global: false` (or `otel.WithGlobal(false)`) leaves all of that untouched. The instance still registers its providers and registry in DI.
+`global: false` leaves all of that untouched. The instance still registers its providers and registry in DI.
 
 Only one instance in a runtime may claim the globals. A second one fails startup in its `Init`:
 
 ```
-otel instances "default" and "audit" both claim the process-wide OpenTelemetry globals: set `global: false` (or WithGlobal(false)) on one of them
+otel instances "default" and "audit" both claim the process-wide OpenTelemetry globals: set `global: false` on one of them
 ```
 
 ```yaml
@@ -83,6 +83,17 @@ modules:
       default:
         exporters: { traces: otlp, metrics: none, logs: none }
 ```
+
+## Validation
+
+The value sets and ranges are checked at startup, and a violation is a configuration error:
+
+- `protocol` is `grpc` (the default), `http/protobuf` or `http/json`. `http/json` is accepted for parity with `OTEL_EXPORTER_OTLP_PROTOCOL` and sent as `http/protobuf`.
+- `signals` entries and `exporters` keys are `traces`, `metrics` or `logs`; `exporters` values are `otlp` or `none`. An empty `signals` list enables no signal.
+- `sample_rate` is between `0` (never sample) and `1` (always sample, the default).
+- `metric_interval` (default `1m`) and `runtime_interval` (default `1s`) must be positive.
+
+With `enabled: false` the module is still initialized and registers no-op providers; its config is validated all the same.
 
 ## Configuration Reference
 

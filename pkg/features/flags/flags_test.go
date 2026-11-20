@@ -18,6 +18,8 @@ const prefix = "modules.features.flags.default.flags."
 
 const hello = "hello"
 
+const bye = "bye"
+
 func loadKoanf(t *testing.T, data map[string]any) *koanf.Koanf {
 	t.Helper()
 	k := koanf.New(".")
@@ -167,9 +169,39 @@ func TestModule_OnReloadSwapsValues(t *testing.T) {
 	t.Parallel()
 	ctx, f, m := setup(t, map[string]any{prefix + "banner_text": hello})
 
-	m.OnReload(loadKoanf(t, map[string]any{prefix + "banner_text": "bye"}))
+	m.OnReload(loadKoanf(t, map[string]any{prefix + "banner_text": bye}))
 
-	testza.AssertEqual(t, "bye", f.String(ctx, "banner_text", ""))
+	testza.AssertEqual(t, bye, f.String(ctx, "banner_text", ""))
+}
+
+func TestModule_OnReloadKeepsFlagsSetInCode(t *testing.T) {
+	t.Parallel()
+
+	const (
+		fromCode   = "from_code"
+		fromConfig = "from_config"
+	)
+
+	h := testkit.NewHarness(t)
+
+	m := flags.NewModule(func(c *flags.Config) {
+		c.Flags = map[string]any{fromCode: true, "banner_text": hello}
+	})
+	testza.AssertNoError(t, lakta.InitModule(h.Ctx(), m))
+
+	f, err := lakta.Invoke[*flags.Flags](h.Ctx())
+	testza.AssertNoError(t, err)
+
+	m.OnReload(loadKoanf(t, map[string]any{prefix + "banner_text": bye, prefix + fromConfig: true}))
+	testza.AssertTrue(t, f.Bool(h.Ctx(), fromCode, false))
+	testza.AssertTrue(t, f.Bool(h.Ctx(), fromConfig, false))
+	testza.AssertEqual(t, bye, f.String(h.Ctx(), "banner_text", ""))
+
+	// Removing the config values leaves what the code set, and only that.
+	m.OnReload(loadKoanf(t, map[string]any{}))
+	testza.AssertTrue(t, f.Bool(h.Ctx(), fromCode, false))
+	testza.AssertFalse(t, f.Bool(h.Ctx(), fromConfig, false))
+	testza.AssertEqual(t, hello, f.String(h.Ctx(), "banner_text", ""))
 }
 
 func TestModule_OnReloadParseFailureKeepsOldSnapshot(t *testing.T) {
@@ -177,7 +209,7 @@ func TestModule_OnReloadParseFailureKeepsOldSnapshot(t *testing.T) {
 	ctx, f, m := setup(t, map[string]any{prefix + "banner_text": hello})
 
 	m.OnReload(loadKoanf(t, map[string]any{
-		prefix + "banner_text": "bye",
+		prefix + "banner_text": bye,
 		prefix + "bad.value":   true,
 		prefix + "bad.rollout": 150,
 	}))
@@ -195,6 +227,17 @@ func TestModule_InitFailsOnInvalidRollout(t *testing.T) {
 	})))
 
 	testza.AssertNotNil(t, lakta.InitModule(h.Ctx(), m))
+
+	err := m.ValidateConfig()
+	testza.AssertNotNil(t, err)
+	testza.AssertContains(t, err.Error(), `modules.features.flags.default: flag "bad": rollout must be`)
+}
+
+func TestLoadConfig_UnknownKeyNamed(t *testing.T) {
+	t.Parallel()
+	err := flags.NewModule().LoadConfig(loadKoanf(t, map[string]any{"modules.features.flags.default.flag.dark_mode": true}))
+	testza.AssertNotNil(t, err)
+	testza.AssertContains(t, err.Error(), "modules.features.flags.default.flag")
 }
 
 func TestModule_InitFailsOnObjectWithoutValue(t *testing.T) {

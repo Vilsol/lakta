@@ -14,6 +14,7 @@ import (
 
 const (
 	hedgeDelayKey        = "p.hedge.delay"
+	hedgeDelay           = "40ms"
 	hedgeMaxHedgesKey    = "p.hedge.max_hedges"
 	alMinKey             = "p.adaptive_limiter.min"
 	alMaxKey             = "p.adaptive_limiter.max"
@@ -40,7 +41,7 @@ func TestPolicyBuild_LoadShedValidation(t *testing.T) {
 	}{
 		{
 			name: "hedge happy path",
-			data: map[string]any{hedgeDelayKey: "40ms", hedgeMaxHedgesKey: 2},
+			data: map[string]any{hedgeDelayKey: hedgeDelay, hedgeMaxHedgesKey: 2},
 		},
 		{
 			name:    "hedge zero delay rejected",
@@ -49,7 +50,7 @@ func TestPolicyBuild_LoadShedValidation(t *testing.T) {
 		},
 		{
 			name:    "hedge negative max_hedges rejected",
-			data:    map[string]any{hedgeDelayKey: "40ms", hedgeMaxHedgesKey: -1},
+			data:    map[string]any{hedgeDelayKey: hedgeDelay, hedgeMaxHedgesKey: -1},
 			wantErr: true,
 		},
 		{

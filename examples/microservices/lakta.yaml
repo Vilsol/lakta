@@ -5,9 +5,11 @@ modules:
         service_name: "microservices-demo"
 
   logging:
-    tint:
+    slog:
       default:
         level: "debug"
+    tint:
+      default:
         time_format: "2006-01-02T15:04:05.000Z07:00"
 
   health:

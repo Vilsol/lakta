@@ -73,8 +73,10 @@ func TestWithAuthorizer_NilWithRequiredSlotsFailsInit(t *testing.T) {
 	t.Parallel()
 
 	m := connectmod.NewModule(
-		connectmod.WithHost("127.0.0.1"),
-		connectmod.WithPort(0),
+		func(c *connectmod.Config) {
+			c.Host = "127.0.0.1"
+			c.Port = 0
+		},
 		authconnect.WithAuthorizer(nil),
 		connectmod.WithRequiredSlots(connectmod.SlotAuth, connectmod.SlotAuthz),
 	)

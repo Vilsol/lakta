@@ -19,8 +19,10 @@ import (
 )
 
 const (
-	prefix    = "modules.workers.scheduler.default.jobs."
-	everyHour = "@every 1h"
+	prefix     = "modules.workers.scheduler.default.jobs."
+	everyHour  = "@every 1h"
+	threeHours = "@every 3h"
+	keepJob    = "keep"
 )
 
 func setup(t *testing.T, data map[string]any, options ...scheduler.Option) (*scheduler.Scheduler, *scheduler.Module, *logSpy) {
@@ -143,7 +145,7 @@ func TestModule_HotReloadRewiresLiveJobs(t *testing.T) {
 	t.Parallel()
 	keepRan := make(chan struct{}, 1)
 	sched, m, _ := setup(t, map[string]any{prefix + "addme.enabled": false},
-		scheduler.WithJob("keep", everyHour, func(context.Context) error {
+		scheduler.WithJob(keepJob, everyHour, func(context.Context) error {
 			select {
 			case keepRan <- struct{}{}:
 			default:
@@ -155,26 +157,99 @@ func TestModule_HotReloadRewiresLiveJobs(t *testing.T) {
 		scheduler.WithJob("addme", everyHour, noop),
 	)
 
-	testza.AssertEqual(t, []string{"changeme", "keep", "removeme"}, jobNames(sched.Jobs()))
+	testza.AssertEqual(t, []string{"changeme", keepJob, "removeme"}, jobNames(sched.Jobs()))
 	before, err := sched.NextRun("changeme")
 	testza.AssertNoError(t, err)
 
 	rk := koanf.New(".")
 	testza.AssertNoError(t, rk.Load(confmap.Provider(map[string]any{
-		prefix + "changeme.schedule": "@every 3h",
+		prefix + "changeme.schedule": threeHours,
 		prefix + "removeme.enabled":  false,
 		prefix + "addme.enabled":     true,
 	}, "."), nil))
 	m.OnReload(rk)
 
-	testza.AssertEqual(t, []string{"addme", "changeme", "keep"}, jobNames(sched.Jobs()))
+	testza.AssertEqual(t, []string{"addme", "changeme", keepJob}, jobNames(sched.Jobs()))
 
 	after, err := sched.NextRun("changeme")
 	testza.AssertNoError(t, err)
 	testza.AssertTrue(t, after.Sub(before) > 30*time.Minute) // rescheduled 1h -> 3h
 
-	testza.AssertNoError(t, sched.RunNow("keep")) // survivor handler still fires
+	testza.AssertNoError(t, sched.RunNow(keepJob)) // survivor handler still fires
 	waitFor(t, keepRan)
+}
+
+func TestModule_HotReloadRejectsInvalidConfig(t *testing.T) {
+	t.Parallel()
+	sched, m, spy := setup(t, map[string]any{}, scheduler.WithJob(keepJob, everyHour, noop))
+
+	rk := koanf.New(".")
+	testza.AssertNoError(t, rk.Load(confmap.Provider(map[string]any{
+		prefix + "keep.enabled": false,
+		prefix + "keep.overlap": "sometimes",
+	}, "."), nil))
+	m.OnReload(rk)
+
+	testza.AssertEqual(t, []string{keepJob}, jobNames(sched.Jobs()))
+	testza.AssertTrue(t, spy.contains("invalid"))
+}
+
+func TestModule_InitRejectsJobWithoutHandler(t *testing.T) {
+	t.Parallel()
+	h := testkit.NewHarness(t)
+
+	m := scheduler.NewModule(scheduler.WithJob(keepJob, everyHour, noop))
+
+	k := koanf.New(".")
+	testza.AssertNoError(t, k.Load(confmap.Provider(map[string]any{prefix + "kepe.schedule": threeHours}, "."), nil))
+	testza.AssertNoError(t, m.LoadConfig(k))
+
+	err := lakta.InitModule(h.Ctx(), m)
+	testza.AssertNotNil(t, err)
+	testza.AssertContains(t, err.Error(), `"kepe"`)
+	testza.AssertContains(t, err.Error(), "jobs with a handler: ["+keepJob+"]")
+}
+
+func TestModule_HotReloadRejectsJobWithoutHandler(t *testing.T) {
+	t.Parallel()
+	sched, m, spy := setup(t, map[string]any{}, scheduler.WithJob(keepJob, everyHour, noop))
+
+	rk := koanf.New(".")
+	testza.AssertNoError(t, rk.Load(confmap.Provider(map[string]any{
+		prefix + "keep.schedule": threeHours,
+		prefix + "kepe.schedule": threeHours,
+	}, "."), nil))
+	m.OnReload(rk)
+
+	// The whole reload is rejected, so the valid part of it is not applied either.
+	testza.AssertEqual(t, everyHour, sched.Jobs()[0].Schedule)
+	testza.AssertTrue(t, spy.contains("invalid"))
+}
+
+func TestModule_HotReloadRevertsToCodeWhenOverrideIsRemoved(t *testing.T) {
+	t.Parallel()
+	sched, m, _ := setup(t, map[string]any{},
+		func(c *scheduler.Config) {
+			c.Jobs = map[string]scheduler.JobSpec{keepJob: {Overlap: scheduler.OverlapAllow}}
+		},
+		scheduler.WithJob(keepJob, everyHour, noop),
+	)
+
+	rk := koanf.New(".")
+	testza.AssertNoError(t, rk.Load(confmap.Provider(map[string]any{
+		prefix + "keep.schedule": threeHours,
+		prefix + "keep.overlap":  "queue",
+	}, "."), nil))
+	m.OnReload(rk)
+	testza.AssertEqual(t, threeHours, sched.Jobs()[0].Schedule)
+
+	// The reload above must not have written into what the code set.
+	m.OnReload(koanf.New("."))
+	testza.AssertEqual(t, everyHour, sched.Jobs()[0].Schedule)
+
+	cfg, ok := m.DefaultConfig().(scheduler.Config)
+	testza.AssertTrue(t, ok)
+	testza.AssertEqual(t, scheduler.OverlapAllow, cfg.Jobs[keepJob].Overlap)
 }
 
 func TestModule_ShutdownDrainsInflight(t *testing.T) {
@@ -364,4 +439,17 @@ func TestModule_TwoInstancesInOneRuntime(t *testing.T) {
 
 	testza.AssertNoError(t, err)
 	testza.AssertEqual(t, []string{"cleanup", "reports"}, names)
+}
+
+func TestModule_HotReloadKeepsJobsRegisteredAtRuntime(t *testing.T) {
+	t.Parallel()
+
+	const adhoc = "adhoc"
+
+	sched, m, _ := setup(t, nil, scheduler.WithJob(keepJob, everyHour, noop))
+	testza.AssertNoError(t, sched.Register(adhoc, scheduler.JobSpec{Schedule: everyHour, Handler: noop}))
+
+	m.OnReload(koanf.New("."))
+
+	testza.AssertEqual(t, []string{adhoc, keepJob}, jobNames(sched.Jobs()))
 }

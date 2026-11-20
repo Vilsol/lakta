@@ -8,13 +8,15 @@ A pass over every switch worth flipping before a Lakta service takes real traffi
 ## Configuration
 
 - [ ] **Secrets come from the environment**, not config files — every key has a `LAKTA_...` form ([reference](/lakta/reference/env-vars/))
-- [ ] **Config files validate in CI/IDE** against the [published JSON schema](/lakta/reference/config-schema/)
-- [ ] **Hot-reload behavior is intentional** — modules implementing `HotReloadable` pick up config changes live; make sure that's what you want for each ([configuration](/lakta/core-concepts/configuration/))
+- [ ] **Config files validate in CI/IDE** against the [published JSON schema](/lakta/reference/config-schema/) — the service itself refuses to start on an unknown key, a missing required value or a value outside its allowed set, so catch those before the rollout does ([configuration](/lakta/core-concepts/configuration/#checks-at-startup))
+- [ ] **`config.WithStrict()` is on when the service has its own config file** — a mistyped category, type or instance name is then a startup error instead of a warning; leave it off when several services share one file ([configuration](/lakta/core-concepts/configuration/#sections-no-module-reads))
+- [ ] **Per-environment values are in configuration, not code** — a field set in a `NewModule` option is only a default that config files, env vars and flags override ([configuration](/lakta/core-concepts/configuration/#sources-lowest--highest-priority))
+- [ ] **Hot-reload behavior is intentional** — a changed config file is applied live only for the keys marked reloadable (log levels, verifier issuers, caches, feature flags, scheduler jobs); a change to any other key logs a warning and waits for a restart. Make sure that's what you want for each, and watch the reload log lines after editing a mounted config ([configuration](/lakta/core-concepts/configuration/#reloadable-settings))
 
 ## Traffic
 
-- [ ] **HTTP timeouts are set** — Fiber's read/write/idle timeouts default to off; set them via config or `WithDefaults` ([HTTP module](/lakta/modules/http/))
-- [ ] **gRPC server has keepalive and message-size limits** appropriate to your clients ([gRPC server](/lakta/modules/grpc-server/))
+- [ ] **HTTP timeouts and body limit fit your traffic** — the Fiber module defaults to 30s read, 60s write and 120s idle timeouts and a 4 MiB body limit; adjust `read_timeout`, `write_timeout`, `idle_timeout` and `body_limit` in config ([HTTP module](/lakta/modules/http/#server-settings))
+- [ ] **gRPC keepalive matches your clients** — the server's `keepalive.min_time` must not exceed the clients' ping interval ([gRPC server](/lakta/modules/grpc-server/#keepalive))
 - [ ] **Readiness gates on real dependencies** — register a health check per hard dependency (database ping, downstream API) so the pod leaves rotation when they fail ([health](/lakta/modules/health/))
 
 ## Observability

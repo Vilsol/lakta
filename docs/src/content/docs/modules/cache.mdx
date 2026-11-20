@@ -10,7 +10,7 @@ import ModuleCodeOnly from '../../../components/ModuleCodeOnly.astro';
 
 ## Setup
 
-Declare caches by name up front — either in config or in code with `WithCache`. Each cache is sized by a `memory.Spec` (max entry count, TTLs, stats).
+Declare caches by name up front — either in config or in code with `WithCache`. Each cache is sized by a `memory.Spec` (max entry count, TTLs, stats). A `max_size` of `0` leaves the cache unbounded and a TTL of `0` disables that expiry; negative values in config are a configuration error at startup.
 
 ```go compile=skip
 lakta.NewRuntime(
@@ -62,7 +62,11 @@ u, err := users.GetOrLoad(ctx, "u1", func(ctx context.Context, id string) (*User
 
 ## Hot-reload
 
-Changing a cache's `max_size` in config resizes the live cache with no entry loss. Changing `ttl`, `ttl_access`, or `record_stats` rebuilds the cache and drops all entries (a warning is logged). Adding or removing a cache name registers or tears down that cache.
+`caches` is [reloadable](/lakta/core-concepts/configuration/#reloadable-settings); it is the module's only config key.
+
+Changing a cache's `max_size` from one bound to another resizes the live cache with no entry loss. Changing `ttl`, `ttl_access`, or `record_stats`, or changing `max_size` to or from `0` (unbounded), rebuilds the cache and drops all entries (a warning is logged). Adding or removing a cache name registers or tears down that cache.
+
+Caches registered in code with `WithCache` are the base of every reload: a cache whose config entry is removed goes back to its code-set spec instead of disappearing. A reloaded config that is invalid, such as a negative `max_size` or TTL, is rejected: the error is logged and the caches stay as they were.
 
 ## Multi-instance
 

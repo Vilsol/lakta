@@ -41,8 +41,10 @@ func h2cClient() *http.Client {
 func echoModule(t *testing.T, prefix string) *connectmod.Module {
 	t.Helper()
 	m := connectmod.NewModule(
-		connectmod.WithHost("127.0.0.1"),
-		connectmod.WithPort(0),
+		func(c *connectmod.Config) {
+			c.Host = loopbackHost
+			c.Port = 0
+		},
 		connectmod.WithService(func(_ context.Context, opts []connect.HandlerOption) (string, http.Handler) {
 			return testv1connect.NewEchoServiceHandler(echoServer{prefix: prefix}, opts...)
 		}),
@@ -116,8 +118,10 @@ func TestConnectModule_GracefulDrain(t *testing.T) {
 	release := make(chan struct{})
 
 	m := connectmod.NewModule(
-		connectmod.WithHost("127.0.0.1"),
-		connectmod.WithPort(0),
+		func(c *connectmod.Config) {
+			c.Host = loopbackHost
+			c.Port = 0
+		},
 		connectmod.WithService(func(_ context.Context, opts []connect.HandlerOption) (string, http.Handler) {
 			return testv1connect.NewEchoServiceHandler(slowEcho{entered: entered, release: release}, opts...)
 		}),

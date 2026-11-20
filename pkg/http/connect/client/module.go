@@ -36,13 +36,7 @@ func (m *Module) Client() *Client { return m.client }
 // Init builds the TLS config and the client-credentials token source, and
 // provides the *Client.
 func (m *Module) Init(ctx context.Context, profile lakta.Optional[config.Profile]) (*Client, error) {
-	if m.config.BaseURL == "" {
-		return nil, oops.Errorf("connectclient: base_url is required")
-	}
 	https := strings.HasPrefix(m.config.BaseURL, "https://")
-	if m.config.TLSProvider != nil && !https {
-		return nil, oops.Errorf("connectclient: base_url %q must use https when a TLS provider is set", m.config.BaseURL)
-	}
 	if active := activeProfile(profile); active.IsProduction() && (m.config.TLSProvider == nil || !https) {
 		return nil, oops.Errorf("connectclient: mTLS (TLS provider and https base_url) is required under production profile %q", active)
 	}

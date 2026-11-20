@@ -35,6 +35,10 @@ Environment variables override config file values but are overridden by CLI flag
 config file < environment variable < CLI flag
 ```
 
+Values set in code (`NewDefaultConfig()` and `NewModule` options) sit below all three; the full order is in [Configuration](/lakta/core-concepts/configuration/#sources-lowest--highest-priority).
+
+A variable is checked like a key in a file: one that names no key of the module it addresses (`LAKTA_MODULES__GRPC__SERVER__DEFAULT__PROT`) fails startup with an unknown-key error, and its value must pass the key's validation.
+
 ## Docker / Kubernetes example
 
 ```yaml
@@ -52,5 +56,7 @@ env:
 ## Full reference
 
 Generated from the module config structs (showing the `default` instance). Swap `DEFAULT` for any instance name.
+A remaining `<NAME>` is the key of a map entry you choose (`caches.<name>.ttl`). Keys of a list item
+(`issuers[].issuer`) have no variable: a list of blocks can only be set in a config file.
 
 <EnvVars />

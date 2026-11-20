@@ -25,7 +25,10 @@ import (
 	healthpb "google.golang.org/grpc/health/grpc_health_v1"
 )
 
-const testServerName = "localhost"
+const (
+	testServerName = "localhost"
+	loopbackHost   = "127.0.0.1"
+)
 
 // writeTestCert generates a self-signed cert usable as cert/key and as its own
 // CA, writing PEM files to t.TempDir() and returning their paths.
@@ -39,7 +42,7 @@ func writeTestCert(t *testing.T) (string, string) {
 		SerialNumber:          big.NewInt(1),
 		Subject:               pkix.Name{CommonName: testServerName},
 		DNSNames:              []string{testServerName},
-		IPAddresses:           []net.IP{net.ParseIP("127.0.0.1")},
+		IPAddresses:           []net.IP{net.ParseIP(loopbackHost)},
 		NotBefore:             time.Now().Add(-time.Hour),
 		NotAfter:              time.Now().Add(time.Hour),
 		KeyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign,
@@ -108,9 +111,11 @@ func TestGRPCServerModule_TLS_RoundTrip(t *testing.T) {
 	testza.AssertNil(t, err)
 
 	m := grpcserver.NewModule(
-		grpcserver.WithHost("127.0.0.1"),
-		grpcserver.WithPort(0),
-		grpcserver.WithHealthCheck(true),
+		func(c *grpcserver.Config) {
+			c.Host = loopbackHost
+			c.Port = 0
+			c.HealthCheck = true
+		},
 		grpcserver.WithCredentials(credentials.NewTLS(serverTLS)),
 	)
 
@@ -142,9 +147,11 @@ func TestGRPCServerModule_TLS_RejectsPlaintextClient(t *testing.T) {
 	testza.AssertNil(t, err)
 
 	m := grpcserver.NewModule(
-		grpcserver.WithHost("127.0.0.1"),
-		grpcserver.WithPort(0),
-		grpcserver.WithHealthCheck(true),
+		func(c *grpcserver.Config) {
+			c.Host = loopbackHost
+			c.Port = 0
+			c.HealthCheck = true
+		},
 		grpcserver.WithCredentials(credentials.NewTLS(serverTLS)),
 	)
 

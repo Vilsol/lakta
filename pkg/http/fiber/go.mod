@@ -8,7 +8,6 @@ require (
 	github.com/Vilsol/lakta/pkg/health v0.5.1
 	github.com/Vilsol/lakta/pkg/testkit v0.5.1
 	github.com/Vilsol/slox v0.1.0
-	github.com/go-viper/mapstructure/v2 v2.5.0
 	github.com/gofiber/contrib/v3/otel v1.2.2
 	github.com/gofiber/fiber/v3 v3.4.0
 	github.com/hellofresh/health-go/v5 v5.5.5
@@ -29,6 +28,7 @@ require (
 	github.com/fsnotify/fsnotify v1.10.1 // indirect
 	github.com/go-logr/logr v1.4.4 // indirect
 	github.com/go-logr/stdr v1.2.2 // indirect
+	github.com/go-viper/mapstructure/v2 v2.5.0 // indirect
 	github.com/gofiber/schema v1.8.2 // indirect
 	github.com/gofiber/utils/v2 v2.2.0 // indirect
 	github.com/google/uuid v1.6.0 // indirect

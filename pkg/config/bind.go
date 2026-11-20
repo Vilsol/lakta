@@ -9,7 +9,6 @@ import (
 
 	"github.com/Vilsol/lakta/pkg/lakta"
 	"github.com/knadh/koanf/v2"
-	"github.com/samber/oops"
 )
 
 // Validatable is implemented by config structs that need validation after unmarshalling.
@@ -65,14 +64,13 @@ func Bind[T any](pathSegments ...string) *bindModule[T] {
 
 func unmarshalAndValidate[T any](k *koanf.Koanf, path string) (*T, error) {
 	cfg := new(T)
-	if err := k.Unmarshal(path, cfg); err != nil {
-		return nil, oops.Wrapf(err, "failed to unmarshal config at path %q", path)
+	if err := UnmarshalKoanf(cfg, k, path); err != nil {
+		return nil, err
 	}
 
-	if v, ok := any(cfg).(Validatable); ok {
-		if err := v.Validate(); err != nil {
-			return nil, oops.Wrapf(err, "config validation failed at path %q", path)
-		}
+	// Same rules as module config: required/enum tags, then Validate().
+	if err := Validate(cfg, path); err != nil {
+		return nil, err
 	}
 
 	return cfg, nil

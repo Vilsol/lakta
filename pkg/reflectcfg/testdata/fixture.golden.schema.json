@@ -1,0 +1,235 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://vilsol.github.io/lakta/lakta.schema.json",
+  "type": "object",
+  "properties": {
+    "app": {
+      "type": "object",
+      "properties": {
+        "limits": {
+          "type": "object",
+          "properties": {
+            "burst": {
+              "type": "object",
+              "description": "The optional burst policy",
+              "properties": {
+                "attempts": {
+                  "type": "integer",
+                  "description": "The number of tries"
+                },
+                "backoff": {
+                  "type": "string",
+                  "description": "The pause between tries",
+                  "default": "0s",
+                  "pattern": "^([0-9]+(ns|us|µs|ms|s|m|h))+$"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "attempts"
+              ]
+            },
+            "max_items": {
+              "type": "integer",
+              "description": "Caps the page size",
+              "default": 100
+            }
+          },
+          "additionalProperties": false
+        }
+      }
+    },
+    "modules": {
+      "type": "object",
+      "properties": {
+        "demo": {
+          "type": "object",
+          "properties": {
+            "widget": {
+              "type": "object",
+              "patternProperties": {
+                "^[A-Za-z0-9_-]+$": {
+                  "$ref": "#/$defs/demo_widget"
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "$defs": {
+    "demo_widget": {
+      "type": "object",
+      "properties": {
+        "caches": {
+          "type": "object",
+          "description": "Declares named caches. Applied on config reload without a restart",
+          "additionalProperties": {
+            "type": "object",
+            "description": "Configures one named cache. Applied on config reload without a restart",
+            "properties": {
+              "max_size": {
+                "type": "integer",
+                "description": "Bounds the entry count. Applied on config reload without a restart",
+                "default": 0
+              },
+              "ttl": {
+                "type": "string",
+                "description": "Expires entries after a write. Applied on config reload without a restart",
+                "default": "0s",
+                "pattern": "^([0-9]+(ns|us|µs|ms|s|m|h))+$"
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "debug": {
+          "type": "boolean",
+          "description": "Turns verbose logging on",
+          "default": false
+        },
+        "host": {
+          "type": "string",
+          "description": "The bind address",
+          "default": "0.0.0.0"
+        },
+        "level": {
+          "description": "Selects the log level. Applied on config reload without a restart",
+          "default": "info",
+          "enum": [
+            "",
+            "debug",
+            "info"
+          ]
+        },
+        "port": {
+          "type": "integer",
+          "description": "The listen port",
+          "default": 8080
+        },
+        "retry": {
+          "type": "object",
+          "description": "The optional retry policy. Applied on config reload without a restart",
+          "properties": {
+            "attempts": {
+              "type": "integer",
+              "description": "The number of tries. Applied on config reload without a restart"
+            },
+            "backoff": {
+              "type": "string",
+              "description": "The pause between tries. Applied on config reload without a restart",
+              "default": "0s",
+              "pattern": "^([0-9]+(ns|us|µs|ms|s|m|h))+$"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "attempts"
+          ]
+        },
+        "tags": {
+          "type": "array",
+          "description": "Label every emitted metric",
+          "default": [
+            "a",
+            "b"
+          ],
+          "items": {
+            "type": "string"
+          }
+        },
+        "timeout": {
+          "type": "string",
+          "description": "Bounds each request",
+          "default": "0s",
+          "pattern": "^([0-9]+(ns|us|µs|ms|s|m|h))+$"
+        },
+        "tls": {
+          "type": "object",
+          "description": "Configures transport security",
+          "properties": {
+            "cert_file": {
+              "type": "string",
+              "description": "The path to the PEM certificate"
+            },
+            "insecure": {
+              "type": "boolean",
+              "description": "Skips peer verification",
+              "default": false
+            },
+            "min_version": {
+              "description": "The lowest protocol version accepted",
+              "enum": [
+                "",
+                "1.2",
+                "1.3"
+              ]
+            }
+          },
+          "additionalProperties": false
+        },
+        "token": {
+          "type": "string",
+          "description": "Authenticates against upstreams"
+        },
+        "upstreams": {
+          "type": "array",
+          "description": "Lists the servers to proxy to",
+          "items": {
+            "type": "object",
+            "description": "One server to proxy to",
+            "properties": {
+              "tls": {
+                "type": "object",
+                "description": "Overrides transport security for this server",
+                "properties": {
+                  "cert_file": {
+                    "type": "string",
+                    "description": "The path to the PEM certificate"
+                  },
+                  "insecure": {
+                    "type": "boolean",
+                    "description": "Skips peer verification",
+                    "default": false
+                  },
+                  "min_version": {
+                    "description": "The lowest protocol version accepted",
+                    "enum": [
+                      "",
+                      "1.2",
+                      "1.3"
+                    ]
+                  }
+                },
+                "additionalProperties": false
+              },
+              "url": {
+                "type": "string",
+                "description": "The server address",
+                "default": "http://localhost:9000"
+              },
+              "weight": {
+                "type": "integer",
+                "description": "The share of traffic",
+                "default": 1
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "url"
+            ]
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "port",
+        "upstreams"
+      ]
+    }
+  }
+}

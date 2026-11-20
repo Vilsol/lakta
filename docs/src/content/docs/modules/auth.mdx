@@ -40,11 +40,11 @@ modules:
             clock_skew: "30s"
 ```
 
-Each issuer's `audience` and `algorithms` must be non-empty; `alg:none` is always rejected and `clock_skew` is capped at 5 minutes.
+Each issuer's `issuer`, `audience` and `algorithms` are required; `alg:none` is always rejected. `clock_skew` must be between `0` and `5m`: a larger value is a configuration error, not capped, and `0` (or leaving it out) means the default of `1m`. These rules are checked before the module is initialized, and again on hot-reload, where an invalid config is logged and the previous verifiers stay in place.
 
 ## Static dev key
 
-`static_key` is an isolated HS256 path for local development. It only loads when `LAKTA_PROFILE` is set to one of its `profiles` (default `dev`, `local`, `test`); otherwise Init fails safe rather than trusting the secret. Never enable it in production.
+`static_key` is an isolated HS256 path for local development. It is active only while `secret` is set; the rest of the block (`algorithm: HS256`, `profiles`, `clock_skew: 1m`) has defaults and does nothing on its own. With a secret set, it only loads when `LAKTA_PROFILE` is one of its `profiles` (default `dev`, `local`, `test`); otherwise Init fails safe rather than trusting the secret. Never enable it in production.
 
 ```yaml
 # under modules.auth.verifier.default:
@@ -52,6 +52,18 @@ static_key:
   secret: "dev-only-secret"
   profiles: ["dev", "local"]
 ```
+
+## Hot-reload
+
+`issuers`, `static_key`, `scope_claim` and `roles_claim` are [reloadable](/lakta/core-concepts/configuration/#reloadable-settings), which is every setting the module has. When a config reload changes any of them, the module builds a new set of verifiers and swaps it in.
+
+A reload is refused when the new config:
+
+- fails validation, for example an issuer without `audience` or a `clock_skew` above `5m`;
+- breaks the [production guards](#production-guards): what the active profile forbids at startup it also forbids on reload;
+- sets a `static_key` secret under a profile that is not in its `profiles`.
+
+The error is logged and the previous verifiers stay live. The runtime's `config reloaded` line still lists the changed keys, because it reports which keys are reloadable, not whether the module accepted them.
 
 ## Protecting fiber routes
 
@@ -139,7 +151,7 @@ Issuer keys are discovered and fetched in the background (or on the first reques
 
 ### Production guards
 
-Under any profile other than `dev` or `test` (including an unset one), the verifier refuses an empty issuer list, `static_key`, and non-HTTPS issuer or JWKS URLs. `token_type: Bearer` additionally requires the payload `typ` claim (Keycloak access tokens).
+Under any profile other than `dev` or `test` (including an unset one), the verifier refuses an empty issuer list, a `static_key` with a secret, and non-HTTPS issuer or JWKS URLs. At startup that fails `Init`; on a [config reload](#hot-reload) the new config is refused and the previous verifiers stay live. `token_type: Bearer` additionally requires the payload `typ` claim (Keycloak access tokens).
 
 ## Configuration Reference
 

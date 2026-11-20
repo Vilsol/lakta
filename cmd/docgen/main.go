@@ -22,13 +22,9 @@ func main() {
 	format := flag.String("format", "yaml", "output format: yaml or schema")
 	flag.Parse()
 
-	modVersions, err := reflectcfg.ParseGoMod()
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "warning: could not parse go.mod: %v\n", err)
-	}
+	out := reflectcfg.Reflect(defaultEntries)
 
-	out := reflectcfg.Reflect(defaultEntries, modVersions)
-
+	var err error
 	switch *format {
 	case "yaml":
 		err = reflectcfg.EncodeYAML(os.Stdout, out)

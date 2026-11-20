@@ -51,6 +51,16 @@ modules:
 
 Prefer snake_case policy names — hyphens cannot be overridden via environment variables.
 
+Policies are validated at startup, before anything is built from them, and every problem is reported with its key:
+
+- a policy must define at least one primitive;
+- `retry.max_attempts`, `circuit_breaker.failure_threshold`, `rate_limit.max`, `hedge.delay`, `adaptive_limiter.max` and `bulkhead.max_concurrent` are required once their block is present;
+- `retry.max_delay` needs `retry.delay`;
+- `adaptive_limiter` needs `min <= initial <= max`, and its `queueing` block needs `initial_factor >= 1` and `max_factor >= initial_factor`;
+- the required counts must be at least 1, and `rate_limit.period`, `hedge.delay` and `hedge.max_hedges` must not be negative.
+
+`rate_limit.period` defaults to `1s` when left out.
+
 ## Running code through a policy
 
 Take the `*policy.Registry` as a constructor parameter and run work through a named policy. `Run` handles `error`-only functions; the free generic `policy.Get` returns a typed result.

@@ -25,7 +25,7 @@ lakta.NewRuntime(
 )
 ```
 
-Define flags in config. A scalar is a plain value; the `{value, rollout}` object form gates a boolean by a percentage. Prefer snake_case names — hyphenated names cannot be overridden via environment variables.
+Define flags in config. A scalar is a plain value; the `{value, rollout}` object form gates a boolean by a percentage. A malformed definition fails startup as a configuration error. Prefer snake_case names — hyphenated names cannot be overridden via environment variables.
 
 ```yaml
 modules:
@@ -73,7 +73,7 @@ Without a `rollout`, `BoolFor` behaves like `Bool`. Plain `Bool` ignores rollout
 
 ## Hot-reload
 
-The module implements config hot-reload: on a config change it re-parses the flag definitions and swaps the snapshot wholesale, so reads never observe a half-applied reload. If the new definitions fail to parse, the previous snapshot is kept and the error is logged.
+`flags` is [reloadable](/lakta/core-concepts/configuration/#reloadable-settings); it is the module's only config key. On a config reload the module re-parses the flag definitions and swaps the snapshot wholesale, so reads never observe a half-applied reload. If the new definitions fail to parse, the previous snapshot is kept and the error is logged.
 
 ## Configuration Reference
 

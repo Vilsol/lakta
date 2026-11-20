@@ -5,10 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"os"
 	"os/signal"
 	"runtime/debug"
 	"slices"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -100,6 +102,14 @@ func (r *Runtime) run(ctx context.Context) error {
 			if v, ok := module.(ValidatableModule); ok {
 				notifier.OnValidate(v.ValidateReload)
 			}
+		}
+
+		// Registered last so it reports after the modules have applied the reload.
+		if previous, err := Invoke[*koanf.Koanf](ctx); err == nil {
+			notifier.OnReload(func(current *koanf.Koanf) {
+				reportReload(ctx, initialized, info, previous, current)
+				previous = current
+			})
 		}
 	}
 
@@ -283,28 +293,31 @@ func startAsync(ctx context.Context, sorted []Module, info *RuntimeInfo) error {
 }
 
 // initModules initializes modules sequentially in dependency order, loading
-// config for Configurable modules first and recording state/duration in info.
-// On failure it tears down the already-initialized prefix and returns the
-// wrapped error.
+// and validating config for Configurable modules first and recording
+// state/duration in info. A config problem does not stop the pass: the
+// remaining modules still have their config loaded and checked (but are not
+// initialized), so every config problem is reported at once. On failure it
+// tears down the already-initialized prefix and returns the wrapped error.
 func (r *Runtime) initModules(ctx context.Context, sorted []Module, meta []moduleMeta, info *RuntimeInfo) ([]Module, error) {
 	initialized := make([]Module, 0, len(sorted))
+
+	var configErrs []error
 
 	for order, module := range sorted {
 		name := fmt.Sprintf("%T", module)
 
-		if c, ok := module.(Configurable); ok {
-			k, kErr := Invoke[*koanf.Koanf](ctx)
-			if kErr == nil && k.Exists(c.ConfigPath()) {
-				if err := c.LoadConfig(k); err != nil {
-					slox.Error(ctx, "failed loading config for module", slog.String("name", name), slog.Any("error", err))
-					info.setState(order, StateFailed)
-					r.teardown(ctx, initialized, info)
+		if err := loadConfig(ctx, module); err != nil {
+			slox.Error(ctx, "invalid config for module", slog.String("name", name), slog.Any("error", err))
+			info.setState(order, StateFailed)
+			configErrs = append(configErrs, oops.With("name", name).Wrapf(err, "invalid config for module %s", name))
 
-					return nil, oops.
-						With("name", name).
-						Wrapf(err, "failed loading config for module")
-				}
-			}
+			continue
+		}
+
+		// Once any config is known bad nothing more is initialized; the loop
+		// only keeps collecting config problems.
+		if len(configErrs) > 0 {
+			continue
 		}
 
 		if d, ok := module.(Disableable); ok && !d.Enabled() {
@@ -326,13 +339,13 @@ func (r *Runtime) initModules(ctx context.Context, sorted []Module, meta []modul
 
 		initStart := time.Now()
 		if err := safeCall(func() error { return runInit(ctx, module, meta[order].init) }); err != nil {
-			slox.Error(ctx, "failed initializing module", slog.Any("error", err))
+			slox.Error(ctx, "failed initializing module", slog.String("name", name), slog.Any("error", err))
 			info.setState(order, StateFailed)
 			r.teardown(ctx, initialized, info)
 
 			return nil, oops.
 				With("name", name).
-				Wrapf(err, "failed initializing module")
+				Wrapf(err, "failed initializing module %s", name)
 		}
 
 		info.setInitDuration(order, time.Since(initStart))
@@ -341,7 +354,146 @@ func (r *Runtime) initModules(ctx context.Context, sorted []Module, meta []modul
 		initialized = append(initialized, module)
 	}
 
+	if len(configErrs) > 0 {
+		r.teardown(ctx, initialized, info)
+		return nil, oops.Wrapf(errors.Join(configErrs...), "invalid configuration")
+	}
+
+	if err := checkUnclaimedConfig(ctx, sorted); err != nil {
+		r.teardown(ctx, initialized, info)
+		return nil, err
+	}
+
 	return initialized, nil
+}
+
+// reportReload logs, per module, which changed config keys the module applied
+// and which need a restart, so a changed value never silently does nothing.
+func reportReload(ctx context.Context, modules []Module, info *RuntimeInfo, previous, current *koanf.Koanf) {
+	for order, module := range modules {
+		reporter, ok := module.(ConfigChangeReporter)
+		if !ok || info.disabled(order) {
+			continue
+		}
+
+		_, reloads := module.(HotReloadable)
+
+		var applied, restart []string
+		for _, change := range reporter.ConfigChanges(previous, current) {
+			if reloads && change.Reloadable {
+				applied = append(applied, change.Key)
+			} else {
+				restart = append(restart, change.Key)
+			}
+		}
+
+		name := fmt.Sprintf("%T", module)
+
+		if len(applied) > 0 {
+			slox.Info(ctx, "config reloaded", slog.String("name", name), slog.Any("applied", applied))
+		}
+		if len(restart) > 0 {
+			slox.Warn(ctx, "config changed but takes effect only after a restart", slog.String("name", name), slog.Any("keys", restart))
+		}
+	}
+}
+
+// loadConfig loads and validates one module's config. A disabled module is not
+// validated: its settings are not in use.
+func loadConfig(ctx context.Context, module Module) error {
+	if c, ok := module.(Configurable); ok {
+		if k, err := Invoke[*koanf.Koanf](ctx); err == nil && k.Exists(c.ConfigPath()) {
+			if err := c.LoadConfig(k); err != nil {
+				return err //nolint:wrapcheck // the caller names the module
+			}
+		}
+	}
+
+	if d, ok := module.(Disableable); ok && !d.Enabled() {
+		return nil
+	}
+
+	if v, ok := module.(ConfigValidator); ok {
+		return v.ValidateConfig() //nolint:wrapcheck // the caller names the module
+	}
+
+	return nil
+}
+
+// checkUnclaimedConfig looks for config sections that sit next to a module's
+// section but belong to no module in this runtime: another service's block in
+// a shared file, or a mistyped category, type or instance name. They are
+// logged, or returned as an error under StrictConfig.
+func checkUnclaimedConfig(ctx context.Context, sorted []Module) error {
+	k, err := Invoke[*koanf.Koanf](ctx)
+	if err != nil {
+		return nil //nolint:nilerr // no config module, nothing to check
+	}
+
+	claimed := make(map[string]bool)
+	prefixes := make(map[string]bool)
+
+	for _, m := range sorted {
+		c, ok := m.(Configurable)
+		if !ok || c.ConfigPath() == "" {
+			continue
+		}
+
+		claimed[c.ConfigPath()] = true
+
+		segments := strings.Split(c.ConfigPath(), ".")
+		for i := 1; i < len(segments); i++ {
+			prefixes[strings.Join(segments[:i], ".")] = true
+		}
+	}
+
+	var unclaimed []string
+
+	var walk func(path string)
+	walk = func(path string) {
+		children, _ := k.Get(path).(map[string]any)
+
+		var siblings []string
+		for child := range children {
+			if full := path + "." + child; claimed[full] || prefixes[full] {
+				siblings = append(siblings, child)
+			}
+		}
+		slices.Sort(siblings)
+
+		for _, child := range slices.Sorted(maps.Keys(children)) {
+			full := path + "." + child
+
+			switch {
+			case claimed[full]:
+			case prefixes[full]:
+				walk(full)
+			default:
+				unclaimed = append(unclaimed, fmt.Sprintf("%s (this service reads: %s)", full, strings.Join(siblings, ", ")))
+			}
+		}
+	}
+
+	for root := range prefixes {
+		if !strings.Contains(root, ".") {
+			walk(root)
+		}
+	}
+
+	if len(unclaimed) == 0 {
+		return nil
+	}
+
+	slices.Sort(unclaimed)
+
+	if strict, _ := Invoke[StrictConfig](ctx); bool(strict) {
+		return oops.With("sections", unclaimed).Errorf("config sections no module reads: %s", strings.Join(unclaimed, "; "))
+	}
+
+	slox.Warn(ctx, "config sections no module in this service reads; check for a mistyped category, type or instance name",
+		slog.Any("sections", unclaimed))
+
+	return nil
 }
 
 // shutdownContext derives a fresh timeout context for shutdown. It preserves

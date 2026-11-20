@@ -128,6 +128,7 @@ The client is lazy, so holding it does not require Temporal to be reachable at s
 
 - Readiness (registered on `*health.Health` when present, as `temporal-<instance>`) passes only after the worker has started (which validates the namespace) and while periodic `CheckHealth` calls succeed.
 - Metrics: `temporal_worker_connected` (1/0) and `temporal_dial_failures`. Both carry a `lakta.instance` attribute (`lakta.InstanceAttribute`) with the module's instance name, so several Temporal modules can be told apart.
+- `task_queue` has no default and is required while the worker is enabled; leaving it out is a configuration error at startup. With `enabled: false` it may be omitted.
 - `enabled: false` turns the worker off; `Start` then only waits for shutdown. The lazy `client.Client` is still registered, so modules and constructors that take it start normally, and it connects only if something uses it.
 - On shutdown the worker stops (finishing in-flight tasks within the deadline) before the client closes.
 

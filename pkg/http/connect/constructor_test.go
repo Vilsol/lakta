@@ -38,8 +38,10 @@ func TestConnectModule_ConstructorsReceiveDependencies(t *testing.T) {
 	t.Parallel()
 
 	m := connectmod.NewModule(
-		connectmod.WithHost("127.0.0.1"),
-		connectmod.WithPort(0),
+		func(c *connectmod.Config) {
+			c.Host = loopbackHost
+			c.Port = 0
+		},
 		connectmod.WithService(newEchoService),
 		connectmod.WithHandler("/salutation", newSalutationHandler),
 	)
@@ -118,8 +120,10 @@ func TestRequiredSlots_ConstructedServiceRunsThroughSlots(t *testing.T) {
 	t.Parallel()
 
 	m := connectmod.NewModule(
-		connectmod.WithHost("127.0.0.1"),
-		connectmod.WithPort(0),
+		func(c *connectmod.Config) {
+			c.Host = loopbackHost
+			c.Port = 0
+		},
 		connectmod.WithRequiredSlots(connectmod.SlotAuth),
 		connectmod.WithSlot(connectmod.SlotAuth, rejectAllSlot()),
 		connectmod.WithService(newEchoService),
@@ -147,8 +151,10 @@ func TestSlots_ConstructorReceivesDependencies(t *testing.T) {
 	t.Parallel()
 
 	m := connectmod.NewModule(
-		connectmod.WithHost("127.0.0.1"),
-		connectmod.WithPort(0),
+		func(c *connectmod.Config) {
+			c.Host = loopbackHost
+			c.Port = 0
+		},
 		connectmod.WithSlot(connectmod.SlotUser, newSalutationSlot),
 		connectmod.WithService(echoService),
 	)

@@ -15,6 +15,8 @@ import (
 	"github.com/samber/oops"
 )
 
+const moduleType = "pgx"
+
 // Module manages pgx connection pool lifecycle.
 type Module struct {
 	config.Base[Config]
@@ -29,7 +31,7 @@ type Module struct {
 // NewModule creates a new pgx database module with the given options.
 func NewModule(options ...Option) *Module {
 	m := &Module{config: NewConfig(options...)}
-	m.Base = config.NewBase(config.CategoryDB, "pgx", m.config.Name, &m.config)
+	m.Base = config.NewBase(config.CategoryDB, moduleType, m.config.Name, &m.config)
 
 	return m
 }
@@ -37,8 +39,11 @@ func NewModule(options ...Option) *Module {
 // Init prepares the pool config, creates the pool and provides it so
 // dependents can hold it from their own Init. Connecting is left to StartAsync.
 func (m *Module) Init(ctx context.Context, h lakta.Optional[*health.Health]) (*pgxpool.Pool, *sql.DB, error) {
-	// Parse the log level string
-	m.config.logLevelParsed = m.config.ParseLogLevel()
+	level, err := m.config.ParseLogLevel()
+	if err != nil {
+		return nil, nil, err
+	}
+	m.config.logLevelParsed = level
 
 	registry, ok := h.Get()
 	if m.config.HealthCheck && !ok {

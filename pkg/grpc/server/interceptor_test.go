@@ -50,8 +50,10 @@ func TestGRPCServer_ErrgrpcRendersAppError(t *testing.T) {
 	t.Parallel()
 
 	m := grpcserver.NewModule(
-		grpcserver.WithHost("127.0.0.1"),
-		grpcserver.WithPort(0),
+		func(c *grpcserver.Config) {
+			c.Host = loopbackHost
+			c.Port = 0
+		},
 		grpcserver.WithService(&healthpb.Health_ServiceDesc, notFoundHealthServer{}),
 		grpcserver.WithUnaryInterceptor(errgrpc.UnaryServerInterceptor()),
 	)
@@ -89,8 +91,10 @@ func TestGRPCServer_UnaryInterceptorOrder(t *testing.T) {
 	}
 
 	m := grpcserver.NewModule(
-		grpcserver.WithHost("127.0.0.1"),
-		grpcserver.WithPort(0),
+		func(c *grpcserver.Config) {
+			c.Host = loopbackHost
+			c.Port = 0
+		},
 		grpcserver.WithService(&healthpb.Health_ServiceDesc, okHealthServer{}),
 		grpcserver.WithUnaryInterceptor(probe("first")),
 		grpcserver.WithUnaryInterceptor(probe("second")),
@@ -119,8 +123,10 @@ func TestGRPCServer_StreamInterceptorInjected(t *testing.T) {
 	}
 
 	m := grpcserver.NewModule(
-		grpcserver.WithHost("127.0.0.1"),
-		grpcserver.WithPort(0),
+		func(c *grpcserver.Config) {
+			c.Host = loopbackHost
+			c.Port = 0
+		},
 		grpcserver.WithService(&healthpb.Health_ServiceDesc, okHealthServer{}),
 		grpcserver.WithStreamInterceptor(probe),
 	)

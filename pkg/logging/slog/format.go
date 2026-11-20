@@ -3,7 +3,6 @@ package slog
 import (
 	"log/slog"
 	"math"
-	"time"
 
 	"github.com/lmittmann/tint"
 	"github.com/samber/oops"
@@ -33,7 +32,7 @@ func (c *Config) builtinHandler() (slog.Handler, error) {
 		handler = tint.NewTextHandler(c.Writer, &tint.Options{
 			AddSource:  true,
 			Level:      slog.Level(math.MinInt),
-			TimeFormat: time.RFC3339,
+			TimeFormat: c.TimeFormat,
 		})
 	default:
 		return nil, oops.Errorf("unknown log format %q (want json or text)", c.Format)

@@ -159,14 +159,16 @@ lakta.NewRuntime(
     ),
     lakta.Provide(newHandlers),
     fiberserver.NewModule(
-        fiberserver.WithDefaults(fiber.Config{
-            ReadTimeout:  30 * time.Second,
-            WriteTimeout: 30 * time.Second,
-        }),
+        func(c *fiberserver.Config) {
+            c.ReadTimeout = 30 * time.Second
+            c.WriteTimeout = 30 * time.Second
+        },
         fiberserver.WithRouter(registerRoutes),
     ),
 )
 ```
+
+The function literal sets code defaults for two config keys of the fiber module; `read_timeout` or `write_timeout` in `lakta.yaml` would override them.
 
 `lakta.Provide(newHandlers)` builds the handlers from both gRPC clients, and the router receives them as a parameter:
 
@@ -216,9 +218,12 @@ modules:
         service_name: "microservices-demo"
 
   logging:
-    tint:
+    slog:
       default:
         level: "debug"
+    tint:
+      default:
+        time_format: "2006-01-02T15:04:05.000Z07:00"
 
   health:
     health:
@@ -263,3 +268,5 @@ modules:
         namespace: "default"
         insecure: true
 ```
+
+Because the file is shared, each service finds blocks in it that none of its modules read: the api service has no pgx or Temporal module, for example. Every service logs one warning at startup listing those sections (`config sections no module in this service reads`). That is expected here, and the reason [`config.WithStrict()`](/lakta/core-concepts/configuration/#sections-no-module-reads), which turns the warning into a startup error, is not used in this example. Keys inside a block a service does read are still checked strictly: a misspelled key under `modules.http.fiber.default` stops the api service.

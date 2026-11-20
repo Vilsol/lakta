@@ -19,6 +19,7 @@ import (
 	"io/fs"
 	"log/slog"
 
+	"github.com/Vilsol/lakta/pkg/config"
 	"github.com/Vilsol/slox"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jackc/pgx/v5/stdlib"
@@ -34,7 +35,16 @@ func RunMigrations(ctx context.Context, cfg *Config, fsys fs.FS) error {
 		return nil
 	}
 
-	cfg.logLevelParsed = cfg.ParseLogLevel()
+	// No runtime validates a config built by hand, so the same checks run here.
+	if err := config.Validate(cfg, config.ModulePath(config.CategoryDB, moduleType, cfg.Name)); err != nil {
+		return oops.Wrapf(err, "invalid pgx config")
+	}
+
+	level, err := cfg.ParseLogLevel()
+	if err != nil {
+		return err
+	}
+	cfg.logLevelParsed = level
 
 	poolConfig, err := cfg.NewPoolConfig()
 	if err != nil {

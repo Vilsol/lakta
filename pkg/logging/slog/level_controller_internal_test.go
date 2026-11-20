@@ -43,7 +43,10 @@ func TestLevelControllerPreservesPerPackageRules(t *testing.T) {
 	h = testkit.WithValue[slog.Handler](h, upstream)
 
 	pkg := laktaModule + "/pkg/logging/slog"
-	m := NewModule(WithLevel(levelError), WithLevels(map[string]string{pkg: levelDebug}))
+	m := NewModule(func(c *Config) {
+		c.Level = levelError
+		c.Levels = map[string]string{pkg: levelDebug}
+	})
 	testza.AssertNil(t, lakta.InitModule(h.Ctx(), m))
 
 	// Change the default level; the per-package debug override must survive.

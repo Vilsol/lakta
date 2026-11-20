@@ -20,8 +20,10 @@ func TestFiberModule_ShutdownDrainsAndClosesListener(t *testing.T) {
 	released := make(chan struct{})
 
 	m := fiberserver.NewModule(
-		fiberserver.WithHost("127.0.0.1"),
-		fiberserver.WithPort(0),
+		func(c *fiberserver.Config) {
+			c.Host = loopbackHost
+			c.Port = 0
+		},
 		fiberserver.WithRouter(func(app *fiber.App) {
 			app.Get("/slow", func(c fiber.Ctx) error {
 				reached <- struct{}{}
@@ -95,8 +97,10 @@ func TestFiberModule_ShutdownDeadlineExceeded(t *testing.T) {
 	released := make(chan struct{})
 
 	m := fiberserver.NewModule(
-		fiberserver.WithHost("127.0.0.1"),
-		fiberserver.WithPort(0),
+		func(c *fiberserver.Config) {
+			c.Host = loopbackHost
+			c.Port = 0
+		},
 		fiberserver.WithRouter(func(app *fiber.App) {
 			app.Get("/slow", func(c fiber.Ctx) error {
 				reached <- struct{}{}

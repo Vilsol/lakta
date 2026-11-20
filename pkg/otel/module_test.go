@@ -19,6 +19,11 @@ import (
 const (
 	signalLogs   = "logs"
 	signalTraces = "traces"
+
+	keyProtocol   = "protocol"
+	keySignals    = "signals"
+	keyExporters  = "exporters"
+	keySampleRate = "sample_rate"
 )
 
 func TestOtelModule_InitWithSetupFn(t *testing.T) {
@@ -62,7 +67,7 @@ func TestOtelModule_SetupFnReceivesServiceName(t *testing.T) {
 
 	h := testkit.NewRuntimeHarness(t, otel.NewModule(
 		otel.WithSetupFn(setupFn),
-		otel.WithServiceName("my-svc"),
+		func(c *otel.Config) { c.ServiceName = "my-svc" },
 	))
 	testza.AssertNil(t, h.Shutdown())
 	testza.AssertEqual(t, "my-svc", gotName)
@@ -91,7 +96,7 @@ func TestOtelModule_Disabled(t *testing.T) {
 	}
 
 	h := testkit.NewRuntimeHarness(t, otel.NewModule(
-		otel.WithEnabled(false),
+		func(c *otel.Config) { c.Enabled = false },
 		otel.WithSetupFn(setupFn),
 	))
 	testza.AssertNil(t, h.Shutdown())
@@ -102,7 +107,7 @@ func TestOtelModule_DisabledRegistersNoopProviders(t *testing.T) {
 	t.Parallel()
 
 	h := testkit.NewHarness(t)
-	m := otel.NewModule(otel.WithEnabled(false))
+	m := otel.NewModule(func(c *otel.Config) { c.Enabled = false })
 	testza.AssertNil(t, lakta.InitModule(h.Ctx(), m))
 
 	tp, err := lakta.Invoke[oteltrace.TracerProvider](h.Ctx())
@@ -125,7 +130,7 @@ func TestOtelModule_DefaultConfig(t *testing.T) {
 	testza.AssertEqual(t, "lakta", cfg.ServiceName)
 	testza.AssertEqual(t, "grpc", cfg.Protocol)
 	testza.AssertEqual(t, float64(1.0), cfg.SampleRate)
-	testza.AssertEqual(t, 60*time.Second, cfg.MetricInterval)
+	testza.AssertEqual(t, time.Minute, cfg.MetricInterval)
 	testza.AssertEqual(t, time.Second, cfg.RuntimeInterval)
 	testza.AssertEqual(t, true, cfg.Enabled)
 	testza.AssertEqual(t, []string{signalTraces, "metrics", signalLogs}, cfg.Signals)
@@ -135,21 +140,21 @@ func TestOtelModule_DefaultConfig(t *testing.T) {
 func TestOtelModule_WithOptions(t *testing.T) {
 	t.Parallel()
 
-	cfg := otel.NewConfig(
-		otel.WithServiceName("svc"),
-		otel.WithServiceVersion("1.2.3"),
-		otel.WithServiceNamespace("payments"),
-		otel.WithEnvironment("production"),
-		otel.WithEndpoint("localhost:4317"),
-		otel.WithProtocol("http/protobuf"),
-		otel.WithInsecure(true),
-		otel.WithHeaders(map[string]string{"x-token": "abc"}),
-		otel.WithSampleRate(0.5),
-		otel.WithMetricInterval(30*time.Second),
-		otel.WithRuntimeInterval(2*time.Second),
-		otel.WithEnabled(false),
-		otel.WithSignals(signalTraces),
-	)
+	cfg := otel.NewConfig(func(c *otel.Config) {
+		c.ServiceName = "svc"
+		c.ServiceVersion = "1.2.3"
+		c.ServiceNamespace = "payments"
+		c.Environment = "production"
+		c.Endpoint = "localhost:4317"
+		c.Protocol = "http/protobuf"
+		c.Insecure = true
+		c.Headers = map[string]string{"x-token": "abc"}
+		c.SampleRate = 0.5
+		c.MetricInterval = 30 * time.Second
+		c.RuntimeInterval = 2 * time.Second
+		c.Enabled = false
+		c.Signals = []string{signalTraces}
+	})
 
 	testza.AssertEqual(t, "svc", cfg.ServiceName)
 	testza.AssertEqual(t, "1.2.3", cfg.ServiceVersion)
@@ -169,28 +174,18 @@ func TestOtelModule_WithOptions(t *testing.T) {
 func TestOtelModule_KoanfLoad(t *testing.T) {
 	t.Parallel()
 
-	h := testkit.NewHarness(t).WithData(map[string]any{
-		"modules": map[string]any{
-			"otel": map[string]any{
-				"otel": map[string]any{
-					"default": map[string]any{
-						"service_name":     "from-config",
-						"service_version":  "2.0.0",
-						"environment":      "staging",
-						"endpoint":         "otelcol:4317",
-						"insecure":         true,
-						"sample_rate":      0.1,
-						"metric_interval":  "30s",
-						"runtime_interval": "5s",
-						"signals":          []any{signalTraces, signalLogs},
-					},
-				},
-			},
-		},
-	})
-
 	m := otel.NewModule()
-	testza.AssertNil(t, m.LoadConfig(lakta.MustInvoke[*koanf.Koanf](h.Ctx())))
+	testza.AssertNil(t, m.LoadConfig(otelKoanf(t, map[string]any{
+		"service_name":     "from-config",
+		"service_version":  "2.0.0",
+		"environment":      "staging",
+		"endpoint":         "otelcol:4317",
+		"insecure":         true,
+		keySampleRate:      0.1,
+		"metric_interval":  "30s",
+		"runtime_interval": "5s",
+		keySignals:         []any{signalTraces, signalLogs},
+	})))
 
 	testza.AssertEqual(t, "from-config", m.Config().ServiceName)
 	testza.AssertEqual(t, "2.0.0", m.Config().ServiceVersion)
@@ -201,4 +196,69 @@ func TestOtelModule_KoanfLoad(t *testing.T) {
 	testza.AssertEqual(t, 30*time.Second, m.Config().MetricInterval)
 	testza.AssertEqual(t, 5*time.Second, m.Config().RuntimeInterval)
 	testza.AssertEqual(t, []string{signalTraces, signalLogs}, m.Config().Signals)
+}
+
+func otelKoanf(t *testing.T, section map[string]any) *koanf.Koanf {
+	t.Helper()
+
+	h := testkit.NewHarness(t).WithData(map[string]any{
+		"modules": map[string]any{
+			"otel": map[string]any{
+				"otel": map[string]any{"default": section},
+			},
+		},
+	})
+
+	return lakta.MustInvoke[*koanf.Koanf](h.Ctx())
+}
+
+func TestOtelModule_UnknownConfigKeyFails(t *testing.T) {
+	t.Parallel()
+
+	err := otel.NewModule().LoadConfig(otelKoanf(t, map[string]any{"sampling_rate": 0.5}))
+	testza.AssertNotNil(t, err)
+	testza.AssertContains(t, err.Error(), "modules.otel.otel.default.sampling_rate")
+}
+
+func TestOtelModule_ValidateConfig(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name    string
+		section map[string]any
+		wantErr string
+	}{
+		{"defaults", map[string]any{}, ""},
+		{"http protocol", map[string]any{keyProtocol: "http/json"}, ""},
+		{"no signals", map[string]any{keySignals: []any{}}, ""},
+		{"never sample", map[string]any{keySampleRate: 0}, ""},
+		{"exporters", map[string]any{keyExporters: map[string]any{signalTraces: "otlp", signalLogs: exporterNone}}, ""},
+		{"unknown protocol", map[string]any{keyProtocol: "zipkin"}, "protocol must be one of"},
+		{"empty protocol", map[string]any{keyProtocol: ""}, "protocol must not be empty"},
+		{"unknown signal", map[string]any{keySignals: []any{signalTraces, "profiles"}}, `signals: unknown signal "profiles"`},
+		{"unknown exporter signal", map[string]any{keyExporters: map[string]any{"trace": "otlp"}}, `exporters: unknown signal "trace"`},
+		{"unknown exporter", map[string]any{keyExporters: map[string]any{signalLogs: "stdout"}}, `exporters.logs: unknown exporter "stdout"`},
+		{"sample rate above one", map[string]any{keySampleRate: 50}, "sample_rate must be between 0 and 1"},
+		{"negative sample rate", map[string]any{keySampleRate: -0.1}, "sample_rate must be between 0 and 1"},
+		{"zero metric interval", map[string]any{"metric_interval": "0s"}, "metric_interval must be positive"},
+		{"zero runtime interval", map[string]any{"runtime_interval": "0s"}, "runtime_interval must be positive"},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+
+			m := otel.NewModule()
+			testza.AssertNil(t, m.LoadConfig(otelKoanf(t, c.section)))
+
+			err := m.ValidateConfig()
+			if c.wantErr == "" {
+				testza.AssertNil(t, err)
+				return
+			}
+
+			testza.AssertNotNil(t, err)
+			testza.AssertContains(t, err.Error(), c.wantErr)
+		})
+	}
 }

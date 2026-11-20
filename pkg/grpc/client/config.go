@@ -2,6 +2,7 @@ package grpcclient
 
 import (
 	"context"
+	"errors"
 	"reflect"
 	"time"
 
@@ -16,9 +17,11 @@ import (
 )
 
 const (
-	defaultTarget           = "localhost:50051"
 	defaultKeepaliveTime    = 30 * time.Second
 	defaultKeepaliveTimeout = 20 * time.Second
+
+	// grpc-go raises a shorter client ping interval to this.
+	minKeepaliveTime = 10 * time.Second
 )
 
 // ClientRegistrar registers typed gRPC clients against a connection.
@@ -30,10 +33,13 @@ type Config struct {
 	Name string `koanf:"-"`
 
 	// Target specifies the target address for the gRPC client connection.
-	Target string `koanf:"target"`
+	Target string `koanf:"target" required:"true"`
 
 	// Insecure determines whether transport credentials should use an insecure configuration.
 	Insecure bool `koanf:"insecure"`
+
+	// Keepalive configures HTTP/2 keepalive pings.
+	Keepalive Keepalive `koanf:"keepalive"`
 
 	// TLS configures file-path based transport security (client cert for mutual
 	// TLS, CA bundle to verify the server). Ignored if Insecure or Credentials is set.
@@ -50,11 +56,44 @@ type Config struct {
 	clientTypes []reflect.Type
 }
 
+// Keepalive holds the client's keepalive parameters.
+type Keepalive struct {
+	// Time is how long a connection may see no activity before the client
+	// pings the server.
+	Time time.Duration `koanf:"time"`
+
+	// Timeout is how long the client waits for a ping to be acknowledged
+	// before closing the connection.
+	Timeout time.Duration `koanf:"timeout"`
+
+	// PermitWithoutStream sends pings while no RPC is in flight. Servers
+	// commonly disconnect clients that do so without their permission.
+	PermitWithoutStream bool `koanf:"permit_without_stream"`
+}
+
+// Validate rejects the values grpc-go would replace with its own defaults.
+func (k Keepalive) Validate() error {
+	var problems []error
+
+	if k.Time < minKeepaliveTime {
+		problems = append(problems, oops.Errorf("time must be at least %s, got %s", minKeepaliveTime, k.Time))
+	}
+	if k.Timeout <= 0 {
+		problems = append(problems, oops.Errorf("timeout must be positive, got %s", k.Timeout))
+	}
+
+	return errors.Join(problems...)
+}
+
 // NewDefaultConfig returns default configuration.
 func NewDefaultConfig() Config {
 	return Config{
-		Name:             config.DefaultInstanceName,
-		Target:           defaultTarget,
+		Name:   config.DefaultInstanceName,
+		Target: "localhost:50051",
+		Keepalive: Keepalive{
+			Time:    defaultKeepaliveTime,
+			Timeout: defaultKeepaliveTimeout,
+		},
 		ClientRegistrars: make([]ClientRegistrar, 0),
 	}
 }
@@ -86,12 +125,12 @@ func (c *Config) GetCredentials() (credentials.TransportCredentials, error) { //
 	return nil, nil
 }
 
-// KeepaliveParams returns generous client keepalive parameters.
+// KeepaliveParams returns the client's keepalive parameters.
 func (c *Config) KeepaliveParams() keepalive.ClientParameters {
 	return keepalive.ClientParameters{
-		Time:                defaultKeepaliveTime,
-		Timeout:             defaultKeepaliveTimeout,
-		PermitWithoutStream: false,
+		Time:                c.Keepalive.Time,
+		Timeout:             c.Keepalive.Timeout,
+		PermitWithoutStream: c.Keepalive.PermitWithoutStream,
 	}
 }
 
@@ -119,16 +158,6 @@ type Option func(m *Config)
 // WithName sets the instance name for this module.
 func WithName(name string) Option {
 	return func(m *Config) { m.Name = name }
-}
-
-// WithTarget sets the target address for the gRPC client.
-func WithTarget(target string) Option {
-	return func(m *Config) { m.Target = target }
-}
-
-// WithInsecure enables or disables insecure transport credentials.
-func WithInsecure(insecure bool) Option {
-	return func(m *Config) { m.Insecure = insecure }
 }
 
 // WithCredentials sets explicit transport credentials, overriding Insecure and

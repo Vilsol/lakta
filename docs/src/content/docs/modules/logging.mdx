@@ -27,7 +27,9 @@ lakta.NewRuntime(
 
 ### Built-in formats
 
-Set `format` on the slog module to skip a separate handler module: `json` writes stdlib JSON lines with the keys `time`, `level` (uppercase), `message`, plus `service` and `version` when set; `text` writes tint output for local development. Trace and span IDs are added from the active span.
+Set `format` on the slog module to skip a separate handler module: `json` writes stdlib JSON lines with the keys `time`, `level` (uppercase), `message`, plus `service` and `version` when set; `text` writes tint output for local development. Trace and span IDs are added from the active span. With `format` left empty the module uses the `slog.Handler` another module (such as tint) provides. Any other value is a configuration error.
+
+`time_format` is the Go time layout of the `text` format's timestamps (default RFC 3339); the `json` format always writes RFC 3339.
 
 ```yaml
 modules:
@@ -50,10 +52,14 @@ modules:
 
 `pkg/logging/slog` registers `*slog.Logger` in DI and sets it as the global default via `slog.SetDefault`.
 
-`global: false` (or `slog.WithGlobal(false)`) skips `slog.SetDefault`: the instance serves its logger through DI only. Only one instance in a runtime may claim the default. A second one fails startup in its `Init`:
+`level` is one of `debug`, `info` (the default), `warn` (or `warning`) and `error`. It is matched in any case, so `LAKTA_MODULES__LOGGING__SLOG__DEFAULT__LEVEL=INFO` loads as `info`. `levels` overrides the level per package path prefix with the same names, also in any case. An unknown or empty level is a configuration error at startup; it does not fall back to `info`.
+
+`level` and `levels` are [reloadable](/lakta/core-concepts/configuration/#reloadable-settings): a config reload applies them to the running logger. A reload that names an unknown level is logged as an error and the levels in force are kept. The other settings take effect only after a restart.
+
+`global: false` skips `slog.SetDefault`: the instance serves its logger through DI only. Only one instance in a runtime may claim the default. A second one fails startup in its `Init`:
 
 ```
-slog instances "default" and "audit" both claim the process-wide slog default: set `global: false` (or WithGlobal(false)) on one of them
+slog instances "default" and "audit" both claim the process-wide slog default: set `global: false` on one of them
 ```
 
 ### Configuration Reference

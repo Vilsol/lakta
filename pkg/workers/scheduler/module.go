@@ -2,6 +2,7 @@ package scheduler
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"maps"
 	"slices"
@@ -42,6 +43,10 @@ func NewModule(options ...Option) *Module {
 // The otel module always provides a TracerProvider (noop when disabled); the
 // tracer falls back to noop when otel is absent entirely.
 func (m *Module) Init(ctx context.Context, tp lakta.Optional[oteltrace.TracerProvider]) (*Scheduler, error) {
+	if err := m.config.checkJobHandlers(); err != nil {
+		return nil, err
+	}
+
 	loc, err := time.LoadLocation(m.config.Timezone)
 	if err != nil {
 		return nil, oops.Wrapf(err, "invalid scheduler timezone %q", m.config.Timezone)
@@ -132,15 +137,23 @@ func (m *Module) Shutdown(ctx context.Context) error {
 func (m *Module) OnReload(k *koanf.Koanf) {
 	ctx := m.sched.runCtx
 
-	reloaded := NewDefaultConfig()
-	reloaded.Name = m.config.Name
+	reloaded := m.CodeConfig()
+	// The handlers Init bound from DI live in the current CodeJobs.
 	reloaded.CodeJobs = m.config.CodeJobs
-	reloaded.jobBinders = m.config.jobBinders
 
 	if err := config.UnmarshalKoanf(&reloaded, k, m.ConfigPath()); err != nil {
 		slox.Error(ctx, "failed to reload scheduler config", slog.Any("error", err))
 		return
 	}
+
+	if err := errors.Join(config.Validate(&reloaded, m.ConfigPath()), reloaded.checkJobHandlers()); err != nil {
+		slox.Error(ctx, "reloaded scheduler config is invalid; keeping the previous one", slog.Any("error", err))
+		return
+	}
+
+	// Only jobs this module registered are its to remove; a job added at
+	// runtime through Scheduler.Register is not described by config at all.
+	managed := m.config.MergedJobs()
 
 	m.config = reloaded
 	desired := reloaded.MergedJobs()
@@ -149,7 +162,7 @@ func (m *Module) OnReload(k *koanf.Koanf) {
 	live := maps.Clone(m.sched.specs)
 	m.sched.mu.Unlock()
 
-	for name := range live {
+	for name := range managed {
 		if _, ok := desired[name]; !ok {
 			if err := m.sched.remove(name); err != nil {
 				slox.Error(ctx, "failed to remove job on reload", slog.String("job", name), slog.Any("error", err))

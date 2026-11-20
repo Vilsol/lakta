@@ -28,13 +28,13 @@ type pointerCollectionCfg struct {
 	Backup   []*pointerRetryCfg `koanf:"backup"`
 }
 
-func TestProcessConfigPointerStructBlock(t *testing.T) {
+func TestPointerStructBlock(t *testing.T) {
 	t.Parallel()
 
-	doc := processConfig(Entry{
+	doc := reflector{}.module(Entry{
 		Path:   collectionTestPath,
 		Config: pointerBlockCfg{Retry: &pointerRetryCfg{Attempts: 3, Delay: 5 * time.Second}},
-	}, "", nil, nil)
+	})
 
 	retry := doc.Fields[0]
 	testza.AssertEqual(t, "retry", retry.Key)
@@ -51,31 +51,41 @@ func TestProcessConfigPointerStructBlock(t *testing.T) {
 	testza.AssertEqual(t, "5s", retry.Fields[1].Default)
 }
 
-func TestProcessConfigNilPointerStructBlock(t *testing.T) {
+func TestNilPointerStructBlock(t *testing.T) {
 	t.Parallel()
 
-	doc := processConfig(Entry{Path: collectionTestPath, Config: pointerBlockCfg{}}, "", nil, nil)
+	doc := reflector{}.module(Entry{Path: collectionTestPath, Config: pointerBlockCfg{}})
 
 	retry := doc.Fields[0]
-	// a nil default still documents the block's fields, with zero defaults
+	// a nil default still documents the block's fields, at their zero values
 	testza.AssertEqual(t, 2, len(retry.Fields))
+	testza.AssertEqual(t, "0s", retry.Fields[1].Default)
+	// except a required key: its zero value is rejected, so it has no default
 	testza.AssertEqual(t, "", retry.Fields[0].Default)
+}
+
+func TestNilPointerConfig(t *testing.T) {
+	t.Parallel()
+
+	doc := reflector{}.module(Entry{Path: collectionTestPath, Config: (*pointerRetryCfg)(nil)})
+
+	testza.AssertEqual(t, 2, len(doc.Fields))
+	testza.AssertEqual(t, "0s", doc.Fields[1].Default)
 }
 
 func TestCollectionElementPointerFields(t *testing.T) {
 	t.Parallel()
 
-	doc := processConfig(Entry{
+	doc := reflector{}.module(Entry{
 		Path: collectionTestPath,
 		Config: pointerCollectionCfg{
 			Policies: []pointerElemCfg{{Name: "a", Retry: &pointerRetryCfg{Attempts: 2}}},
 			Backup:   []*pointerRetryCfg{{Attempts: 7}},
 		},
-	}, "", nil, nil)
+	})
 
-	// pointer block inside a collection element recurses, without env vars
-	policies := doc.Fields[0]
-	retry := policies.Fields[1]
+	// pointer block inside a slice item recurses, without env vars
+	retry := doc.Fields[0].Fields[0].Fields[1]
 	testza.AssertEqual(t, "retry", retry.Key)
 	testza.AssertEqual(t, 2, len(retry.Fields))
 	testza.AssertEqual(t, "2", retry.Fields[0].Default)
@@ -84,8 +94,10 @@ func TestCollectionElementPointerFields(t *testing.T) {
 	// []*T recurses like []T, defaults from the (dereferenced) first element
 	backup := doc.Fields[1]
 	testza.AssertEqual(t, "[]*reflectcfg.pointerRetryCfg", backup.Type)
-	testza.AssertEqual(t, 2, len(backup.Fields))
-	testza.AssertEqual(t, "7", backup.Fields[0].Default)
+	item := backup.Fields[0]
+	testza.AssertEqual(t, "*reflectcfg.pointerRetryCfg", item.Type)
+	testza.AssertEqual(t, 2, len(item.Fields))
+	testza.AssertEqual(t, "7", item.Fields[0].Default)
 }
 
 func TestFieldSchemaPointerStructBlock(t *testing.T) {
@@ -100,9 +112,9 @@ func TestFieldSchemaPointerStructBlock(t *testing.T) {
 	testza.AssertEqual(t, []string{keyAttempts}, s.Required)
 	testza.AssertEqual(t, false, s.AdditionalProperties)
 
-	// a required pointer block stays exempt from the parent's required list
-	def := defSchema(ModuleDoc{Fields: []FieldDoc{
+	// the loader enforces required on a pointer block too, so the schema does
+	def := objectSchema([]FieldDoc{
 		{Key: "retry", Type: "*policy.RetryConfig", Required: true, Fields: []FieldDoc{{Key: keyAttempts, Type: goTypeInt}}},
-	}})
-	testza.AssertEqual(t, 0, len(def.Required))
+	})
+	testza.AssertEqual(t, []string{"retry"}, def.Required)
 }

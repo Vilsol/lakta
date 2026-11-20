@@ -193,3 +193,55 @@ func TestTLSClientConfig_BadCertPath(t *testing.T) {
 	testza.AssertNotNil(t, err)
 	testza.AssertNil(t, cfg)
 }
+
+func TestTLSValidate(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name    string
+		tls     config.TLS
+		wantErr string
+	}{
+		{"empty", config.TLS{}, ""},
+		{"mutual tls server", config.TLS{CertFile: "c", KeyFile: "k", ClientCAFile: "ca", ClientAuth: "verify"}, ""},
+		{"client ca only", config.TLS{CAFile: "ca"}, ""},
+		{"explicit none without a cert", config.TLS{ClientAuth: "none"}, ""},
+		{"cert without key", config.TLS{CertFile: "c"}, "cert_file and key_file must be set together"},
+		{"key without cert", config.TLS{KeyFile: "k"}, "cert_file and key_file must be set together"},
+		{"client ca without a cert", config.TLS{ClientCAFile: "ca"}, "client_ca_file needs cert_file and key_file"},
+		{"client auth without a cert", config.TLS{ClientAuth: "require"}, `client_auth "require" needs cert_file and key_file`},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+
+			err := c.tls.Validate()
+			if c.wantErr == "" {
+				testza.AssertNil(t, err)
+				return
+			}
+
+			testza.AssertNotNil(t, err)
+			testza.AssertContains(t, err.Error(), c.wantErr)
+		})
+	}
+}
+
+// A module's nested tls section is checked by config.Validate: the enum on
+// client_auth and the cross-field rules, each under the section's own key.
+func TestTLSValidate_ThroughModuleConfig(t *testing.T) {
+	t.Parallel()
+
+	type moduleConfig struct {
+		TLS config.TLS `koanf:"tls"`
+	}
+
+	err := config.Validate(&moduleConfig{TLS: config.TLS{CertFile: "c", KeyFile: "k", ClientAuth: "mutual"}}, "modules.x.y.default")
+	testza.AssertNotNil(t, err)
+	testza.AssertContains(t, err.Error(), "modules.x.y.default.tls.client_auth must be one of")
+
+	err = config.Validate(&moduleConfig{TLS: config.TLS{CertFile: "c"}}, "modules.x.y.default")
+	testza.AssertNotNil(t, err)
+	testza.AssertContains(t, err.Error(), "modules.x.y.default.tls: cert_file and key_file must be set together")
+}

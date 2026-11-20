@@ -34,6 +34,17 @@ func InitModule(ctx context.Context, m Module) error {
 	if err != nil {
 		return err
 	}
+
+	// The runtime validates config before Init; skipping it here would let a
+	// module run with settings its own rules reject.
+	if v, ok := m.(ConfigValidator); ok {
+		if d, disableable := m.(Disableable); !disableable || d.Enabled() {
+			if err := v.ValidateConfig(); err != nil {
+				return err //nolint:wrapcheck // already names the config path
+			}
+		}
+	}
+
 	return runInit(ctx, m, init)
 }
 

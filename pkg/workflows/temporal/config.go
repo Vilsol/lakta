@@ -8,6 +8,7 @@ import (
 
 	"github.com/Vilsol/lakta/pkg/config"
 	"github.com/Vilsol/lakta/pkg/lakta"
+	"github.com/samber/oops"
 	"go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc"
 	"go.temporal.io/sdk/client"
 	"go.temporal.io/sdk/interceptor"
@@ -16,10 +17,6 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/credentials/insecure"
-)
-
-const (
-	defaultTarget = "localhost:7233"
 )
 
 // Registrar is the plain registrar signature. WithRegistrar also accepts
@@ -34,8 +31,9 @@ type Config struct {
 	// Target specifies the Temporal server's target address for client connections.
 	Target string `koanf:"target"`
 
-	// TaskQueue specifies the Temporal task queue name for workflow and activity execution.
-	TaskQueue string `koanf:"task_queue" required:"true"`
+	// TaskQueue specifies the Temporal task queue name for workflow and activity
+	// execution. Needed only while the worker is enabled.
+	TaskQueue string `koanf:"task_queue"`
 
 	// Namespace defines the Temporal namespace to be used for client and worker operations.
 	Namespace string `koanf:"namespace"`
@@ -52,7 +50,7 @@ type Config struct {
 
 	// Enabled turns the worker on. When false no worker runs and Start just
 	// waits for shutdown; the lazy client is still registered so dependents
-	// start, and it connects only if something uses it. Default true.
+	// start, and it connects only if something uses it.
 	Enabled bool `koanf:"enabled"`
 
 	healthInterval time.Duration
@@ -63,7 +61,7 @@ type Config struct {
 func NewDefaultConfig() Config {
 	return Config{
 		Name:       config.DefaultInstanceName,
-		Target:     defaultTarget,
+		Target:     "localhost:7233",
 		Registrars: make([]lakta.Constructor, 0),
 		Namespace:  "default",
 		Enabled:    true,
@@ -76,6 +74,14 @@ func NewDefaultConfig() Config {
 // NewConfig returns configuration with provided options based on defaults.
 func NewConfig(options ...Option) Config {
 	return config.Apply(NewDefaultConfig(), options...)
+}
+
+// Validate checks the rules tags cannot express.
+func (c *Config) Validate() error {
+	if c.Enabled && c.TaskQueue == "" {
+		return oops.Errorf("task_queue is required while the worker is enabled")
+	}
+	return nil
 }
 
 // GetCredentials returns the transport credentials, applying Insecure if set.
@@ -127,31 +133,6 @@ type Option func(m *Config)
 // WithName sets the instance name for this module.
 func WithName(name string) Option {
 	return func(m *Config) { m.Name = name }
-}
-
-// WithTarget sets the target address for the Temporal server.
-func WithTarget(target string) Option {
-	return func(m *Config) { m.Target = target }
-}
-
-// WithTaskQueue sets the Temporal task queue name.
-func WithTaskQueue(queue string) Option {
-	return func(m *Config) { m.TaskQueue = queue }
-}
-
-// WithNamespace sets the Temporal namespace.
-func WithNamespace(namespace string) Option {
-	return func(m *Config) { m.Namespace = namespace }
-}
-
-// WithInsecure enables or disables insecure transport credentials.
-func WithInsecure(insecure bool) Option {
-	return func(m *Config) { m.Insecure = insecure }
-}
-
-// WithEnabled turns the worker on or off; the lazy client is registered either way.
-func WithEnabled(enabled bool) Option {
-	return func(m *Config) { m.Enabled = enabled }
 }
 
 func withHealthInterval(d time.Duration) Option {

@@ -5,15 +5,31 @@ import (
 	"time"
 
 	"github.com/Vilsol/lakta/pkg/config"
+	"github.com/samber/oops"
 )
 
 // Spec declares one named cache's sizing. v1 keys only — refresh_after and
 // max_weight are intentionally trimmed.
 type Spec struct {
-	MaxSize     int           `koanf:"max_size"`     // entry-count bound -> otter MaximumSize
+	MaxSize     int           `koanf:"max_size"`     // entry-count bound -> otter MaximumSize; 0 = unbounded
 	TTL         time.Duration `koanf:"ttl"`          // expire-after-write; 0 = none
 	TTLAccess   time.Duration `koanf:"ttl_access"`   // expire-after-access; 0 = none
 	RecordStats bool          `koanf:"record_stats"` // attach the otel StatsRecorder
+}
+
+// Validate rejects negative sizing, which would otherwise read as "none". Specs
+// are map entries, which are validated by value, hence the value receiver.
+func (s Spec) Validate() error {
+	if s.MaxSize < 0 {
+		return oops.Errorf("max_size must not be negative")
+	}
+	if s.TTL < 0 {
+		return oops.Errorf("ttl must not be negative")
+	}
+	if s.TTLAccess < 0 {
+		return oops.Errorf("ttl_access must not be negative")
+	}
+	return nil
 }
 
 // Config mirrors pool.Config: config Caches overlay code-only CodeCaches by name.
@@ -23,7 +39,7 @@ type Config struct {
 
 	// Caches holds config-declared caches. Prefer snake_case names; hyphens
 	// cannot be overridden via environment variables.
-	Caches map[string]Spec `koanf:"caches"`
+	Caches map[string]Spec `koanf:"caches" reload:"true"`
 
 	// CodeCaches holds caches registered via WithCache (code-only); a config
 	// entry with the same name replaces it wholesale.

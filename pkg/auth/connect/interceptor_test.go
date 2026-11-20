@@ -92,8 +92,10 @@ func startWith(t *testing.T, jwksUp bool, authOpts ...connectmod.Option) *env {
 	}
 
 	server := connectmod.NewModule(append([]connectmod.Option{
-		connectmod.WithHost("127.0.0.1"),
-		connectmod.WithPort(0),
+		func(c *connectmod.Config) {
+			c.Host = "127.0.0.1"
+			c.Port = 0
+		},
 		connectmod.WithService(func(_ context.Context, opts []connect.HandlerOption) (string, http.Handler) {
 			mux := http.NewServeMux()
 			mux.Handle(privateRPC, connect.NewUnaryHandler(privateRPC, whoami, opts...))
@@ -108,12 +110,14 @@ func startWith(t *testing.T, jwksUp bool, authOpts ...connectmod.Option) *env {
 		logger,
 		// Listed before the verifier: the auth slot's *verifier.Registry parameter orders them.
 		server,
-		verifier.NewModule(verifier.WithIssuers(verifier.IssuerConfig{
-			Issuer:     jwks.IssuerURL("qms-internal"),
-			Audience:   []string{audience},
-			Algorithms: []string{"RS256"},
-			TokenType:  "Bearer",
-		})),
+		verifier.NewModule(func(c *verifier.Config) {
+			c.Issuers = []verifier.IssuerConfig{{
+				Issuer:     jwks.IssuerURL("qms-internal"),
+				Audience:   []string{audience},
+				Algorithms: []string{"RS256"},
+				TokenType:  "Bearer",
+			}}
+		}),
 	)
 
 	return &env{base: "http://" + testkit.WaitForAddr(t, server).String(), jwks: jwks, logs: logs}

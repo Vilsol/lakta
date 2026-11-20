@@ -49,8 +49,10 @@ func TestGRPCClientModule_Init(t *testing.T) {
 	addr := startTestGRPCServer(t)
 	h := testkit.NewHarness(t)
 	m := grpcclient.NewModule(
-		grpcclient.WithTarget(addr),
-		grpcclient.WithInsecure(true),
+		func(c *grpcclient.Config) {
+			c.Target = addr
+			c.Insecure = true
+		},
 	)
 
 	testza.AssertNil(t, lakta.InitModule(h.Ctx(), m))
@@ -63,8 +65,10 @@ func TestGRPCClientModule_WithClient_RegistersInDI(t *testing.T) {
 	addr := startTestGRPCServer(t)
 	h := testkit.NewHarness(t)
 	m := grpcclient.NewModule(
-		grpcclient.WithTarget(addr),
-		grpcclient.WithInsecure(true),
+		func(c *grpcclient.Config) {
+			c.Target = addr
+			c.Insecure = true
+		},
 		grpcclient.WithClient(healthpb.NewHealthClient),
 	)
 
@@ -82,8 +86,10 @@ func TestGRPCClientModule_MakesRPCCall(t *testing.T) {
 	addr := startTestGRPCServer(t)
 	h := testkit.NewHarness(t)
 	m := grpcclient.NewModule(
-		grpcclient.WithTarget(addr),
-		grpcclient.WithInsecure(true),
+		func(c *grpcclient.Config) {
+			c.Target = addr
+			c.Insecure = true
+		},
 		grpcclient.WithClient(healthpb.NewHealthClient),
 	)
 
@@ -116,8 +122,10 @@ func TestGRPCClientModule_ProvidesClientToConstructor(t *testing.T) {
 
 	// The client module is listed after its consumer: Provides() orders it first.
 	rh := testkit.NewRuntimeHarness(t, consumer, grpcclient.NewModule(
-		grpcclient.WithTarget(addr),
-		grpcclient.WithInsecure(true),
+		func(c *grpcclient.Config) {
+			c.Target = addr
+			c.Insecure = true
+		},
 		grpcclient.WithClient(healthpb.NewHealthClient),
 	))
 
@@ -149,8 +157,10 @@ func TestGRPCClientModule_TwoInstancesWithDifferentClientTypes(t *testing.T) {
 	newInstance := func(name string, typed grpcclient.Option) *grpcclient.Module {
 		return grpcclient.NewModule(
 			grpcclient.WithName(name),
-			grpcclient.WithTarget("127.0.0.1:1"), // never dialled
-			grpcclient.WithInsecure(true),
+			func(c *grpcclient.Config) {
+				c.Target = "127.0.0.1:1" // never dialled
+				c.Insecure = true
+			},
 			typed,
 			grpcclient.WithClient(healthpb.NewHealthClient),
 		)

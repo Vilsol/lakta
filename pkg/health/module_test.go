@@ -64,7 +64,10 @@ func TestHealthModule_WithComponentName(t *testing.T) {
 	t.Parallel()
 
 	h := testkit.NewHarness(t)
-	m := health.NewModule(health.WithComponentName("my-service"), health.WithComponentVersion("1.0.0"))
+	m := health.NewModule(func(c *health.Config) {
+		c.ComponentName = "my-service"
+		c.ComponentVersion = "1.0.0"
+	})
 
 	testza.AssertNil(t, lakta.InitModule(h.Ctx(), m))
 
@@ -155,4 +158,22 @@ func TestHealthModule_TwoInstancesInOneRuntime(t *testing.T) {
 	ready, err := registries.Get("ready")
 	testza.AssertNil(t, err)
 	testza.AssertEqual(t, healthgo.StatusUnavailable, ready.Measure(context.Background()).Status)
+}
+
+func TestHealthModule_UnknownConfigKeyFails(t *testing.T) {
+	t.Parallel()
+
+	s := testkit.NewSlice(t, health.NewModule()).WithConfig(map[string]any{
+		"modules": map[string]any{
+			"health": map[string]any{
+				"health": map[string]any{
+					"default": map[string]any{"component": "my-service"},
+				},
+			},
+		},
+	}).Start()
+
+	err := s.Shutdown()
+	testza.AssertNotNil(t, err)
+	testza.AssertContains(t, err.Error(), "modules.health.health.default.component")
 }

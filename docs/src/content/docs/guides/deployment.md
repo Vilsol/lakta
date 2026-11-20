@@ -90,6 +90,10 @@ env:
 
 The full key-to-variable mapping is generated in the [Environment Variables reference](/lakta/reference/env-vars/).
 
+Environment variables are checked like any other source. A variable under a module's block that names no key of that module (`..._DEFAULT__PROT` for `port`) stops the service with an unknown-key error, as does a value outside a key's allowed set. A rollout with such a mistake fails at startup, before the pod becomes ready. See [Configuration](/lakta/core-concepts/configuration/#checks-at-startup).
+
+If the image bakes in one config file shared by several services, each service logs a warning for the blocks it does not read. Leave `config.WithStrict()` off in that setup; turn it on when the service has a config file of its own.
+
 ## OpenTelemetry export
 
 The `otel` module reads standard exporter settings from its config block; in a cluster you typically point it at a local collector:

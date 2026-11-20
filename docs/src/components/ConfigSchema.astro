@@ -1,72 +1,58 @@
 ---
 import { Code } from '@astrojs/starlight/components';
 import docs from 'virtual:lakta-docs';
+import { type FieldDoc, type ModuleDoc, LIST_ITEM, MAP_KEY, concretePath, elementOf, headingFor } from './configTree';
 
-interface Field {
-	key: string;
-	type: string;
-	default?: string;
-	enum?: string;
-	required?: boolean;
-}
-
-interface Module {
-	configPath: string;
-	fields?: Field[];
-	passthrough?: { targetPackage: string; targetType: string };
-}
-
-function isNumeric(t: string): boolean {
-	return /^(int|uint|float)/.test(t);
-}
-
-// scalarValue renders the YAML value for a single field, using its documented
-// default where present and a type-appropriate placeholder otherwise.
-function scalarValue(f: Field): string {
+// yamlValue renders a documented default as a YAML value. A key without one
+// (unset string, nil block, empty list) has no value to show.
+function yamlValue(f: FieldDoc): string | undefined {
 	const d = f.default;
-	if (f.type === 'string') return d != null ? `"${d}"` : '""';
-	if (f.type === 'bool') return d ?? 'false';
-	if (f.type.startsWith('time.')) return d != null ? `"${d}"` : '"0s"';
-	if (isNumeric(f.type)) return d ?? '0';
-	if (f.type.startsWith('[]')) return '[]';
-	if (f.type.startsWith('map[')) return '{}';
-	return d != null ? `"${d}"` : '""';
+	if (d == null) return undefined;
+	// booleans, numbers and JSON-rendered lists/maps are valid YAML as they are
+	if (f.type !== 'string' && /^(true|false|-?\d+(\.\d+)?|[[{].*)$/.test(d)) return d;
+	return JSON.stringify(d);
 }
 
-function trailingComment(f: Field): string {
+function note(f: FieldDoc): string {
 	const notes: string[] = [];
 	if (f.required) notes.push('required');
 	if (f.enum) notes.push(`one of: ${f.enum.split(',').join(', ')}`);
-	// A composite type with a documented default can't be shown inline; surface it here.
-	if (f.default != null && (f.type.startsWith('[]') || f.type.startsWith('map['))) {
-		notes.push(`default: ${f.default}`);
-	}
 	return notes.length ? `  # ${notes.join('; ')}` : '';
 }
 
-// buildYaml reconstructs the nested config block from a module's configPath
-// (e.g. "modules.db.pgx.<name>") and its flat field list.
-function buildYaml(mod: Module): string {
-	const segments = mod.configPath.split('.').map((s) => (s === '<name>' ? 'default' : s));
+// render prints fields as the YAML a user writes: nested blocks indent, a map
+// of structs gets its <name> level, a list of structs its "- " items. Keys
+// without a default are commented out with their type instead of being given
+// a made-up value.
+function render(fields: FieldDoc[], indent: string): string[] {
+	return fields.flatMap((f): string[] => {
+		if (!f.fields?.length) {
+			const value = yamlValue(f);
+			return [value === undefined ? `${indent}# ${f.key}: <${f.type}>${note(f)}` : `${indent}${f.key}: ${value}${note(f)}`];
+		}
+
+		const head = `${indent}${f.key}:${note(f)}`;
+		const elem = elementOf(f);
+		if (!elem) return [head, ...render(f.fields, indent + '  ')];
+
+		const body = render(elem.fields ?? [], indent + '    ');
+		if (elem.key === MAP_KEY) return [head, `${indent}  ${MAP_KEY}:`, ...body];
+
+		// LIST_ITEM: the first key of the item carries the dash
+		if (body.length) body[0] = `${indent}  - ${body[0].trimStart()}`;
+		return [head, ...body];
+	});
+}
+
+// buildYaml nests a module's keys under its config path, e.g.
+// "modules.db.pgx.<name>" with the instance shown as "default".
+function buildYaml(mod: ModuleDoc): string {
+	const segments = concretePath(mod.configPath).split('.');
 	const lines = segments.map((seg, i) => `${'  '.repeat(i)}${seg}:`);
-	const fieldIndent = '  '.repeat(segments.length);
-
-	for (const f of mod.fields ?? []) {
-		lines.push(`${fieldIndent}${f.key}: ${scalarValue(f)}${trailingComment(f)}`);
-	}
-
-	if (mod.passthrough) {
-		lines.push(`${fieldIndent}# + any ${mod.passthrough.targetPackage} ${mod.passthrough.targetType} field via raw passthrough`);
-	}
-
-	return lines.join('\n');
+	return [...lines, ...render(mod.fields ?? [], '  '.repeat(segments.length))].join('\n');
 }
 
-function headingFor(configPath: string): string {
-	return configPath.replace(/\.<name>$/, '');
-}
-
-const modules = (docs.modules as Module[])
+const modules = (docs.modules as ModuleDoc[])
 	.slice()
 	.sort((a, b) => headingFor(a.configPath).localeCompare(headingFor(b.configPath)));
 ---

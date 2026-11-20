@@ -18,7 +18,14 @@ import (
 func TestFormatJSON_OnbKeysServiceVersionAndTrace(t *testing.T) {
 	var buf bytes.Buffer
 	h := testkit.NewHarness(t)
-	m := NewModule(WithFormat(FormatJSON), WithWriter(&buf), WithService("tmplsvc"), WithVersion("1.2.3"))
+	m := NewModule(
+		func(c *Config) {
+			c.Format = FormatJSON
+			c.Service = "tmplsvc"
+			c.Version = "1.2.3"
+		},
+		WithWriter(&buf),
+	)
 	testza.AssertNil(t, lakta.InitModule(h.Ctx(), m))
 
 	ctx, span := sdktrace.NewTracerProvider().Tracer("test").Start(t.Context(), "op")
@@ -42,7 +49,7 @@ func TestFormatJSON_OnbKeysServiceVersionAndTrace(t *testing.T) {
 func TestFormatText_UsesTint(t *testing.T) {
 	var buf bytes.Buffer
 	h := testkit.NewHarness(t)
-	m := NewModule(WithFormat(FormatText), WithWriter(&buf))
+	m := NewModule(func(c *Config) { c.Format = FormatText }, WithWriter(&buf))
 	testza.AssertNil(t, lakta.InitModule(h.Ctx(), m))
 
 	m.logger.Info("hello")
@@ -73,8 +80,15 @@ func TestSlogModule_TwoInstancesInOneRuntime(t *testing.T) {
 	var app, audit bytes.Buffer
 
 	err := lakta.NewRuntime(
-		NewModule(WithName("app"), WithFormat(FormatJSON), WithWriter(&app)),
-		NewModule(WithName("audit"), WithFormat(FormatJSON), WithWriter(&audit), WithGlobal(false)),
+		NewModule(WithName("app"), func(c *Config) { c.Format = FormatJSON }, WithWriter(&app)),
+		NewModule(
+			WithName("audit"),
+			func(c *Config) {
+				c.Format = FormatJSON
+				c.Global = false
+			},
+			WithWriter(&audit),
+		),
 		probe,
 	).RunContext(ctx)
 	testza.AssertNil(t, err)

@@ -95,8 +95,10 @@ func startBehavior(t *testing.T, opts ...connectmod.Option) (string, *syncBuffer
 
 	buf := &syncBuffer{}
 	opts = append([]connectmod.Option{
-		connectmod.WithHost("127.0.0.1"),
-		connectmod.WithPort(0),
+		func(c *connectmod.Config) {
+			c.Host = loopbackHost
+			c.Port = 0
+		},
 		connectmod.WithService(func(_ context.Context, hopts []connect.HandlerOption) (string, http.Handler) {
 			return testv1connect.NewEchoServiceHandler(behaviorServer{}, hopts...)
 		}),
@@ -203,8 +205,10 @@ func TestSlots_FactoryErrorFailsInit(t *testing.T) {
 	t.Parallel()
 
 	m := connectmod.NewModule(
-		connectmod.WithHost("127.0.0.1"),
-		connectmod.WithPort(0),
+		func(c *connectmod.Config) {
+			c.Host = loopbackHost
+			c.Port = 0
+		},
 		connectmod.WithSlot(connectmod.SlotAuthz, func(context.Context) (connect.Interceptor, error) {
 			return nil, stderrors.New("no rules")
 		}),
@@ -222,7 +226,10 @@ func echoService(_ context.Context, hopts []connect.HandlerOption) (string, http
 
 func runInit(t *testing.T, opts ...connectmod.Option) error {
 	t.Helper()
-	opts = append([]connectmod.Option{connectmod.WithHost("127.0.0.1"), connectmod.WithPort(0)}, opts...)
+	opts = append([]connectmod.Option{func(c *connectmod.Config) {
+		c.Host = loopbackHost
+		c.Port = 0
+	}}, opts...)
 	return lakta.NewRuntime(connectmod.NewModule(opts...)).RunContext(t.Context()) //nolint:wrapcheck // tests inspect the raw error
 }
 
@@ -342,7 +349,10 @@ func TestRequestID_AcceptsValidGeneratesOtherwise(t *testing.T) {
 func TestDeadline_DefaultAppliedAndClientDeadlineCapped(t *testing.T) {
 	t.Parallel()
 
-	base, _ := startBehavior(t, connectmod.WithDefaultDeadline(3*time.Second), connectmod.WithMaxDeadline(5*time.Second))
+	base, _ := startBehavior(t, func(c *connectmod.Config) {
+		c.DefaultDeadline = 3 * time.Second
+		c.MaxDeadline = 5 * time.Second
+	})
 
 	resp, err := echo(t, base, "deadline")
 	testza.AssertNil(t, err)
@@ -362,7 +372,7 @@ func TestDeadline_DefaultAppliedAndClientDeadlineCapped(t *testing.T) {
 func TestLimits_OversizedUnaryRejected(t *testing.T) {
 	t.Parallel()
 
-	base, _ := startBehavior(t, connectmod.WithReadMaxBytes(1024))
+	base, _ := startBehavior(t, func(c *connectmod.Config) { c.ReadMaxBytes = 1024 })
 
 	_, err := echo(t, base, strings.Repeat("x", 64*1024))
 	testza.AssertEqual(t, connect.CodeResourceExhausted, connect.CodeOf(err))
@@ -411,8 +421,10 @@ func TestMountedHook_ErrorFailsInit(t *testing.T) {
 	t.Parallel()
 
 	m := connectmod.NewModule(
-		connectmod.WithHost("127.0.0.1"),
-		connectmod.WithPort(0),
+		func(c *connectmod.Config) {
+			c.Host = loopbackHost
+			c.Port = 0
+		},
 		connectmod.WithService(func(_ context.Context, hopts []connect.HandlerOption) (string, http.Handler) {
 			return testv1connect.NewEchoServiceHandler(behaviorServer{}, hopts...)
 		}),

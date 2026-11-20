@@ -33,11 +33,11 @@ func TestTemporalModule_Start_ConnectsAndRunsWorker(t *testing.T) {
 	t.Parallel()
 
 	srv := startDevServer(t)
-	m := pkgtemporal.NewModule(
-		pkgtemporal.WithTarget(srv.FrontendHostPort()),
-		pkgtemporal.WithInsecure(true),
-		pkgtemporal.WithTaskQueue("test"),
-	)
+	m := pkgtemporal.NewModule(func(c *pkgtemporal.Config) {
+		c.Target = srv.FrontendHostPort()
+		c.Insecure = true
+		c.TaskQueue = "test"
+	})
 
 	rh := testkit.NewRuntimeHarness(t, m)
 	testza.AssertNil(t, rh.Shutdown())
@@ -48,17 +48,19 @@ func TestTemporalModule_ReadyOnlyWithExistingNamespace(t *testing.T) {
 
 	srv := startDevServer(t)
 
-	ready := pkgtemporal.NewModule(
-		pkgtemporal.WithTarget(srv.FrontendHostPort()),
-		pkgtemporal.WithTaskQueue("ready-queue"),
-		pkgtemporal.WithInsecure(true),
-	)
+	ready := pkgtemporal.NewModule(func(c *pkgtemporal.Config) {
+		c.Target = srv.FrontendHostPort()
+		c.TaskQueue = "ready-queue"
+		c.Insecure = true
+	})
 	missing := pkgtemporal.NewModule(
 		pkgtemporal.WithName("missing"),
-		pkgtemporal.WithTarget(srv.FrontendHostPort()),
-		pkgtemporal.WithNamespace("does-not-exist"),
-		pkgtemporal.WithTaskQueue("missing-queue"),
-		pkgtemporal.WithInsecure(true),
+		func(c *pkgtemporal.Config) {
+			c.Target = srv.FrontendHostPort()
+			c.Namespace = "does-not-exist"
+			c.TaskQueue = "missing-queue"
+			c.Insecure = true
+		},
 	)
 	testkit.NewRuntimeHarness(t, ready)
 	testkit.NewRuntimeHarness(t, missing)

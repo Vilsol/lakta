@@ -81,7 +81,7 @@ func TestPGXModule_StartAsync_RegistersPool(t *testing.T) {
 
 	dsn := startPostgresContainer(t)
 	h := testkit.NewHarness(t)
-	m := pkgpgx.NewModule(pkgpgx.WithDSN(dsn))
+	m := pkgpgx.NewModule(func(c *pkgpgx.Config) { c.DSN = dsn })
 
 	testza.AssertNil(t, lakta.InitModule(h.Ctx(), m))
 	testza.AssertNil(t, m.StartAsync(h.Ctx()))
@@ -97,7 +97,7 @@ func TestPGXModule_StartAsync_RegistersSQLDB(t *testing.T) {
 
 	dsn := startPostgresContainer(t)
 	h := testkit.NewHarness(t)
-	m := pkgpgx.NewModule(pkgpgx.WithDSN(dsn))
+	m := pkgpgx.NewModule(func(c *pkgpgx.Config) { c.DSN = dsn })
 
 	testza.AssertNil(t, lakta.InitModule(h.Ctx(), m))
 	testza.AssertNil(t, m.StartAsync(h.Ctx()))
@@ -118,7 +118,10 @@ func TestPGXModule_StartAsync_RegistersHealthCheck(t *testing.T) {
 	testza.AssertNil(t, err)
 	testkit.WithValue(h, healthInstance)
 
-	m := pkgpgx.NewModule(pkgpgx.WithDSN(dsn), pkgpgx.WithHealthCheck(true))
+	m := pkgpgx.NewModule(func(c *pkgpgx.Config) {
+		c.DSN = dsn
+		c.HealthCheck = true
+	})
 
 	testza.AssertNil(t, lakta.InitModule(h.Ctx(), m))
 	testza.AssertNil(t, m.StartAsync(h.Ctx()))
@@ -141,7 +144,7 @@ func TestPGXModule_Shutdown_ClosesPool(t *testing.T) {
 
 	dsn := startPostgresContainer(t)
 	h := testkit.NewHarness(t)
-	m := pkgpgx.NewModule(pkgpgx.WithDSN(dsn))
+	m := pkgpgx.NewModule(func(c *pkgpgx.Config) { c.DSN = dsn })
 
 	testza.AssertNil(t, lakta.InitModule(h.Ctx(), m))
 	testza.AssertNil(t, m.StartAsync(h.Ctx()))
@@ -173,7 +176,7 @@ func initPools(t *testing.T, names ...string) context.Context {
 
 	h := testkit.NewHarness(t)
 	for _, name := range names {
-		m := pkgpgx.NewModule(pkgpgx.WithName(name), pkgpgx.WithDSN(unreachableDSN(name)))
+		m := pkgpgx.NewModule(pkgpgx.WithName(name), func(c *pkgpgx.Config) { c.DSN = unreachableDSN(name) })
 		testza.AssertNil(t, lakta.InitModule(h.Ctx(), m))
 		t.Cleanup(func() { _ = m.Shutdown(context.Background()) })
 	}
@@ -201,8 +204,8 @@ func TestPGXModule_TwoInstancesInOneRuntime(t *testing.T) {
 	// StartAsync has no database to reach, so the run ends in an error once
 	// Init is done; only what Init registered is under test.
 	_ = lakta.NewRuntime(
-		pkgpgx.NewModule(pkgpgx.WithName(primaryName), pkgpgx.WithDSN(unreachableDSN(primaryName))),
-		pkgpgx.NewModule(pkgpgx.WithName(replicaName), pkgpgx.WithDSN(unreachableDSN(replicaName))),
+		pkgpgx.NewModule(pkgpgx.WithName(primaryName), func(c *pkgpgx.Config) { c.DSN = unreachableDSN(primaryName) }),
+		pkgpgx.NewModule(pkgpgx.WithName(replicaName), func(c *pkgpgx.Config) { c.DSN = unreachableDSN(replicaName) }),
 		probe,
 	).RunContext(ctx)
 
@@ -226,7 +229,10 @@ func TestPGXModule_Init_HealthCheckWithoutHealthModuleFails(t *testing.T) {
 	t.Parallel()
 
 	h := testkit.NewHarness(t)
-	m := pkgpgx.NewModule(pkgpgx.WithDSN(unreachableDSN("db")), pkgpgx.WithHealthCheck(true))
+	m := pkgpgx.NewModule(func(c *pkgpgx.Config) {
+		c.DSN = unreachableDSN("db")
+		c.HealthCheck = true
+	})
 
 	err := lakta.InitModule(h.Ctx(), m)
 	testza.AssertNotNil(t, err)

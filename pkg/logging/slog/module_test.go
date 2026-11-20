@@ -25,7 +25,11 @@ const (
 	keySlog     = "slog"
 	keyDefault  = "default"
 	keyLevel    = "level"
+	keyLevels   = "levels"
 	laktaModule = "github.com/Vilsol/lakta"
+
+	// levelUnknown is a level name the parser does not know.
+	levelUnknown = "loud"
 )
 
 func withRecordingHandler(h *testkit.Harness) *testkit.Harness {
@@ -212,7 +216,7 @@ func TestSlogModule_ValidateLevelPrefixes_KnownPrefix(t *testing.T) {
 				keySlog: map[string]any{
 					keyDefault: map[string]any{
 						keyLevel: levelInfo,
-						"levels": map[string]any{
+						keyLevels: map[string]any{
 							laktaModule: levelDebug,
 						},
 					},
@@ -239,7 +243,7 @@ func TestSlogModule_ValidateLevelPrefixes_UnknownPrefix(t *testing.T) {
 				keySlog: map[string]any{
 					keyDefault: map[string]any{
 						keyLevel: levelInfo,
-						"levels": map[string]any{
+						keyLevels: map[string]any{
 							"github.com/nonexistent/totally/unknown/pkg": levelDebug,
 						},
 					},
@@ -254,4 +258,116 @@ func TestSlogModule_ValidateLevelPrefixes_UnknownPrefix(t *testing.T) {
 	testza.AssertNil(t, err)
 	testza.AssertNil(t, m.LoadConfig(k))
 	testza.AssertNil(t, lakta.InitModule(h.Ctx(), m))
+}
+
+func slogKoanf(t *testing.T, section map[string]any) *koanf.Koanf {
+	t.Helper()
+
+	k := koanf.New(".")
+	testza.AssertNil(t, k.Load(testkit.MapProvider(map[string]any{
+		keyModules: map[string]any{
+			keyLogging: map[string]any{
+				keySlog: map[string]any{keyDefault: section},
+			},
+		},
+	}), nil))
+
+	return k
+}
+
+func TestSlogModule_UnknownConfigKeyFails(t *testing.T) {
+	t.Parallel()
+
+	err := NewModule().LoadConfig(slogKoanf(t, map[string]any{"lvl": levelDebug}))
+	testza.AssertNotNil(t, err)
+	testza.AssertContains(t, err.Error(), "modules.logging.slog.default.lvl")
+}
+
+func TestSlogModule_ValidateConfig(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name    string
+		section map[string]any
+		wantErr string
+	}{
+		{"defaults", map[string]any{}, ""},
+		{"warning level", map[string]any{keyLevel: levelWarning}, ""},
+		{"package levels", map[string]any{keyLevels: map[string]any{"pkg/a": levelError}}, ""},
+		{"unknown level", map[string]any{keyLevel: levelUnknown}, "level must be one of"},
+		{"empty level", map[string]any{keyLevel: ""}, "level must not be empty"},
+		{"unknown package level", map[string]any{keyLevels: map[string]any{"pkg/a": levelUnknown}}, "levels.pkg/a"},
+		{"unknown format", map[string]any{"format": "xml"}, "format must be one of"},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+
+			m := NewModule()
+			testza.AssertNil(t, m.LoadConfig(slogKoanf(t, c.section)))
+
+			err := m.ValidateConfig()
+			if c.wantErr == "" {
+				testza.AssertNil(t, err)
+				return
+			}
+
+			testza.AssertNotNil(t, err)
+			testza.AssertContains(t, err.Error(), c.wantErr)
+		})
+	}
+}
+
+//nolint:paralleltest // Module.Init mutates the global slog default; serial by design
+func TestSlogModule_InitRejectsUnknownLevel(t *testing.T) {
+	h := withRecordingHandler(testkit.NewHarness(t))
+
+	m := NewModule(func(c *Config) { c.Level = levelUnknown })
+	err := lakta.InitModule(h.Ctx(), m)
+	testza.AssertNotNil(t, err)
+	testza.AssertContains(t, err.Error(), levelUnknown)
+}
+
+//nolint:paralleltest // Module.Init mutates the global slog default; serial by design
+func TestSlogModule_ReloadWithUnknownLevelKeepsLevels(t *testing.T) {
+	h := withRecordingHandler(testkit.NewHarness(t))
+
+	m := NewModule(func(c *Config) { c.Level = levelError })
+	testza.AssertNil(t, lakta.InitModule(h.Ctx(), m))
+
+	m.OnReload(slogKoanf(t, map[string]any{keyLevel: levelUnknown}))
+	testza.AssertEqual(t, slog.LevelError, m.Level())
+}
+
+//nolint:paralleltest // Module.Init mutates the global slog default; serial by design
+func TestSlogModule_ReloadKeepsLevelsSetInCode(t *testing.T) {
+	h := withRecordingHandler(testkit.NewHarness(t))
+
+	m := NewModule(func(c *Config) {
+		c.Level = levelError
+		c.Levels = map[string]string{laktaModule: levelDebug}
+	})
+	testza.AssertNil(t, lakta.InitModule(h.Ctx(), m))
+
+	// A reload that says nothing about the levels must not reset them to the defaults.
+	m.OnReload(slogKoanf(t, map[string]any{"service": "api"}))
+	testza.AssertEqual(t, slog.LevelError, m.Level())
+	testza.AssertEqual(t, map[string]slog.Level{laktaModule: slog.LevelDebug}, m.config.levelsParsed)
+
+	// A config value still wins, and removing it gives the code-set one back.
+	m.OnReload(slogKoanf(t, map[string]any{keyLevel: levelWarn}))
+	testza.AssertEqual(t, slog.LevelWarn, m.Level())
+
+	m.OnReload(koanf.New("."))
+	testza.AssertEqual(t, slog.LevelError, m.Level())
+}
+
+func TestSlogModule_TimeFormatCanBeEmptied(t *testing.T) {
+	t.Parallel()
+
+	m := NewModule()
+	testza.AssertNil(t, m.LoadConfig(slogKoanf(t, map[string]any{"time_format": ""})))
+	testza.AssertEqual(t, "", m.config.TimeFormat)
+	testza.AssertNil(t, m.ValidateConfig())
 }

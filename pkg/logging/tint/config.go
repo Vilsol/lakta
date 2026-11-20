@@ -19,7 +19,8 @@ type Config struct {
 	// Writer specifies the output destination for logs.
 	Writer io.Writer `code_only:"WithWriter" koanf:"-"`
 
-	// TimeFormat specifies the format for timestamping log entries.
+	// TimeFormat is the Go time layout of log timestamps; empty uses tint's own
+	// layout.
 	TimeFormat string `koanf:"time_format"`
 }
 
@@ -58,11 +59,6 @@ type Option func(m *Config)
 // WithName sets the instance name for this module.
 func WithName(name string) Option {
 	return func(m *Config) { m.Name = name }
-}
-
-// WithTimeFormat sets the time format string.
-func WithTimeFormat(format string) Option {
-	return func(m *Config) { m.TimeFormat = format }
 }
 
 // WithWriter sets the output writer (code-only, cannot be configured via files).

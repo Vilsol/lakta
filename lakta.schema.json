@@ -27,7 +27,8 @@
               },
               "additionalProperties": false
             }
-          }
+          },
+          "additionalProperties": false
         },
         "cache": {
           "type": "object",
@@ -41,7 +42,8 @@
               },
               "additionalProperties": false
             }
-          }
+          },
+          "additionalProperties": false
         },
         "db": {
           "type": "object",
@@ -55,7 +57,8 @@
               },
               "additionalProperties": false
             }
-          }
+          },
+          "additionalProperties": false
         },
         "debug": {
           "type": "object",
@@ -69,7 +72,8 @@
               },
               "additionalProperties": false
             }
-          }
+          },
+          "additionalProperties": false
         },
         "events": {
           "type": "object",
@@ -83,7 +87,8 @@
               },
               "additionalProperties": false
             }
-          }
+          },
+          "additionalProperties": false
         },
         "features": {
           "type": "object",
@@ -97,7 +102,8 @@
               },
               "additionalProperties": false
             }
-          }
+          },
+          "additionalProperties": false
         },
         "grpc": {
           "type": "object",
@@ -120,7 +126,8 @@
               },
               "additionalProperties": false
             }
-          }
+          },
+          "additionalProperties": false
         },
         "health": {
           "type": "object",
@@ -134,7 +141,8 @@
               },
               "additionalProperties": false
             }
-          }
+          },
+          "additionalProperties": false
         },
         "http": {
           "type": "object",
@@ -175,7 +183,8 @@
               },
               "additionalProperties": false
             }
-          }
+          },
+          "additionalProperties": false
         },
         "logging": {
           "type": "object",
@@ -198,7 +207,8 @@
               },
               "additionalProperties": false
             }
-          }
+          },
+          "additionalProperties": false
         },
         "otel": {
           "type": "object",
@@ -212,7 +222,8 @@
               },
               "additionalProperties": false
             }
-          }
+          },
+          "additionalProperties": false
         },
         "resilience": {
           "type": "object",
@@ -226,7 +237,8 @@
               },
               "additionalProperties": false
             }
-          }
+          },
+          "additionalProperties": false
         },
         "workers": {
           "type": "object",
@@ -249,7 +261,8 @@
               },
               "additionalProperties": false
             }
-          }
+          },
+          "additionalProperties": false
         },
         "workflows": {
           "type": "object",
@@ -263,9 +276,11 @@
               },
               "additionalProperties": false
             }
-          }
+          },
+          "additionalProperties": false
         }
-      }
+      },
+      "additionalProperties": false
     }
   },
   "$defs": {
@@ -274,79 +289,112 @@
       "properties": {
         "socket_path": {
           "type": "string",
-          "description": "socketPath is the Workload API address, e.g. unix:///spiffe-workload-api/spire-agent.sock"
+          "description": "The Workload API address, e.g. unix:///spiffe-workload-api/spire-agent.sock"
         },
         "trust_domain": {
           "type": "string",
-          "description": "trustDomain is the trust domain peers must belong to"
+          "description": "The trust domain peers must belong to"
         }
       },
-      "additionalProperties": false
+      "additionalProperties": false,
+      "required": [
+        "socket_path",
+        "trust_domain"
+      ]
     },
     "auth_verifier": {
       "type": "object",
       "properties": {
         "issuers": {
           "type": "array",
+          "description": "Applied on config reload without a restart",
           "items": {
             "type": "object",
+            "description": "One trusted JWKS/OIDC issuer. Applied on config reload without a restart",
             "properties": {
               "algorithms": {
                 "type": "array",
-                "description": "algorithms is a hard allowlist, e.g. [RS256, ES256]; alg:none is rejected",
+                "description": "A hard allowlist, e.g. [RS256, ES256]; alg:none is rejected. Applied on config reload without a restart",
                 "items": {
                   "type": "string"
                 }
               },
               "audience": {
                 "type": "array",
-                "description": "audience MUST be non-empty; the token aud must intersect it",
+                "description": "The set the token aud must intersect. Applied on config reload without a restart",
                 "items": {
                   "type": "string"
                 }
               },
               "clock_skew": {
                 "type": "string",
-                "description": "clockSkew is capped at maxClockSkew",
+                "description": "The tolerance on time claims, at most 5m. Zero means 1m: issuers are list entries, so WithDefaults fills it instead of NewDefaultConfig. Applied on config reload without a restart",
+                "default": "0s",
                 "pattern": "^([0-9]+(ns|us|µs|ms|s|m|h))+$"
               },
               "issuer": {
                 "type": "string",
-                "description": "issuer is matched against the token iss exactly (no prefix/substring)"
+                "description": "Matched against the token iss exactly (no prefix/substring). Applied on config reload without a restart"
               },
               "jwks_url": {
                 "type": "string",
-                "description": "JWKSURL is the JWKS endpoint; empty triggers OIDC discovery from Issuer"
+                "description": "The JWKS endpoint; empty triggers OIDC discovery from Issuer. Applied on config reload without a restart"
               },
               "token_type": {
                 "type": "string",
-                "description": "tokenType, when set, requires the payload claim \"typ\" to equal it"
+                "description": "TokenType, when set, requires the payload claim \"typ\" to equal it (Keycloak access tokens carry typ=Bearer; refresh/ID tokens do not). Applied on config reload without a restart"
               }
             },
-            "additionalProperties": false
+            "additionalProperties": false,
+            "required": [
+              "issuer",
+              "audience",
+              "algorithms"
+            ]
           }
         },
         "roles_claim": {
-          "type": "string"
+          "type": "string",
+          "description": "Applied on config reload without a restart"
         },
         "scope_claim": {
           "type": "string",
+          "description": "Applied on config reload without a restart",
           "default": "scope"
         },
         "static_key": {
           "type": "object",
+          "description": "The HS256 dev path; it is active only while Secret is set. Applied on config reload without a restart",
           "properties": {
             "algorithm": {
-              "type": "string"
+              "description": "Applied on config reload without a restart",
+              "default": "HS256",
+              "enum": [
+                "",
+                "HS256"
+              ]
+            },
+            "clock_skew": {
+              "type": "string",
+              "description": "The tolerance on time claims, at most 5m. Applied on config reload without a restart",
+              "default": "1m0s",
+              "pattern": "^([0-9]+(ns|us|µs|ms|s|m|h))+$"
             },
             "profiles": {
               "type": "array",
+              "description": "Lists the runtime profiles the secret may load under; under any other profile, or none, startup is refused. Applied on config reload without a restart",
+              "default": [
+                "dev",
+                "local",
+                "test"
+              ],
               "items": {
                 "type": "string"
               }
             },
             "secret": {
-              "type": "string"
+              "type": "string",
+              "description": "Enables the static key when set. Applied on config reload without a restart"
             }
           },
           "additionalProperties": false
@@ -359,26 +407,31 @@
       "properties": {
         "caches": {
           "type": "object",
-          "description": "caches holds config-declared caches. Prefer snake_case names; hyphens",
+          "description": "Holds config-declared caches. Prefer snake_case names; hyphens cannot be overridden via environment variables. Applied on config reload without a restart",
           "additionalProperties": {
             "type": "object",
+            "description": "Declares one named cache's sizing. v1 keys only — refresh_after and max_weight are intentionally trimmed. Applied on config reload without a restart",
             "properties": {
               "max_size": {
                 "type": "integer",
-                "description": "entry-count bound -> otter MaximumSize"
+                "description": "Entry-count bound -> otter MaximumSize; 0 = unbounded. Applied on config reload without a restart",
+                "default": 0
               },
               "record_stats": {
                 "type": "boolean",
-                "description": "attach the otel StatsRecorder"
+                "description": "Attach the otel StatsRecorder. Applied on config reload without a restart",
+                "default": false
               },
               "ttl": {
                 "type": "string",
-                "description": "expire-after-write; 0 = none",
+                "description": "Expire-after-write; 0 = none. Applied on config reload without a restart",
+                "default": "0s",
                 "pattern": "^([0-9]+(ns|us|µs|ms|s|m|h))+$"
               },
               "ttl_access": {
                 "type": "string",
-                "description": "expire-after-access; 0 = none",
+                "description": "Expire-after-access; 0 = none. Applied on config reload without a restart",
+                "default": "0s",
                 "pattern": "^([0-9]+(ns|us|µs|ms|s|m|h))+$"
               }
             },
@@ -393,75 +446,81 @@
       "properties": {
         "dsn": {
           "type": "string",
-          "description": "DSN is the database connection string used to configure the database connection"
+          "description": "The database connection string, as a URL or in keyword/value form. Anything it leaves out, which is everything when it is empty, comes from the standard PG* environment variables (PGHOST, PGUSER, PGDATABASE, ...) and then from pgx's own defaults"
         },
         "health_check": {
           "type": "boolean",
-          "description": "healthCheck enables or disables the database health check mechanism"
+          "description": "Enables or disables the database health check mechanism",
+          "default": false
         },
         "health_check_period": {
           "type": "string",
-          "description": "healthCheckPeriod is how often the pool checks idle connection health",
+          "description": "How often the pool checks idle connection health",
           "default": "1m0s",
           "pattern": "^([0-9]+(ns|us|µs|ms|s|m|h))+$"
         },
         "log_level": {
-          "description": "logLevel specifies the logging level for database operations, supporting values like trace, debug, info, warn, error, none",
+          "description": "The most verbose level of pgx's own events (queries, connects) that is logged; \"none\" silences them and \"warning\" is the same as \"warn\"",
           "default": "info",
           "enum": [
+            "",
             "trace",
             "debug",
             "info",
             "warn",
+            "warning",
             "error",
             "none"
           ]
         },
         "max_conn_idle_time": {
           "type": "string",
-          "description": "maxConnIdleTime is the maximum idle time before a connection is closed",
+          "description": "The maximum idle time before a connection is closed",
           "default": "30m0s",
           "pattern": "^([0-9]+(ns|us|µs|ms|s|m|h))+$"
         },
         "max_conn_lifetime": {
           "type": "string",
-          "description": "maxConnLifetime is the maximum age of a connection before it is closed",
+          "description": "The maximum age of a connection before it is closed",
           "default": "1h0m0s",
           "pattern": "^([0-9]+(ns|us|µs|ms|s|m|h))+$"
         },
         "max_open_conns": {
           "type": "integer",
-          "description": "maxOpenConns specifies the maximum number of open connections to the database. It maps to the \"max_open_conns\" configuration",
+          "description": "Specifies the maximum number of open connections to the database; at least 1",
           "default": 10
         },
         "migrations": {
           "type": "object",
-          "description": "migrations configures goose-driven schema migrations for this instance",
+          "description": "Configures goose-driven schema migrations for this instance",
           "properties": {
             "allow_missing": {
               "type": "boolean",
-              "description": "allowMissing applies out-of-order (missing) migrations instead of erroring"
+              "description": "Applies out-of-order (missing) migrations instead of erroring",
+              "default": false
             },
             "dir": {
               "type": "string",
-              "description": "dir is the sub-path within the embedded FS that holds the .sql files",
+              "description": "The sub-path within the embedded FS that holds the .sql files (the //go:embed migrations/*.sql idiom). Empty or \".\" means the FS root",
               "default": "migrations"
             },
             "lock": {
-              "description": "lock selects the on-start locking strategy: \"advisory\" uses a Postgres",
+              "description": "Selects the on-start locking strategy: \"advisory\" uses a Postgres session advisory lock (replica-safe), \"none\" disables locking",
               "default": "advisory",
               "enum": [
+                "",
                 "advisory",
                 "none"
               ]
             },
             "run_on_start": {
               "type": "boolean",
-              "description": "runOnStart applies pending migrations during StartAsync. Default false —"
+              "description": "Applies pending migrations during StartAsync. Leaving it off and migrating out-of-band from an init-container is the prod-safe path",
+              "default": false
             },
             "table": {
               "type": "string",
-              "description": "table is the migration history table name",
+              "description": "The migration history table name. Empty uses goose's own \"goose_db_version\"",
               "default": "schema_migrations"
             }
           },
@@ -469,39 +528,39 @@
         },
         "min_conns": {
           "type": "integer",
-          "description": "minConns is the minimum number of idle connections kept in the pool"
+          "description": "The minimum number of idle connections kept in the pool",
+          "default": 0
         },
         "statement_timeout": {
           "type": "string",
-          "description": "statementTimeout sets the per-statement timeout (Postgres statement_timeout). Zero disables it",
+          "description": "Sets the per-statement timeout (Postgres statement_timeout). Zero disables it",
           "default": "30s",
           "pattern": "^([0-9]+(ns|us|µs|ms|s|m|h))+$"
         }
       },
-      "additionalProperties": false,
-      "required": [
-        "dsn"
-      ]
+      "additionalProperties": false
     },
     "debug_actuator": {
       "type": "object",
       "properties": {
         "allow_insecure": {
           "type": "boolean",
-          "description": "allowInsecure downgrades the fail-closed security refusals (non-loopback"
+          "description": "Lets the module start on a non-loopback Host without Auth, with a warning. Sensitive endpoints still reject every request",
+          "default": false
         },
         "base_path": {
           "type": "string",
-          "description": "basePath prefixes every endpoint. Default /debug",
+          "description": "Prefixes every endpoint",
           "default": "/debug"
         },
         "enabled": {
           "type": "boolean",
-          "description": "enabled gates the whole module; when false the runtime skips it. Default false"
+          "description": "Gates the whole module; when false the runtime skips it",
+          "default": false
         },
         "endpoints": {
           "type": "object",
-          "description": "endpoints toggles optional endpoint groups. All default true",
+          "description": "Toggles optional endpoint groups",
           "properties": {
             "expvar": {
               "type": "boolean",
@@ -524,23 +583,23 @@
         },
         "host": {
           "type": "string",
-          "description": "host to bind the private actuator listener. Default 127.0.0.1",
+          "description": "Host to bind the private actuator listener. Unused with WithMount",
           "default": "127.0.0.1"
         },
         "port": {
           "type": "integer",
-          "description": "port to bind. Default 6060",
+          "description": "Port to bind",
           "default": 6060
         },
         "redact_patterns": {
           "type": "array",
-          "description": "redactPatterns extends (does not replace) the default key-redaction set",
+          "description": "Regular expressions that extend (do not replace) the default key-redaction set",
           "items": {
             "type": "string"
           }
         },
         "show_values": {
-          "description": "showValues controls config-value masking: never|always|when_authorized",
+          "description": "Controls config-value masking: never renders matched leaves as ******, always shows them, when_authorized shows them only to callers that pass Auth. Endpoints that do not require auth still answer everyone else, with values masked; without Auth nobody passes, so when_authorized masks like never",
           "default": "never",
           "enum": [
             "never",
@@ -549,14 +608,17 @@
           ]
         }
       },
-      "additionalProperties": false
+      "additionalProperties": false,
+      "required": [
+        "show_values"
+      ]
     },
     "events_bus": {
       "type": "object",
       "properties": {
         "buffer_size": {
           "type": "integer",
-          "description": "bufferSize is the queue capacity for each async subscription",
+          "description": "The queue capacity for each async subscription",
           "default": 1024
         }
       },
@@ -567,10 +629,8 @@
       "properties": {
         "flags": {
           "type": "object",
-          "description": "flags holds the raw flag definitions: scalars for plain values, or",
-          "additionalProperties": {
-            "type": "string"
-          }
+          "description": "Holds the raw flag definitions: scalars for plain values, or {value, rollout} objects for percentage rollouts. Prefer snake_case flag names; hyphens cannot be overridden via environment variables. Applied on config reload without a restart",
+          "additionalProperties": {}
         }
       },
       "additionalProperties": false
@@ -580,40 +640,165 @@
       "properties": {
         "insecure": {
           "type": "boolean",
-          "description": "insecure determines whether transport credentials should use an insecure configuration"
+          "description": "Determines whether transport credentials should use an insecure configuration",
+          "default": false
+        },
+        "keepalive": {
+          "type": "object",
+          "description": "Configures HTTP/2 keepalive pings",
+          "properties": {
+            "permit_without_stream": {
+              "type": "boolean",
+              "description": "Sends pings while no RPC is in flight. Servers commonly disconnect clients that do so without their permission",
+              "default": false
+            },
+            "time": {
+              "type": "string",
+              "description": "How long a connection may see no activity before the client pings the server",
+              "default": "30s",
+              "pattern": "^([0-9]+(ns|us|µs|ms|s|m|h))+$"
+            },
+            "timeout": {
+              "type": "string",
+              "description": "How long the client waits for a ping to be acknowledged before closing the connection",
+              "default": "20s",
+              "pattern": "^([0-9]+(ns|us|µs|ms|s|m|h))+$"
+            }
+          },
+          "additionalProperties": false
         },
         "target": {
           "type": "string",
-          "description": "target specifies the target address for the gRPC client connection",
+          "description": "Specifies the target address for the gRPC client connection",
           "default": "localhost:50051"
         },
         "tls": {
-          "type": "string",
-          "description": "TLS configures file-path based transport security (client cert for mutual"
+          "type": "object",
+          "description": "Configures file-path based transport security (client cert for mutual TLS, CA bundle to verify the server). Ignored if Insecure or Credentials is set",
+          "properties": {
+            "ca_file": {
+              "type": "string",
+              "description": "The path to a PEM bundle of CAs used by a client to verify the server certificate. Leave empty to use the system trust store"
+            },
+            "cert_file": {
+              "type": "string",
+              "description": "The path to the PEM-encoded certificate (server identity, or client identity for mutual TLS). Empty, together with KeyFile, leaves a server on plaintext and a client without a certificate of its own"
+            },
+            "client_auth": {
+              "description": "Overrides the server's client-certificate policy. Empty means \"require_and_verify\" when ClientCAFile is set and \"none\" otherwise",
+              "enum": [
+                "",
+                "none",
+                "request",
+                "require",
+                "verify",
+                "require_and_verify"
+              ]
+            },
+            "client_ca_file": {
+              "type": "string",
+              "description": "The path to a PEM bundle of CAs used by a server to verify client certificates. Setting it enables mutual TLS; empty verifies client certificates, if ClientAuth asks for them, against the system trust store"
+            },
+            "key_file": {
+              "type": "string",
+              "description": "The path to the PEM-encoded private key for CertFile; the two are set together"
+            }
+          },
+          "additionalProperties": false
         }
       },
-      "additionalProperties": false
+      "additionalProperties": false,
+      "required": [
+        "target"
+      ]
     },
     "grpc_server": {
       "type": "object",
       "properties": {
         "health_check": {
           "type": "boolean",
-          "description": "healthCheck determines whether gRPC health checking is enabled or disabled"
+          "description": "Determines whether gRPC health checking is enabled or disabled",
+          "default": false
         },
         "host": {
           "type": "string",
-          "description": "host specifies the address for the GRPC server to bind to",
+          "description": "Specifies the address for the GRPC server to bind to",
           "default": "0.0.0.0"
+        },
+        "keepalive": {
+          "type": "object",
+          "description": "Configures HTTP/2 keepalive pings and idle-connection handling",
+          "properties": {
+            "max_connection_idle": {
+              "type": "string",
+              "description": "Closes a connection that has had no RPC in flight for this long. Zero never closes idle connections",
+              "default": "5m0s",
+              "pattern": "^([0-9]+(ns|us|µs|ms|s|m|h))+$"
+            },
+            "min_time": {
+              "type": "string",
+              "description": "The shortest interval a client may ping at; a client pinging more often is disconnected",
+              "default": "30s",
+              "pattern": "^([0-9]+(ns|us|µs|ms|s|m|h))+$"
+            },
+            "permit_without_stream": {
+              "type": "boolean",
+              "description": "Lets clients ping while no RPC is in flight",
+              "default": true
+            },
+            "time": {
+              "type": "string",
+              "description": "How long a connection may see no activity before the server pings the client",
+              "default": "2h0m0s",
+              "pattern": "^([0-9]+(ns|us|µs|ms|s|m|h))+$"
+            },
+            "timeout": {
+              "type": "string",
+              "description": "How long the server waits for a ping to be acknowledged before closing the connection",
+              "default": "20s",
+              "pattern": "^([0-9]+(ns|us|µs|ms|s|m|h))+$"
+            }
+          },
+          "additionalProperties": false
         },
         "port": {
           "type": "integer",
-          "description": "port represents the port number on which the GRPC server listens",
+          "description": "Represents the port number on which the GRPC server listens",
           "default": 50051
         },
         "tls": {
-          "type": "string",
-          "description": "TLS configures file-path based transport security. When unset the server"
+          "type": "object",
+          "description": "Configures file-path based transport security. When unset the server listens in plaintext",
+          "properties": {
+            "ca_file": {
+              "type": "string",
+              "description": "The path to a PEM bundle of CAs used by a client to verify the server certificate. Leave empty to use the system trust store"
+            },
+            "cert_file": {
+              "type": "string",
+              "description": "The path to the PEM-encoded certificate (server identity, or client identity for mutual TLS). Empty, together with KeyFile, leaves a server on plaintext and a client without a certificate of its own"
+            },
+            "client_auth": {
+              "description": "Overrides the server's client-certificate policy. Empty means \"require_and_verify\" when ClientCAFile is set and \"none\" otherwise",
+              "enum": [
+                "",
+                "none",
+                "request",
+                "require",
+                "verify",
+                "require_and_verify"
+              ]
+            },
+            "client_ca_file": {
+              "type": "string",
+              "description": "The path to a PEM bundle of CAs used by a server to verify client certificates. Setting it enables mutual TLS; empty verifies client certificates, if ClientAuth asks for them, against the system trust store"
+            },
+            "key_file": {
+              "type": "string",
+              "description": "The path to the PEM-encoded private key for CertFile; the two are set together"
+            }
+          },
+          "additionalProperties": false
         }
       },
       "additionalProperties": false
@@ -623,11 +808,11 @@
       "properties": {
         "component_name": {
           "type": "string",
-          "description": "componentName defines the name of the component"
+          "description": "Defines the name of the component"
         },
         "component_version": {
           "type": "string",
-          "description": "componentVersion represents the version of the component"
+          "description": "Represents the version of the component"
         }
       },
       "additionalProperties": false
@@ -637,70 +822,107 @@
       "properties": {
         "allow_get": {
           "type": "boolean",
-          "description": "allowGet permits Connect GET requests (side-effect-free RPCs). Default"
+          "description": "Permits Connect GET requests (side-effect-free RPCs); otherwise GET is refused with 405",
+          "default": false
         },
         "allowed_callers": {
           "type": "array",
-          "description": "allowedCallers lists the SPIFFE IDs allowed to call this server when peer",
+          "description": "Lists the SPIFFE IDs allowed to call this server when peer auth is active (TLSProvider set or RequirePeerAuth). Empty denies everyone",
           "items": {
             "type": "string"
           }
         },
         "default_deadline": {
           "type": "string",
-          "description": "defaultDeadline is applied to unary calls whose client sent none",
+          "description": "Applied to unary calls whose client sent none. Zero leaves them without a deadline",
+          "default": "0s",
           "pattern": "^([0-9]+(ns|us|µs|ms|s|m|h))+$"
         },
         "h2c": {
           "type": "boolean",
-          "description": "h2C enables cleartext HTTP/2 (h2c) so gRPC clients work without TLS. When",
+          "description": "Enables cleartext HTTP/2 (h2c) so gRPC clients work without TLS. When TLS is set, standard HTTP/2-over-TLS is used and H2C is ignored",
           "default": true
         },
         "host": {
           "type": "string",
-          "description": "host specifies the address for the server to bind to",
+          "description": "Specifies the address for the server to bind to",
           "default": "0.0.0.0"
         },
         "max_deadline": {
           "type": "string",
-          "description": "maxDeadline caps unary client deadlines. Default 0 (no cap)",
+          "description": "Caps unary client deadlines. Zero means no cap",
+          "default": "0s",
           "pattern": "^([0-9]+(ns|us|µs|ms|s|m|h))+$"
         },
         "max_header_bytes": {
           "type": "integer",
-          "description": "maxHeaderBytes caps request header size (http.Server.MaxHeaderBytes)"
+          "description": "Caps request header size (http.Server.MaxHeaderBytes)",
+          "default": 1048576
         },
         "port": {
           "type": "integer",
-          "description": "port represents the port number on which the server listens",
+          "description": "Represents the port number on which the server listens",
           "default": 8080
         },
         "read_header_timeout": {
           "type": "string",
-          "description": "readHeaderTimeout bounds reading request headers (maps to",
+          "description": "Bounds reading request headers (maps to http.Server.ReadHeaderTimeout), as a slowloris guard. Zero means no limit",
           "default": "10s",
           "pattern": "^([0-9]+(ns|us|µs|ms|s|m|h))+$"
         },
         "read_max_bytes": {
           "type": "integer",
-          "description": "readMaxBytes caps each request message (connect ResourceExhausted beyond"
+          "description": "Caps each request message (connect ResourceExhausted beyond it) and the whole body of unary procedures. Zero means no cap",
+          "default": 0
         },
         "read_timeout": {
           "type": "string",
-          "description": "readTimeout bounds reading the entire request incl. body for unary",
+          "description": "Bounds reading the entire request incl. body for unary procedures only (a per-request read deadline). Zero means no limit. Streams are never bounded by it",
+          "default": "0s",
           "pattern": "^([0-9]+(ns|us|µs|ms|s|m|h))+$"
         },
         "require_peer_auth": {
           "type": "boolean",
-          "description": "requirePeerAuth makes mTLS and a non-empty AllowedCallers mandatory under"
+          "description": "Makes mTLS and a non-empty AllowedCallers mandatory under a production profile (anything but dev/test), failing Init otherwise",
+          "default": false
         },
         "tls": {
-          "type": "string",
-          "description": "TLS configures file-path based transport security. When unset the server"
+          "type": "object",
+          "description": "Configures file-path based transport security. When unset the server listens in plaintext (h2c if H2C is true)",
+          "properties": {
+            "ca_file": {
+              "type": "string",
+              "description": "The path to a PEM bundle of CAs used by a client to verify the server certificate. Leave empty to use the system trust store"
+            },
+            "cert_file": {
+              "type": "string",
+              "description": "The path to the PEM-encoded certificate (server identity, or client identity for mutual TLS). Empty, together with KeyFile, leaves a server on plaintext and a client without a certificate of its own"
+            },
+            "client_auth": {
+              "description": "Overrides the server's client-certificate policy. Empty means \"require_and_verify\" when ClientCAFile is set and \"none\" otherwise",
+              "enum": [
+                "",
+                "none",
+                "request",
+                "require",
+                "verify",
+                "require_and_verify"
+              ]
+            },
+            "client_ca_file": {
+              "type": "string",
+              "description": "The path to a PEM bundle of CAs used by a server to verify client certificates. Setting it enables mutual TLS; empty verifies client certificates, if ClientAuth asks for them, against the system trust store"
+            },
+            "key_file": {
+              "type": "string",
+              "description": "The path to the PEM-encoded private key for CertFile; the two are set together"
+            }
+          },
+          "additionalProperties": false
         },
         "trusted_ip_callers": {
           "type": "array",
-          "description": "trustedIPCallers lists the SPIFFE IDs whose X-Client-IP header is believed",
+          "description": "Lists the SPIFFE IDs whose X-Client-IP header is believed",
           "items": {
             "type": "string"
           }
@@ -713,7 +935,7 @@
       "properties": {
         "base_url": {
           "type": "string",
-          "description": "baseURL of the downstream service, e.g. https://dbsvc.errs.svc:8080"
+          "description": "BaseURL of the downstream service, e.g. https://dbsvc.errs.svc:8080"
         },
         "client_id": {
           "type": "string"
@@ -723,7 +945,7 @@
         },
         "max_deadline": {
           "type": "string",
-          "description": "maxDeadline caps every call: the deadline is min(inbound remaining, MaxDeadline)",
+          "description": "Caps every call: the deadline is min(inbound remaining, MaxDeadline). Zero means no cap",
           "default": "30s",
           "pattern": "^([0-9]+(ns|us|µs|ms|s|m|h))+$"
         },
@@ -735,54 +957,177 @@
         },
         "token_timeout": {
           "type": "string",
-          "description": "tokenTimeout bounds each token endpoint request",
+          "description": "Bounds each token endpoint request. Zero means no limit",
           "default": "5s",
           "pattern": "^([0-9]+(ns|us|µs|ms|s|m|h))+$"
         },
         "token_url": {
           "type": "string",
-          "description": "tokenURL, ClientID and ClientSecretFile configure AsService"
+          "description": "TokenURL, ClientID and ClientSecretFile configure AsService (OAuth2 client credentials). The secret is read from the file at Init. ClientID and ClientSecretFile are required once TokenURL is set"
         }
       },
-      "additionalProperties": false
+      "additionalProperties": false,
+      "required": [
+        "base_url"
+      ]
     },
     "http_fiber": {
       "type": "object",
-      "description": "https://pkg.go.dev/github.com/gofiber/fiber/v3@v3.4.0#Config",
       "properties": {
+        "app_name": {
+          "type": "string",
+          "description": "The application name fiber reports"
+        },
+        "body_limit": {
+          "type": "integer",
+          "description": "The largest request body accepted, in bytes",
+          "default": 4194304
+        },
+        "enable_ip_validation": {
+          "type": "boolean",
+          "description": "Makes c.IP() and c.IPs() skip values that are not IP addresses, at some cost per request",
+          "default": false
+        },
         "health_path": {
           "type": "string",
-          "description": "healthPath defines the endpoint path for the health check"
+          "description": "Defines the endpoint path for the health check"
         },
         "host": {
           "type": "string",
-          "description": "host specifies the server's hostname or IP address to bind",
+          "description": "Specifies the server's hostname or IP address to bind",
           "default": "0.0.0.0"
+        },
+        "idle_timeout": {
+          "type": "string",
+          "description": "Bounds the wait for the next request on a keep-alive connection. Zero uses ReadTimeout",
+          "default": "2m0s",
+          "pattern": "^([0-9]+(ns|us|µs|ms|s|m|h))+$"
         },
         "port": {
           "type": "integer",
-          "description": "port specifies the port number the server listens on",
+          "description": "Specifies the port number the server listens on",
           "default": 8080
         },
-        "tls": {
+        "proxy_header": {
           "type": "string",
-          "description": "TLS configures file-path based transport security. When unset the server"
+          "description": "Names the header c.IP() reads the client address from, e.g. X-Forwarded-For. Empty uses the TCP peer address"
+        },
+        "read_buffer_size": {
+          "type": "integer",
+          "description": "The per-connection read buffer in bytes, which also caps the request line plus headers",
+          "default": 4096
+        },
+        "read_timeout": {
+          "type": "string",
+          "description": "Bounds reading a full request including its body. Zero means no limit",
+          "default": "30s",
+          "pattern": "^([0-9]+(ns|us|µs|ms|s|m|h))+$"
+        },
+        "tls": {
+          "type": "object",
+          "description": "Configures file-path based transport security. When unset the server listens in plaintext",
+          "properties": {
+            "ca_file": {
+              "type": "string",
+              "description": "The path to a PEM bundle of CAs used by a client to verify the server certificate. Leave empty to use the system trust store"
+            },
+            "cert_file": {
+              "type": "string",
+              "description": "The path to the PEM-encoded certificate (server identity, or client identity for mutual TLS). Empty, together with KeyFile, leaves a server on plaintext and a client without a certificate of its own"
+            },
+            "client_auth": {
+              "description": "Overrides the server's client-certificate policy. Empty means \"require_and_verify\" when ClientCAFile is set and \"none\" otherwise",
+              "enum": [
+                "",
+                "none",
+                "request",
+                "require",
+                "verify",
+                "require_and_verify"
+              ]
+            },
+            "client_ca_file": {
+              "type": "string",
+              "description": "The path to a PEM bundle of CAs used by a server to verify client certificates. Setting it enables mutual TLS; empty verifies client certificates, if ClientAuth asks for them, against the system trust store"
+            },
+            "key_file": {
+              "type": "string",
+              "description": "The path to the PEM-encoded private key for CertFile; the two are set together"
+            }
+          },
+          "additionalProperties": false
+        },
+        "trust_proxy": {
+          "type": "boolean",
+          "description": "Makes ProxyHeader and the X-Forwarded-* headers count only when the request comes from a proxy allowed by TrustProxyConfig",
+          "default": false
+        },
+        "trust_proxy_config": {
+          "type": "object",
+          "description": "Lists the proxies trusted when TrustProxy is set",
+          "properties": {
+            "link_local": {
+              "type": "boolean",
+              "description": "Trusts every link-local address (169.254.0.0/16, fe80::/10)",
+              "default": false
+            },
+            "loopback": {
+              "type": "boolean",
+              "description": "Trusts every loopback address (127.0.0.0/8, ::1)",
+              "default": false
+            },
+            "private": {
+              "type": "boolean",
+              "description": "Trusts every private address (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, fc00::/7)",
+              "default": false
+            },
+            "proxies": {
+              "type": "array",
+              "description": "Lists trusted proxy IP addresses or CIDR ranges",
+              "items": {
+                "type": "string"
+              }
+            },
+            "unix_socket": {
+              "type": "boolean",
+              "description": "Trusts connections arriving over a Unix domain socket",
+              "default": false
+            }
+          },
+          "additionalProperties": false
+        },
+        "write_buffer_size": {
+          "type": "integer",
+          "description": "The per-connection write buffer in bytes",
+          "default": 4096
+        },
+        "write_timeout": {
+          "type": "string",
+          "description": "Bounds writing a response. Zero means no limit; streaming or long-lived endpoints may need that or a larger value",
+          "default": "1m0s",
+          "pattern": "^([0-9]+(ns|us|µs|ms|s|m|h))+$"
         }
       },
-      "additionalProperties": true
+      "additionalProperties": false
     },
     "http_management": {
       "type": "object",
       "properties": {
         "host": {
           "type": "string",
-          "description": "host specifies the address for the server to bind to",
+          "description": "Specifies the address for the server to bind to",
           "default": "0.0.0.0"
         },
         "port": {
           "type": "integer",
-          "description": "port represents the port number on which the server listens",
+          "description": "Represents the port number on which the server listens",
           "default": 8081
+        },
+        "read_header_timeout": {
+          "type": "string",
+          "description": "Bounds reading request headers, as a slowloris guard. Zero means no limit",
+          "default": "5s",
+          "pattern": "^([0-9]+(ns|us|µs|ms|s|m|h))+$"
         }
       },
       "additionalProperties": false
@@ -791,36 +1136,49 @@
       "type": "object",
       "properties": {
         "format": {
-          "description": "format selects a built-in output handler: \"json\" (stdlib JSON with keys",
+          "description": "Selects a built-in output handler: \"json\" (stdlib JSON with keys time, level, message) or \"text\" (tint, for local development). Empty uses the slog.Handler another module provides in DI",
           "enum": [
+            "",
             "json",
             "text"
           ]
         },
         "global": {
           "type": "boolean",
-          "description": "global makes this instance's logger the process-wide slog default, which",
+          "description": "Makes this instance's logger the process-wide slog default, which code logging without a context or an injected logger writes to. Only one instance in a runtime may claim it: set it to false on the others, which then serve their logger through DI only",
           "default": true
         },
         "level": {
-          "type": "string",
-          "description": "level represents the default log level to be used in the configuration",
-          "default": "info"
+          "description": "The default log level; \"warning\" is the same as \"warn\". Applied on config reload without a restart",
+          "default": "info",
+          "enum": [
+            "",
+            "debug",
+            "info",
+            "warn",
+            "warning",
+            "error"
+          ]
         },
         "levels": {
           "type": "object",
-          "description": "levels defines a map of per-package log level overrides",
+          "description": "Overrides the level per package path prefix, with the same level names as Level. Applied on config reload without a restart",
           "additionalProperties": {
             "type": "string"
           }
         },
         "service": {
           "type": "string",
-          "description": "service is added to every line as \"service\" when Format is set"
+          "description": "Added to every line as \"service\" when Format is set"
+        },
+        "time_format": {
+          "type": "string",
+          "description": "The Go time layout of the \"text\" format's timestamps; empty uses tint's own layout. The \"json\" format always writes RFC 3339",
+          "default": "2006-01-02T15:04:05Z07:00"
         },
         "version": {
           "type": "string",
-          "description": "version is added to every line as \"version\" when Format is set"
+          "description": "Added to every line as \"version\" when Format is set"
         }
       },
       "additionalProperties": false
@@ -830,7 +1188,7 @@
       "properties": {
         "time_format": {
           "type": "string",
-          "description": "timeFormat specifies the format for timestamping log entries",
+          "description": "The Go time layout of log timestamps; empty uses tint's own layout",
           "default": "2006-01-02T15:04:05Z07:00"
         }
       },
@@ -841,82 +1199,89 @@
       "properties": {
         "enabled": {
           "type": "boolean",
-          "description": "enabled controls whether OTEL is set up. When false, noop providers are registered",
+          "description": "Controls whether OTEL is set up. When false, noop providers are registered",
           "default": true
         },
         "endpoint": {
           "type": "string",
-          "description": "endpoint overrides the OTLP exporter endpoint. Empty uses the SDK default (env vars)"
+          "description": "Overrides the OTLP exporter endpoint. Empty uses the SDK default (env vars)"
         },
         "environment": {
           "type": "string",
-          "description": "environment is the deployment environment (e.g. \"production\", \"staging\")"
+          "description": "The deployment environment (e.g. \"production\", \"staging\")"
         },
         "exporters": {
           "type": "object",
-          "description": "exporters selects the exporter per signal (\"traces\", \"metrics\", \"logs\"):",
+          "description": "Selects the exporter per signal (\"traces\", \"metrics\", \"logs\"): \"otlp\" or \"none\". When set, it replaces Signals: traces and metrics always get an SDK provider (so spans record and trace IDs reach logs, and the Prometheus registry is fed), with an OTLP exporter only for \"otlp\"; logs get a provider only for \"otlp\". A signal left out means \"none\"",
           "additionalProperties": {
             "type": "string"
           }
         },
         "global": {
           "type": "boolean",
-          "description": "global makes this instance set the process-wide OpenTelemetry tracer, meter",
+          "description": "Makes this instance set the process-wide OpenTelemetry tracer, meter and logger providers, propagator and error handler, which instrumentation reads when it is handed no provider. Only one instance in a runtime may claim them: set it to false on the others, which then serve their providers through DI only",
           "default": true
         },
         "headers": {
           "type": "object",
-          "description": "headers are additional headers sent with every OTLP export (e.g. auth tokens)",
+          "description": "Additional headers sent with every OTLP export (e.g. auth tokens)",
           "additionalProperties": {
             "type": "string"
           }
         },
         "insecure": {
           "type": "boolean",
-          "description": "insecure disables TLS on the OTLP connection — useful for local collectors"
+          "description": "Disables TLS on the OTLP connection — useful for local collectors",
+          "default": false
         },
         "metric_interval": {
           "type": "string",
-          "description": "metricInterval sets the periodic metric export interval",
+          "description": "Sets the periodic metric export interval; it must be positive",
           "default": "1m0s",
           "pattern": "^([0-9]+(ns|us|µs|ms|s|m|h))+$"
         },
         "protocol": {
-          "type": "string",
-          "description": "protocol sets the OTLP transport: \"grpc\" (default), \"http/protobuf\", or \"http/json\"",
-          "default": "grpc"
+          "description": "Sets the OTLP transport. \"http/json\" is accepted for parity with OTEL_EXPORTER_OTLP_PROTOCOL but is sent as \"http/protobuf\", the only HTTP encoding the Go exporters implement",
+          "default": "grpc",
+          "enum": [
+            "",
+            "grpc",
+            "http/protobuf",
+            "http/json"
+          ]
         },
         "required": {
           "type": "boolean",
-          "description": "required makes telemetry setup failures fatal. When false (default), setup"
+          "description": "Makes telemetry setup failures fatal. When false, setup failures are logged and the app continues with noop providers",
+          "default": false
         },
         "runtime_interval": {
           "type": "string",
-          "description": "runtimeInterval sets the minimum Go runtime stats collection interval",
+          "description": "Sets the minimum Go runtime stats collection interval; it must be positive",
           "default": "1s",
           "pattern": "^([0-9]+(ns|us|µs|ms|s|m|h))+$"
         },
         "sample_rate": {
           "type": "number",
-          "description": "sampleRate sets the trace sampling ratio. 1.0 = always sample, 0.0 = never sample",
+          "description": "Sets the trace sampling ratio, from 0.0 (never sample) to 1.0 (always sample)",
           "default": 1
         },
         "service_name": {
           "type": "string",
-          "description": "serviceName specifies the OpenTelemetry service name",
+          "description": "Specifies the OpenTelemetry service name",
           "default": "lakta"
         },
         "service_namespace": {
           "type": "string",
-          "description": "serviceNamespace is included as semconv.ServiceNamespaceKey in the resource"
+          "description": "Included as semconv.ServiceNamespaceKey in the resource"
         },
         "service_version": {
           "type": "string",
-          "description": "serviceVersion is included as semconv.ServiceVersionKey in the resource"
+          "description": "Included as semconv.ServiceVersionKey in the resource"
         },
         "signals": {
           "type": "array",
-          "description": "signals lists which telemetry signals to enable: \"traces\", \"metrics\", \"logs\"",
+          "description": "Lists which telemetry signals to enable: \"traces\", \"metrics\", \"logs\". An empty list enables none",
           "default": [
             "traces",
             "metrics",
@@ -934,155 +1299,192 @@
       "properties": {
         "policies": {
           "type": "object",
-          "description": "policies defines the named policies this module manages. Prefer",
+          "description": "Defines the named policies this module manages. Prefer snake_case names; hyphens cannot be overridden via environment variables",
           "additionalProperties": {
             "type": "object",
+            "description": "Defines one named policy chain. Primitives compose in a fixed order, outermost to innermost: hedge, retry, circuit breaker, rate limit, adaptive limiter, bulkhead, timeout",
             "properties": {
               "adaptive_limiter": {
                 "type": "object",
-                "description": "adaptiveLimiter sheds load by self-tuning a concurrency limit",
+                "description": "Sheds load by self-tuning a concurrency limit",
                 "properties": {
                   "initial": {
                     "type": "integer",
-                    "description": "initial is the starting limit; Min <= Initial <= Max"
+                    "description": "The starting limit, between Min and Max",
+                    "default": 0
                   },
                   "max": {
                     "type": "integer",
-                    "description": "max is the maximum concurrency limit; must be >= 1"
+                    "description": "The maximum concurrency limit"
                   },
                   "max_wait": {
                     "type": "string",
-                    "description": "maxWait is how long to wait for a permit before rejecting. Zero rejects",
+                    "description": "How long to wait for a permit before rejecting. Zero rejects immediately",
+                    "default": "0s",
                     "pattern": "^([0-9]+(ns|us|µs|ms|s|m|h))+$"
                   },
                   "min": {
                     "type": "integer",
-                    "description": "min is the minimum concurrency limit"
+                    "description": "The minimum concurrency limit",
+                    "default": 0
                   },
                   "queueing": {
                     "type": "object",
-                    "description": "queueing enables absorbing short spikes before rejecting. Nil disables it",
+                    "description": "Enables absorbing short spikes before rejecting. Nil disables it",
                     "properties": {
                       "initial_factor": {
                         "type": "number",
-                        "description": "initialFactor is the queue depth (times the limit) before rejections"
+                        "description": "The queue depth (times the limit) before rejections begin, at least 1"
                       },
                       "max_factor": {
                         "type": "number",
-                        "description": "maxFactor is the queue depth (times the limit) at which all excess is"
+                        "description": "The queue depth (times the limit) at which all excess is rejected, at least InitialFactor"
                       }
                     },
-                    "additionalProperties": false
+                    "additionalProperties": false,
+                    "required": [
+                      "initial_factor",
+                      "max_factor"
+                    ]
                   }
                 },
-                "additionalProperties": false
+                "additionalProperties": false,
+                "required": [
+                  "max"
+                ]
               },
               "bulkhead": {
                 "type": "object",
-                "description": "bulkhead caps concurrency with a hard ceiling nearest the call",
+                "description": "Caps concurrency with a hard ceiling nearest the call",
                 "properties": {
                   "max_concurrent": {
                     "type": "integer",
-                    "description": "maxConcurrent is the hard concurrency ceiling; must be >= 1"
+                    "description": "The hard concurrency ceiling"
                   },
                   "max_wait": {
                     "type": "string",
-                    "description": "maxWait is how long to wait for a slot before rejecting. Zero rejects",
+                    "description": "How long to wait for a slot before rejecting. Zero rejects immediately",
+                    "default": "0s",
                     "pattern": "^([0-9]+(ns|us|µs|ms|s|m|h))+$"
                   }
                 },
-                "additionalProperties": false
+                "additionalProperties": false,
+                "required": [
+                  "max_concurrent"
+                ]
               },
               "circuit_breaker": {
                 "type": "object",
-                "description": "circuitBreaker rejects executions while failures exceed a threshold",
+                "description": "Rejects executions while failures exceed a threshold",
                 "properties": {
                   "delay": {
                     "type": "string",
-                    "description": "delay is how long the breaker stays open before half-opening",
+                    "description": "How long the breaker stays open before half-opening",
+                    "default": "0s",
                     "pattern": "^([0-9]+(ns|us|µs|ms|s|m|h))+$"
                   },
                   "failure_threshold": {
                     "type": "integer",
-                    "description": "failureThreshold is the number of failures that opens the breaker"
+                    "description": "The number of failures that opens the breaker"
                   },
                   "success_threshold": {
                     "type": "integer",
-                    "description": "successThreshold is the number of half-open successes that close it"
+                    "description": "The number of half-open successes that close it",
+                    "default": 0
                   }
                 },
-                "additionalProperties": false
+                "additionalProperties": false,
+                "required": [
+                  "failure_threshold"
+                ]
               },
               "hedge": {
                 "type": "object",
-                "description": "hedge starts redundant attempts after a delay to trim tail latency",
+                "description": "Starts redundant attempts after a delay to trim tail latency",
                 "properties": {
                   "delay": {
                     "type": "string",
-                    "description": "delay before starting a hedged attempt. Required (> 0)",
+                    "description": "Delay before starting a hedged attempt",
                     "pattern": "^([0-9]+(ns|us|µs|ms|s|m|h))+$"
                   },
                   "max_hedges": {
                     "type": "integer",
-                    "description": "maxHedges is the max number of hedged attempts. 0 = library default (1)"
+                    "description": "The max number of hedged attempts. 0 = library default (1)",
+                    "default": 0
                   }
                 },
-                "additionalProperties": false
+                "additionalProperties": false,
+                "required": [
+                  "delay"
+                ]
               },
               "rate_limit": {
                 "type": "object",
-                "description": "rateLimit bounds the execution rate",
+                "description": "Bounds the execution rate",
                 "properties": {
                   "bursty": {
                     "type": "boolean",
-                    "description": "bursty allows Max executions at once instead of smoothing them"
+                    "description": "Allows Max executions at once instead of smoothing them evenly across the period",
+                    "default": false
                   },
                   "max": {
                     "type": "integer",
-                    "description": "max is the number of executions allowed per period"
+                    "description": "The number of executions allowed per period"
                   },
                   "max_wait": {
                     "type": "string",
-                    "description": "maxWait is how long an execution may wait for a permit before being",
+                    "description": "How long an execution may wait for a permit before being rejected. Zero rejects immediately",
+                    "default": "0s",
                     "pattern": "^([0-9]+(ns|us|µs|ms|s|m|h))+$"
                   },
                   "period": {
                     "type": "string",
-                    "description": "period is the window Max applies to. Defaults to one second",
+                    "description": "The window Max applies to. Zero means one second: policies are map entries, so WithDefaults fills it instead of NewDefaultConfig",
+                    "default": "0s",
                     "pattern": "^([0-9]+(ns|us|µs|ms|s|m|h))+$"
                   }
                 },
-                "additionalProperties": false
+                "additionalProperties": false,
+                "required": [
+                  "max"
+                ]
               },
               "retry": {
                 "type": "object",
-                "description": "retry retries failed executions",
+                "description": "Retries failed executions",
                 "properties": {
                   "delay": {
                     "type": "string",
-                    "description": "delay is the base delay between attempts. Zero means immediate retry",
+                    "description": "The base delay between attempts. Zero means immediate retry",
+                    "default": "0s",
                     "pattern": "^([0-9]+(ns|us|µs|ms|s|m|h))+$"
                   },
                   "jitter": {
                     "type": "string",
-                    "description": "jitter randomizes each delay by up to this duration",
+                    "description": "Randomizes each delay by up to this duration",
+                    "default": "0s",
                     "pattern": "^([0-9]+(ns|us|µs|ms|s|m|h))+$"
                   },
                   "max_attempts": {
                     "type": "integer",
-                    "description": "maxAttempts is the total number of attempts, including the first"
+                    "description": "The total number of attempts, including the first"
                   },
                   "max_delay": {
                     "type": "string",
-                    "description": "maxDelay caps exponential backoff; requires Delay. Zero keeps the",
+                    "description": "Caps exponential backoff; requires Delay. Zero keeps the delay fixed",
+                    "default": "0s",
                     "pattern": "^([0-9]+(ns|us|µs|ms|s|m|h))+$"
                   }
                 },
-                "additionalProperties": false
+                "additionalProperties": false,
+                "required": [
+                  "max_attempts"
+                ]
               },
               "timeout": {
                 "type": "string",
-                "description": "timeout bounds each execution attempt. Zero disables it",
+                "description": "Bounds each execution attempt. Zero disables it",
+                "default": "0s",
                 "pattern": "^([0-9]+(ns|us|µs|ms|s|m|h))+$"
               }
             },
@@ -1097,17 +1499,19 @@
       "properties": {
         "pools": {
           "type": "object",
-          "description": "pools defines the named pools this module manages. Prefer snake_case",
+          "description": "Defines the named pools this module manages. Prefer snake_case pool names; hyphens cannot be overridden via environment variables",
           "additionalProperties": {
             "type": "object",
+            "description": "Configures a single pool",
             "properties": {
               "queue_size": {
                 "type": "integer",
-                "description": "queueSize is the pending-task queue capacity. Nil uses the default"
+                "description": "The pending-task queue capacity; zero means direct handoff to an idle worker. It is a pointer to keep zero apart from unset: pools are map entries, so WithDefaults fills an unset size (1024) instead of NewDefaultConfig"
               },
               "workers": {
                 "type": "integer",
-                "description": "workers is the number of concurrent workers. Zero or less uses NumCPU"
+                "description": "The number of concurrent workers. Zero means one per CPU",
+                "default": 0
               }
             },
             "additionalProperties": false
@@ -1121,30 +1525,37 @@
       "properties": {
         "jobs": {
           "type": "object",
-          "description": "jobs holds config-declared job overlays. Prefer snake_case names;",
+          "description": "Holds config-declared job overlays. Prefer snake_case names; hyphens cannot be overridden via environment variables. Applied on config reload without a restart",
           "additionalProperties": {
             "type": "object",
+            "description": "Declares one scheduled job. Handler is code-owned (never from YAML); every other field is config-overridable by job name. A config entry is laid over the code-registered job field by field, so an unset field carries no default of its own: it means \"keep what the code set\". Applied on config reload without a restart",
             "properties": {
               "enabled": {
                 "type": "boolean",
-                "description": "enabled uses nil = true; false = never registered. This is the OPPOSITE"
+                "description": "A pointer so a config entry can switch off a job the code registered: nil keeps it on, false means it is never registered. Applied on config reload without a restart"
               },
               "jitter": {
                 "type": "string",
-                "description": "0 = none",
+                "description": "0 = none. Applied on config reload without a restart",
+                "default": "0s",
                 "pattern": "^([0-9]+(ns|us|µs|ms|s|m|h))+$"
               },
               "overlap": {
-                "type": "string",
-                "description": "\"\" defaults to OverlapSkip in translation"
+                "description": "Left empty keeps the code-set policy; a job nothing sets one for skips overlapping runs. Applied on config reload without a restart",
+                "enum": [
+                  "",
+                  "skip",
+                  "queue",
+                  "allow"
+                ]
               },
               "schedule": {
                 "type": "string",
-                "description": "6-field cron (seconds) or \"@every 5m\""
+                "description": "6-field cron (seconds) or \"@every 5m\". Applied on config reload without a restart"
               },
               "timezone": {
                 "type": "string",
-                "description": "per-job override of Config.Timezone; \"\" inherits"
+                "description": "Per-job override of Config.Timezone; \"\" inherits. Applied on config reload without a restart"
               }
             },
             "additionalProperties": false
@@ -1152,7 +1563,7 @@
         },
         "timezone": {
           "type": "string",
-          "description": "timezone is the scheduler-wide default location (IANA name). Per-job",
+          "description": "The scheduler-wide default location (IANA name). Per-job JobSpec.Timezone overrides it",
           "default": "UTC"
         }
       },
@@ -1163,32 +1574,30 @@
       "properties": {
         "enabled": {
           "type": "boolean",
-          "description": "enabled turns the worker on. When false no worker runs and Start just",
+          "description": "Turns the worker on. When false no worker runs and Start just waits for shutdown; the lazy client is still registered so dependents start, and it connects only if something uses it",
           "default": true
         },
         "insecure": {
           "type": "boolean",
-          "description": "insecure indicates whether transport credentials should be bypassed, enabling an insecure connection"
+          "description": "Indicates whether transport credentials should be bypassed, enabling an insecure connection",
+          "default": false
         },
         "namespace": {
           "type": "string",
-          "description": "namespace defines the Temporal namespace to be used for client and worker operations",
+          "description": "Defines the Temporal namespace to be used for client and worker operations",
           "default": "default"
         },
         "target": {
           "type": "string",
-          "description": "target specifies the Temporal server's target address for client connections",
+          "description": "Specifies the Temporal server's target address for client connections",
           "default": "localhost:7233"
         },
         "task_queue": {
           "type": "string",
-          "description": "taskQueue specifies the Temporal task queue name for workflow and activity execution"
+          "description": "Specifies the Temporal task queue name for workflow and activity execution. Needed only while the worker is enabled"
         }
       },
-      "additionalProperties": false,
-      "required": [
-        "task_queue"
-      ]
+      "additionalProperties": false
     }
   }
 }

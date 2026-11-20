@@ -92,6 +92,8 @@ var errNoteNotFound = oops.In("note").Code("NOTE_NOT_FOUND").Tags(errors.ClassNo
 
 Before connect reads the request body, an HTTP middleware refuses `GET` to procedures unless `allow_get` is set, and for unary procedures caps the body at `read_max_bytes` and applies `read_timeout`. Streams are capped per message by `read_max_bytes` only. `WithHTTPMiddleware` adds your own middleware around the whole handler.
 
+Request headers are bounded by `max_header_bytes` (default 1 MiB) and `read_header_timeout` (default `10s`). `max_header_bytes` must be positive. For `read_timeout`, `read_max_bytes`, `read_header_timeout`, `default_deadline` and `max_deadline`, `0` means no limit. `host` must be an IP address.
+
 ### Caller identity (mTLS)
 
 With `WithTLSProvider` (for example `spiffe.ServerTLS()`), the server requires client certificates and h2c is off. An HTTP middleware runs before the body is read: it takes the caller's SPIFFE ID from the certificate URI SAN (`PeerID(ctx)`), refuses callers not in `allowed_callers` with `PERMISSION_DENIED` (an empty list refuses everyone), and believes `X-Client-IP` only from `trusted_ip_callers` (`ClientIP(ctx)`); the raw header never reaches handlers. Rejections and failed TLS handshakes emit `security_event` log lines. With `require_peer_auth: true`, a production profile refuses to start without mTLS or with an empty `allowed_callers`.
@@ -110,9 +112,36 @@ With `WithTLSProvider` (for example `spiffe.ServerTLS()`), the server requires c
 - **Deadline:** `min(inbound remaining, max_deadline)`.
 - **Errors:** downstream failures become `UNAVAILABLE` (transient codes) or `INTERNAL`; the downstream code and message never reach your caller. `DownstreamCode(err)` returns the original code for branching.
 
+Each instance reads `modules.http.connect_client.<instance>`. `base_url` is required, and must use `https` when a TLS provider is set. Once `token_url` is set, `client_id` and `client_secret_file` are required too. A missing value is a configuration error at startup.
+
+```yaml
+modules:
+  http:
+    connect_client:
+      dbsvc:
+        base_url: "https://dbsvc.internal:8080"
+        max_deadline: 10s
+        token_url: "https://idp.internal/oauth/token"
+        client_id: "orders"
+        client_secret_file: "/var/run/secrets/idp/client-secret"
+```
+
 ## Transport security
 
-By default the server listens in plaintext with h2c enabled (`WithH2C`), so gRPC clients connect without TLS. Configure file-path based TLS to serve HTTP/2-over-TLS instead — when TLS is set, h2c is ignored.
+By default the server listens in plaintext with h2c enabled (`h2c: true`), so gRPC clients connect without TLS. Configure file-path based TLS to serve HTTP/2-over-TLS instead — when TLS is set, h2c is ignored.
+
+```yaml
+modules:
+  http:
+    connect:
+      default:
+        tls:
+          cert_file: "/etc/tls/tls.crt"
+          key_file: "/etc/tls/tls.key"
+          client_ca_file: "/etc/tls/clients-ca.crt" # enables mutual TLS
+```
+
+The `tls` block is the same in every transport module (`config.TLS`) and is validated at startup: `cert_file` and `key_file` are set together, `client_ca_file` and a `client_auth` other than `none` need them, and `client_auth` is one of `none`, `request`, `require`, `verify` and `require_and_verify`. Left empty, `client_auth` means `require_and_verify` when `client_ca_file` is set and `none` otherwise. The minimum protocol version is TLS 1.2.
 
 ## Multi-instance
 
@@ -123,7 +152,7 @@ connect.NewModule(
 ),
 connect.NewModule(
     connect.WithName("public"),
-    connect.WithPort(9090),
+    func(c *connect.Config) { c.Port = 9090 },
     connect.WithService(publicRegistrar),
 ),
 ```

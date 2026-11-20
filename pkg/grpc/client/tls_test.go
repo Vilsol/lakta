@@ -21,7 +21,7 @@ func TestGetCredentials_DefaultNil(t *testing.T) {
 func TestGetCredentials_Insecure(t *testing.T) {
 	t.Parallel()
 
-	c := grpcclient.NewConfig(grpcclient.WithInsecure(true))
+	c := grpcclient.NewConfig(func(c *grpcclient.Config) { c.Insecure = true })
 	creds, err := c.GetCredentials()
 	testza.AssertNil(t, err)
 	testza.AssertNotNil(t, creds)
@@ -51,7 +51,7 @@ func TestDialOptions_DefaultNoTransportCreds(t *testing.T) {
 func TestDialOptions_InsecureAddsTransportCreds(t *testing.T) {
 	t.Parallel()
 
-	c := grpcclient.NewConfig(grpcclient.WithInsecure(true))
+	c := grpcclient.NewConfig(func(c *grpcclient.Config) { c.Insecure = true })
 	opts, err := c.DialOptions()
 	testza.AssertNil(t, err)
 	testza.AssertEqual(t, 3, len(opts))

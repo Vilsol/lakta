@@ -12,7 +12,13 @@ type Config struct {
 	// Flags holds the raw flag definitions: scalars for plain values, or
 	// {value, rollout} objects for percentage rollouts. Prefer snake_case
 	// flag names; hyphens cannot be overridden via environment variables.
-	Flags map[string]any `koanf:"flags"`
+	Flags map[string]any `koanf:"flags" reload:"true"`
+}
+
+// Validate reports malformed flag definitions.
+func (c *Config) Validate() error {
+	_, err := parseSnapshot(c.Flags)
+	return err
 }
 
 // NewDefaultConfig returns default configuration

@@ -6,6 +6,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/Vilsol/lakta/pkg/lakta"
 	"github.com/knadh/koanf/providers/env/v2"
 	"github.com/knadh/koanf/providers/file"
 	"github.com/knadh/koanf/providers/posflag"
@@ -59,6 +60,10 @@ func (m *Module) Init(ctx context.Context) (*koanf.Koanf, ReloadNotifier, *Modul
 	}
 
 	m.startWatcher(ctx)
+
+	if m.config.Strict && lakta.HasInjector(ctx) {
+		lakta.ProvideValue(ctx, lakta.StrictConfig(true))
+	}
 
 	return m.koanf, m, m, m.Profile(), nil
 }

@@ -23,7 +23,7 @@ func noExporters() map[string]string {
 //nolint:paralleltest // setup mutates OTel globals
 func TestExportersNone_KeepsRecordingSpansAndPrometheus(t *testing.T) {
 	h := testkit.NewHarness(t)
-	m := otel.NewModule(otel.WithExporters(noExporters()))
+	m := otel.NewModule(func(c *otel.Config) { c.Exporters = noExporters() })
 	testza.AssertNil(t, lakta.InitModule(h.Ctx(), m))
 	t.Cleanup(func() { _ = m.Shutdown(context.Background()) })
 
@@ -56,7 +56,7 @@ func TestExportersNone_KeepsRecordingSpansAndPrometheus(t *testing.T) {
 //nolint:paralleltest // setup mutates OTel globals
 func TestExportersNone_ShutdownDoesNotWaitOnCollector(t *testing.T) {
 	h := testkit.NewHarness(t)
-	m := otel.NewModule(otel.WithExporters(noExporters()))
+	m := otel.NewModule(func(c *otel.Config) { c.Exporters = noExporters() })
 	testza.AssertNil(t, lakta.InitModule(h.Ctx(), m))
 
 	start := time.Now()
@@ -67,7 +67,7 @@ func TestExportersNone_ShutdownDoesNotWaitOnCollector(t *testing.T) {
 //nolint:paralleltest // setup mutates OTel globals
 func TestDisabled_StillProvidesRegistry(t *testing.T) {
 	h := testkit.NewHarness(t)
-	m := otel.NewModule(otel.WithEnabled(false))
+	m := otel.NewModule(func(c *otel.Config) { c.Enabled = false })
 	testza.AssertNil(t, lakta.InitModule(h.Ctx(), m))
 
 	reg, err := lakta.Invoke[*prometheus.Registry](h.Ctx())
@@ -75,11 +75,16 @@ func TestDisabled_StillProvidesRegistry(t *testing.T) {
 	testza.AssertNotNil(t, reg)
 }
 
-//nolint:paralleltest // setup mutates OTel globals
+// An unknown exporter fails config validation, before Init and whether or not
+// telemetry is required.
 func TestUnknownExporterRejected(t *testing.T) {
-	h := testkit.NewHarness(t)
-	m := otel.NewModule(otel.WithExporters(map[string]string{"traces": "zipkin"}), otel.WithRequired(true))
-	testza.AssertNotNil(t, lakta.InitModule(h.Ctx(), m))
+	t.Parallel()
+
+	m := otel.NewModule(func(c *otel.Config) { c.Exporters = map[string]string{"traces": "zipkin"} })
+
+	err := m.ValidateConfig()
+	testza.AssertNotNil(t, err)
+	testza.AssertContains(t, err.Error(), `exporters.traces: unknown exporter "zipkin"`)
 }
 
 //nolint:paralleltest // setup mutates OTel globals
@@ -99,8 +104,11 @@ func TestOtelModule_TwoInstancesInOneRuntime(t *testing.T) {
 	})
 
 	err := lakta.NewRuntime(
-		otel.NewModule(otel.WithName("app"), otel.WithExporters(noExporters())),
-		otel.NewModule(otel.WithName("audit"), otel.WithExporters(noExporters()), otel.WithGlobal(false)),
+		otel.NewModule(otel.WithName("app"), func(c *otel.Config) { c.Exporters = noExporters() }),
+		otel.NewModule(otel.WithName("audit"), func(c *otel.Config) {
+			c.Exporters = noExporters()
+			c.Global = false
+		}),
 		probe,
 	).RunContext(ctx)
 	testza.AssertNil(t, err)

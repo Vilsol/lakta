@@ -80,7 +80,7 @@ func countMigrations(t *testing.T, db *sql.DB) int {
 func TestMigrations_GooseProviderNilFS(t *testing.T) {
 	t.Parallel()
 
-	cfg := pkgpgx.NewConfig(pkgpgx.WithDSN("postgres://ignored"))
+	cfg := pkgpgx.NewConfig(func(c *pkgpgx.Config) { c.DSN = "postgres://ignored" })
 
 	provider, err := cfg.GooseProvider(nil, nil)
 	testza.AssertNil(t, err)
@@ -92,7 +92,7 @@ func TestMigrations_GooseProviderNilFS(t *testing.T) {
 func TestMigrations_RunMigrationsNilFS(t *testing.T) {
 	t.Parallel()
 
-	cfg := pkgpgx.NewConfig(pkgpgx.WithDSN("postgres://ignored"))
+	cfg := pkgpgx.NewConfig(func(c *pkgpgx.Config) { c.DSN = "postgres://ignored" })
 
 	testza.AssertNil(t, pkgpgx.RunMigrations(context.Background(), &cfg, nil))
 }
@@ -108,7 +108,7 @@ func TestMigrations_EmbeddedFSUp(t *testing.T) {
 		"00002_gadgets.sql": gooseUp("CREATE TABLE gadgets (id INTEGER PRIMARY KEY);"),
 	})
 
-	cfg := pkgpgx.NewConfig(pkgpgx.WithDSN(dsn))
+	cfg := pkgpgx.NewConfig(func(c *pkgpgx.Config) { c.DSN = dsn })
 
 	provider, err := cfg.GooseProvider(db, fsys)
 	testza.AssertNil(t, err)
@@ -134,7 +134,7 @@ func TestMigrations_RunOnStartOffByDefault(t *testing.T) {
 	})
 
 	h := testkit.NewHarness(t)
-	m := pkgpgx.NewModule(pkgpgx.WithDSN(dsn), pkgpgx.WithMigrations(fsys))
+	m := pkgpgx.NewModule(func(c *pkgpgx.Config) { c.DSN = dsn }, pkgpgx.WithMigrations(fsys))
 
 	testza.AssertNil(t, lakta.InitModule(h.Ctx(), m))
 	testza.AssertNil(t, m.StartAsync(h.Ctx()))
@@ -164,10 +164,12 @@ func TestMigrations_RunOnStartOn(t *testing.T) {
 	testkit.WithValue(h, healthInstance)
 
 	m := pkgpgx.NewModule(
-		pkgpgx.WithDSN(dsn),
+		func(c *pkgpgx.Config) {
+			c.DSN = dsn
+			c.Migrations.RunOnStart = true
+			c.HealthCheck = true
+		},
 		pkgpgx.WithMigrations(fsys),
-		pkgpgx.WithMigrationsRunOnStart(true),
-		pkgpgx.WithHealthCheck(true),
 	)
 
 	testza.AssertNil(t, lakta.InitModule(h.Ctx(), m))
@@ -199,7 +201,7 @@ func TestMigrations_AdvisoryLockReplicaSafety(t *testing.T) {
 	db1 := openDB(t, dsn)
 	db2 := openDB(t, dsn)
 
-	cfg := pkgpgx.NewConfig(pkgpgx.WithDSN(dsn))
+	cfg := pkgpgx.NewConfig(func(c *pkgpgx.Config) { c.DSN = dsn })
 
 	p1, err := cfg.GooseProvider(db1, fsys)
 	testza.AssertNil(t, err)
@@ -237,14 +239,14 @@ func TestMigrations_AllowMissing(t *testing.T) {
 		"00003_c.sql": gooseUp("CREATE TABLE c (id INTEGER);"),
 	})
 
-	cfg := pkgpgx.NewConfig(pkgpgx.WithDSN(dsn))
+	cfg := pkgpgx.NewConfig(func(c *pkgpgx.Config) { c.DSN = dsn })
 	p, err := cfg.GooseProvider(db, base)
 	testza.AssertNil(t, err)
 	_, err = p.Up(context.Background())
 	testza.AssertNil(t, err)
 
 	// allow_missing=false: the out-of-order migration 2 errors.
-	strict := pkgpgx.NewConfig(pkgpgx.WithDSN(dsn))
+	strict := pkgpgx.NewConfig(func(c *pkgpgx.Config) { c.DSN = dsn })
 	pStrict, err := strict.GooseProvider(db, full)
 	testza.AssertNil(t, err)
 	_, err = pStrict.Up(context.Background())
@@ -252,7 +254,7 @@ func TestMigrations_AllowMissing(t *testing.T) {
 	testza.AssertFalse(t, tableExists(t, db, "b"))
 
 	// allow_missing=true: migration 2 is applied.
-	loose := pkgpgx.NewConfig(pkgpgx.WithDSN(dsn))
+	loose := pkgpgx.NewConfig(func(c *pkgpgx.Config) { c.DSN = dsn })
 	loose.Migrations.AllowMissing = true
 	pLoose, err := loose.GooseProvider(db, full)
 	testza.AssertNil(t, err)
@@ -268,7 +270,10 @@ func TestMigrations_NilFSStartAsync(t *testing.T) {
 	dsn := startPostgresContainer(t)
 
 	h := testkit.NewHarness(t)
-	m := pkgpgx.NewModule(pkgpgx.WithDSN(dsn), pkgpgx.WithMigrationsRunOnStart(true))
+	m := pkgpgx.NewModule(func(c *pkgpgx.Config) {
+		c.DSN = dsn
+		c.Migrations.RunOnStart = true
+	})
 
 	testza.AssertNil(t, lakta.InitModule(h.Ctx(), m))
 	testza.AssertNil(t, m.StartAsync(h.Ctx()))

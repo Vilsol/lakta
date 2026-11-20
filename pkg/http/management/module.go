@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"net/netip"
 	"sync"
-	"time"
 
 	"github.com/Vilsol/lakta/pkg/config"
 	"github.com/Vilsol/lakta/pkg/lakta"
@@ -18,8 +17,6 @@ import (
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"github.com/samber/oops"
 )
-
-const readHeaderTimeout = 5 * time.Second
 
 // Module serves /health, /ready and /metrics.
 type Module struct {
@@ -87,7 +84,7 @@ func (m *Module) Start(ctx context.Context) error {
 
 	server := &http.Server{
 		Handler:           m.handler,
-		ReadHeaderTimeout: readHeaderTimeout,
+		ReadHeaderTimeout: m.config.ReadHeaderTimeout,
 	}
 
 	m.mu.Lock()

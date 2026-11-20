@@ -53,6 +53,18 @@ func TestMyModule_Init(t *testing.T) {
 
 `mymodule` is the module from [Writing a Custom Module](/lakta/guides/custom-module/): its `Init` takes a required `*slog.Logger` and an optional `*health.Health`.
 
+`InitModule` validates the module's config before it calls `Init`, as the runtime does: `required` and `enum` tags and `Validate()` methods are checked, and a violation is returned without running `Init`. A module that reports `Enabled() == false` is not validated. `LoadConfig` is strict as well, so a key in the test data that the config struct has no field for is an error:
+
+```go
+m := mymodule.NewModule(func(c *mymodule.Config) { c.Timeout = 0 })
+
+err := lakta.InitModule(h.Ctx(), m)
+testza.AssertNotNil(t, err)
+testza.AssertContains(t, err.Error(), "timeout must be positive")
+```
+
+To set a field for a test, pass a function literal as above. Modules have no per-field options.
+
 Register a value for every required parameter with `testkit.WithValue` before calling `InitModule`. A required parameter nothing provides makes `InitModule` return an error matching `lakta.ErrUnmetDependency`; a `lakta.Optional[T]` parameter is simply absent:
 
 ```go compile=test imports="log/slog,github.com/Vilsol/lakta/pkg/lakta,github.com/Vilsol/lakta/pkg/testkit"

@@ -91,6 +91,26 @@ Two instances may also register the same client interface, for example two targe
 
 See [Multi-instance Modules](/lakta/core-concepts/multi-instance/) for the full pattern.
 
+## Target and keepalive
+
+`target` is required. It defaults to `localhost:50051`, so every instance that talks to a real service sets it; an empty value fails startup.
+
+The `keepalive` block holds the client's HTTP/2 keepalive parameters. The values below are the defaults:
+
+```yaml
+modules:
+  grpc:
+    client:
+      data:
+        target: "data-svc:50051"
+        keepalive:
+          time: 30s                    # ping the server after this much inactivity
+          timeout: 20s                 # close the connection if the ping is not acknowledged in time
+          permit_without_stream: false # do not ping while no RPC is in flight
+```
+
+`time` must be at least `10s` (gRPC raises anything shorter to that) and `timeout` must be positive. The server disconnects a client that pings more often than its `min_time` allows, or that pings without an RPC in flight when the server does not permit it.
+
 ## Configuration Reference
 
 <ModuleConfig category="grpc" type="client" />

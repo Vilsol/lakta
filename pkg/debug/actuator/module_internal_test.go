@@ -24,6 +24,9 @@ import (
 const (
 	typeKoanf      = "*koanf.Koanf"
 	typeClientConn = "*grpc.ClientConn"
+	loopbackHost   = "127.0.0.1"
+	localhost      = "localhost"
+	debugCategory  = "debug"
 )
 
 type fakeLevelController struct{ lvl slog.Level }
@@ -47,12 +50,12 @@ func TestConfigEndpointRedactsSecret(t *testing.T) {
 
 	h := testkit.NewHarness(t).WithData(map[string]any{
 		"database": map[string]any{
-			"host":     "localhost", //nolint:goconst
-			"password": "s3cret",    //nolint:goconst
+			"host":     localhost, //nolint:goconst
+			"password": "s3cret",  //nolint:goconst
 		},
 	})
 
-	act := NewModule(WithEnabled(true))
+	act := NewModule(func(c *Config) { c.Enabled = true })
 	testza.AssertNoError(t, lakta.InitModule(h.Ctx(), act))
 
 	resp, err := act.app.Test(httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/debug/config", nil))
@@ -63,7 +66,7 @@ func TestConfigEndpointRedactsSecret(t *testing.T) {
 	db, ok := out.Values["database"].(map[string]any)
 	testza.AssertTrue(t, ok)
 	testza.AssertEqual(t, redactMask, db["password"])
-	testza.AssertEqual(t, "localhost", db["host"])
+	testza.AssertEqual(t, localhost, db["host"])
 }
 
 func TestRoutesEndpointAggregatesInstances(t *testing.T) {
@@ -76,7 +79,7 @@ func TestRoutesEndpointAggregatesInstances(t *testing.T) {
 	h := testkit.NewHarness(t)
 	lakta.ProvideValue(h.Ctx(), reg)
 
-	act := NewModule(WithEnabled(true))
+	act := NewModule(func(c *Config) { c.Enabled = true })
 	testza.AssertNoError(t, lakta.InitModule(h.Ctx(), act))
 
 	resp, err := act.app.Test(httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/debug/routes", nil))
@@ -96,7 +99,7 @@ func TestRoutesEndpointAggregatesInstances(t *testing.T) {
 func TestInfoEndpoint(t *testing.T) {
 	t.Parallel()
 
-	act, err := initModule(t, WithEnabled(true))
+	act, err := initModule(t, func(c *Config) { c.Enabled = true })
 	testza.AssertNoError(t, err)
 
 	resp, testErr := act.app.Test(httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/debug/info", nil))
@@ -111,7 +114,7 @@ func TestHealthEndpointProxyAndAbsent(t *testing.T) {
 	t.Parallel()
 
 	// Absent: 501.
-	act, err := initModule(t, WithEnabled(true))
+	act, err := initModule(t, func(c *Config) { c.Enabled = true })
 	testza.AssertNoError(t, err)
 	resp, testErr := act.app.Test(httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/debug/health", nil))
 	testza.AssertNoError(t, testErr)
@@ -122,7 +125,7 @@ func TestHealthEndpointProxyAndAbsent(t *testing.T) {
 	testza.AssertNoError(t, hErr)
 	h := testkit.NewHarness(t)
 	lakta.ProvideValue(h.Ctx(), hh)
-	act2 := NewModule(WithEnabled(true))
+	act2 := NewModule(func(c *Config) { c.Enabled = true })
 	testza.AssertNoError(t, lakta.InitModule(h.Ctx(), act2))
 	resp2, testErr2 := act2.app.Test(httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/debug/health", nil))
 	testza.AssertNoError(t, testErr2)
@@ -136,7 +139,7 @@ func TestLoggersEndpointFlipsLevel(t *testing.T) {
 	h := testkit.NewHarness(t)
 	lakta.ProvideValue[slogmod.LevelController](h.Ctx(), fake)
 
-	act := NewModule(WithEnabled(true), WithAuth(passAuth))
+	act := NewModule(func(c *Config) { c.Enabled = true }, WithAuth(passAuth))
 	testza.AssertNoError(t, lakta.InitModule(h.Ctx(), act))
 
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/debug/loggers", strings.NewReader("level=debug"))
@@ -216,7 +219,11 @@ func TestDIEndpointRendersModuleGraph(t *testing.T) {
 	required.RequiredDeps = []reflect.Type{svc}
 	optional := testkit.NewMockProviderModule()
 	optional.OptionalDeps = []reflect.Type{svc}
-	act := NewModule(WithEnabled(true), WithHost("127.0.0.1"), WithPort(0))
+	act := NewModule(func(c *Config) {
+		c.Enabled = true
+		c.Host = loopbackHost
+		c.Port = 0
+	})
 
 	testkit.NewRuntimeHarness(t, provider, required, optional, act)
 	testkit.WaitForAddr(t, act)
@@ -245,7 +252,7 @@ func TestDIEndpointRendersModuleGraph(t *testing.T) {
 func TestDIEndpointWithoutRuntimeInfo(t *testing.T) {
 	t.Parallel()
 
-	act, err := initModule(t, WithEnabled(true))
+	act, err := initModule(t, func(c *Config) { c.Enabled = true })
 	testza.AssertNoError(t, err)
 
 	resp, testErr := act.app.Test(httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/debug/di", nil))
@@ -256,7 +263,11 @@ func TestDIEndpointWithoutRuntimeInfo(t *testing.T) {
 func TestModulesAndStartupEndpoints(t *testing.T) {
 	t.Parallel()
 
-	act := NewModule(WithEnabled(true), WithHost("127.0.0.1"), WithPort(0))
+	act := NewModule(func(c *Config) {
+		c.Enabled = true
+		c.Host = loopbackHost
+		c.Port = 0
+	})
 	mock := testkit.NewMockModule()
 
 	rh := testkit.NewRuntimeHarness(t, mock, act)
@@ -339,7 +350,7 @@ func TestMountedModuleKeepsRuntimeRunning(t *testing.T) {
 	t.Parallel()
 
 	host := fiber.New()
-	act := NewModule(WithEnabled(true), WithMount(host))
+	act := NewModule(func(c *Config) { c.Enabled = true }, WithMount(host))
 	testza.AssertTrue(t, act.Enabled())
 
 	app := blockingSyncModule()

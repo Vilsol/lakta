@@ -85,7 +85,7 @@ func checkProduction(profile config.Profile, cfg Config) error {
 	if len(cfg.Issuers) == 0 {
 		return oops.Errorf("auth: no issuers configured under production profile %q", profile)
 	}
-	if cfg.StaticKey != nil {
+	if cfg.StaticKey.active() {
 		return oops.Errorf("auth: static_key is not permitted under production profile %q", profile)
 	}
 	for _, ic := range cfg.Issuers {
@@ -106,11 +106,7 @@ func (m *Module) buildState(ctx context.Context, cfg Config) (*registryState, co
 	// the parent's values (logger, etc.).
 	cacheCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 
-	issuers, err := buildIssuers(cacheCtx, cfg.Issuers)
-	if err != nil {
-		cancel()
-		return nil, nil, err
-	}
+	issuers := buildIssuers(cacheCtx, cfg.Issuers)
 
 	static, err := m.buildStatic(ctx, cfg.StaticKey)
 	if err != nil {
@@ -130,27 +126,10 @@ func (m *Module) buildState(ctx context.Context, cfg Config) (*registryState, co
 // background loader on ctx. No network access happens here: discovery and the
 // first fetch run in the background (or on first Verify), so the service
 // starts while the identity provider is down.
-func buildIssuers(ctx context.Context, configs []IssuerConfig) (map[string]*issuerVerifier, error) {
+func buildIssuers(ctx context.Context, configs []IssuerConfig) map[string]*issuerVerifier {
 	issuers := make(map[string]*issuerVerifier, len(configs))
 	for i := range configs {
-		ic := configs[i]
-		if ic.Issuer == "" {
-			return nil, oops.Errorf("auth: issuer must not be empty")
-		}
-		if len(ic.Audience) == 0 {
-			return nil, oops.Errorf("auth: issuer %q audience must be non-empty", ic.Issuer)
-		}
-		if len(ic.Algorithms) == 0 {
-			return nil, oops.Errorf("auth: issuer %q algorithms must be non-empty", ic.Issuer)
-		}
-
-		skew := ic.ClockSkew
-		if skew <= 0 {
-			skew = defaultClockSkew
-		}
-		if skew > maxClockSkew {
-			skew = maxClockSkew
-		}
+		ic := configs[i].WithDefaults()
 
 		keys := newLazyKeys(ic.Issuer, ic.JWKSURL)
 		go keys.run(ctx)
@@ -160,39 +139,27 @@ func buildIssuers(ctx context.Context, configs []IssuerConfig) (map[string]*issu
 			audience:  ic.Audience,
 			algs:      ic.Algorithms,
 			keys:      keys,
-			clockSkew: skew,
+			clockSkew: ic.ClockSkew,
 			tokenType: ic.TokenType,
 		}
 	}
 
-	return issuers, nil
+	return issuers
 }
 
 // buildStatic enforces the profile allowlist and constructs the isolated HS256
-// verifier, or returns nil when static_key is not configured.
-func (m *Module) buildStatic(ctx context.Context, sk *StaticKey) (*staticVerifier, error) {
-	if sk == nil {
+// verifier, or returns nil when static_key has no secret.
+func (m *Module) buildStatic(ctx context.Context, sk StaticKey) (*staticVerifier, error) {
+	if !sk.active() {
 		return nil, nil
-	}
-
-	profiles := sk.Profiles
-	if len(profiles) == 0 {
-		profiles = defaultStaticProfiles()
 	}
 
 	active := string(m.profile)
 	if active == "" {
 		return nil, oops.Errorf("auth: static_key is configured but %s is unset; refusing to load the dev key (fail-safe)", profileEnvVar)
 	}
-	if !slices.Contains(profiles, active) {
-		return nil, oops.Errorf("auth: static_key is not permitted under profile %q (allowed profiles: %v)", active, profiles)
-	}
-
-	if sk.Algorithm != "" && sk.Algorithm != staticAlgorithm {
-		return nil, oops.Errorf("auth: static_key algorithm must be %s, got %q", staticAlgorithm, sk.Algorithm)
-	}
-	if sk.Secret == "" {
-		return nil, oops.Errorf("auth: static_key secret must not be empty")
+	if !slices.Contains(sk.Profiles, active) {
+		return nil, oops.Errorf("auth: static_key is not permitted under profile %q (allowed profiles: %v)", active, sk.Profiles)
 	}
 
 	slox.Warn(ctx, "auth: static_key HS256 dev secret is ENABLED — never enable this in production",
@@ -200,7 +167,7 @@ func (m *Module) buildStatic(ctx context.Context, sk *StaticKey) (*staticVerifie
 
 	return &staticVerifier{
 		secret:    []byte(sk.Secret),
-		clockSkew: defaultClockSkew,
+		clockSkew: sk.ClockSkew,
 	}, nil
 }
 
@@ -228,9 +195,22 @@ func discoverJWKS(ctx context.Context, issuer string) (string, error) {
 func (m *Module) OnReload(k *koanf.Koanf) {
 	ctx := context.Background()
 
-	newCfg := m.config
+	// A fresh copy, not the current config: the live verifiers hold its lists,
+	// which decoding would write into even when the reload is then rejected.
+	newCfg := m.CodeConfig()
 	if err := config.UnmarshalKoanf(&newCfg, k, m.ConfigPath()); err != nil {
 		slox.Error(ctx, "auth: config reload failed to unmarshal; keeping previous verifiers", slog.Any("error", err))
+		return
+	}
+
+	if err := config.Validate(&newCfg, m.ConfigPath()); err != nil {
+		slox.Error(ctx, "auth: reloaded config is invalid; keeping previous verifiers", slog.Any("error", err))
+		return
+	}
+
+	// The production rules Init enforces hold for every later config too.
+	if err := checkProduction(m.profile, newCfg); err != nil {
+		slox.Error(ctx, "auth: reloaded config is refused under this profile; keeping previous verifiers", slog.Any("error", err))
 		return
 	}
 

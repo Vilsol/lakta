@@ -90,7 +90,25 @@ func TestBind_ValidationRejection(t *testing.T) {
 	mod := config.Bind[validatedConfig](keyLimits)
 	err := lakta.InitModule(h.Ctx(), mod)
 	testza.AssertNotNil(t, err)
-	testza.AssertContains(t, err.Error(), "validation failed")
+	testza.AssertContains(t, err.Error(), "max_requests must be positive")
+}
+
+type taggedConfig struct {
+	Region string `koanf:"region"   required:"true"`
+	Tier   string `enum:"free,paid" koanf:"tier"`
+}
+
+func TestBind_EnforcesRequiredAndEnumTags(t *testing.T) {
+	t.Parallel()
+
+	h := testkit.NewHarness(t).WithData(map[string]any{
+		keyLimits: map[string]any{"tier": "gold"},
+	})
+
+	err := lakta.InitModule(h.Ctx(), config.Bind[taggedConfig](keyLimits))
+	testza.AssertNotNil(t, err)
+	testza.AssertContains(t, err.Error(), keyLimits+".region is required")
+	testza.AssertContains(t, err.Error(), keyLimits+".tier must be one of free, paid")
 }
 
 func TestBind_HotReloadTriggersOnChange(t *testing.T) {

@@ -33,8 +33,10 @@ func TestStart_DoesNotStopServerOnContextCancel(t *testing.T) {
 
 	ctx := lakta.NewContext(context.Background())
 	m := NewModule(
-		WithHost("127.0.0.1"),
-		WithPort(0),
+		func(c *Config) {
+			c.Host = "127.0.0.1"
+			c.Port = 0
+		},
 		WithRouter(func(app *fiber.App) {
 			app.Get("/ping", func(c fiber.Ctx) error {
 				return c.SendStatus(http.StatusOK)
@@ -98,14 +100,23 @@ func TestToFiberConfig_AppliesGenerousTimeoutDefaults(t *testing.T) {
 	testza.AssertEqual(t, 120*time.Second, cfg.IdleTimeout)
 }
 
-func TestToFiberConfig_UserDefaultsOverrideTimeouts(t *testing.T) {
+func TestWithDefaults_SeedsFieldsAndLaterSettingsWin(t *testing.T) {
 	t.Parallel()
 
-	c := NewConfig(WithDefaults(fiber.Config{ReadTimeout: 5 * time.Second}))
+	c := NewConfig(
+		WithDefaults(fiber.Config{ReadTimeout: 5 * time.Second, IdleTimeout: 9 * time.Second, ServerHeader: "lakta"}),
+		func(c *Config) {
+			c.WriteTimeout = 0
+			c.IdleTimeout = 7 * time.Second
+		},
+	)
 	cfg := c.ToFiberConfig()
 
-	testza.AssertEqual(t, 5*time.Second, cfg.ReadTimeout)   // user value preserved
-	testza.AssertEqual(t, 60*time.Second, cfg.WriteTimeout) // unset → default
+	testza.AssertEqual(t, 5*time.Second, cfg.ReadTimeout)     // a Config field: WithDefaults becomes its code default
+	testza.AssertEqual(t, 7*time.Second, cfg.IdleTimeout)     // set after WithDefaults, as config loading would
+	testza.AssertEqual(t, "lakta", cfg.ServerHeader)          // no Config field, used as given
+	testza.AssertEqual(t, time.Duration(0), cfg.WriteTimeout) // an explicit zero is kept
+	testza.AssertEqual(t, NewDefaultConfig().BodyLimit, cfg.BodyLimit)
 }
 
 type requestKey struct{}

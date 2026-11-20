@@ -36,7 +36,6 @@ require (
 	github.com/clipperhouse/uax29/v2 v2.7.0 // indirect
 	github.com/containerd/console v1.0.5 // indirect
 	github.com/davecgh/go-spew v1.1.2-0.20180830191138-d8f796af33cc // indirect
-	github.com/go-viper/mapstructure/v2 v2.5.0 // indirect
 	github.com/gookit/color v1.6.1 // indirect
 	github.com/klauspost/cpuid/v2 v2.3.0 // indirect
 	github.com/knadh/koanf/maps v0.1.2 // indirect
@@ -61,6 +60,7 @@ require (
 
 require (
 	github.com/Vilsol/lakta/pkg/testkit v0.5.1
+	github.com/go-viper/mapstructure/v2 v2.5.0
 	github.com/knadh/koanf/providers/env/v2 v2.0.0
 	google.golang.org/grpc v1.83.2
 )

@@ -3,6 +3,7 @@ package connect
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"net/http"
 	"net/netip"
 	"reflect"
@@ -15,9 +16,8 @@ import (
 )
 
 const (
-	defaultHost              = "0.0.0.0"
 	defaultPort              = 8080
-	defaultReadHeaderTimeout = 10 * time.Second // slowloris guard; ReadTimeout stays off (0) by default
+	defaultReadHeaderTimeout = 10 * time.Second
 )
 
 // ServiceRegistrar defers handler construction until Init, when the injector is
@@ -44,27 +44,26 @@ type Config struct {
 	H2C bool `koanf:"h2c"`
 
 	// ReadTimeout bounds reading the entire request incl. body for unary
-	// procedures only (a per-request read deadline). Default 0 (off). Streams
-	// are never bounded by it.
+	// procedures only (a per-request read deadline). Zero means no limit.
+	// Streams are never bounded by it.
 	ReadTimeout time.Duration `koanf:"read_timeout"`
 
 	// ReadMaxBytes caps each request message (connect ResourceExhausted beyond
-	// it) and the whole body of unary procedures. Default 0 (off).
+	// it) and the whole body of unary procedures. Zero means no cap.
 	ReadMaxBytes int `koanf:"read_max_bytes"`
 
 	// MaxHeaderBytes caps request header size (http.Server.MaxHeaderBytes).
-	// Default 0 (net/http's 1 MiB).
 	MaxHeaderBytes int `koanf:"max_header_bytes"`
 
-	// DefaultDeadline is applied to unary calls whose client sent none.
-	// Default 0 (none).
+	// DefaultDeadline is applied to unary calls whose client sent none. Zero
+	// leaves them without a deadline.
 	DefaultDeadline time.Duration `koanf:"default_deadline"`
 
-	// MaxDeadline caps unary client deadlines. Default 0 (no cap).
+	// MaxDeadline caps unary client deadlines. Zero means no cap.
 	MaxDeadline time.Duration `koanf:"max_deadline"`
 
-	// AllowGet permits Connect GET requests (side-effect-free RPCs). Default
-	// false: GET is refused with 405.
+	// AllowGet permits Connect GET requests (side-effect-free RPCs); otherwise
+	// GET is refused with 405.
 	AllowGet bool `koanf:"allow_get"`
 
 	// AllowedCallers lists the SPIFFE IDs allowed to call this server when peer
@@ -83,7 +82,7 @@ type Config struct {
 	TLSProvider func(ctx context.Context) (*tls.Config, error) `code_only:"WithTLSProvider" koanf:"-"`
 
 	// ReadHeaderTimeout bounds reading request headers (maps to
-	// http.Server.ReadHeaderTimeout). Default 10s slowloris guard.
+	// http.Server.ReadHeaderTimeout), as a slowloris guard. Zero means no limit.
 	ReadHeaderTimeout time.Duration `koanf:"read_header_timeout"`
 
 	// TLS configures file-path based transport security. When unset the server
@@ -125,9 +124,10 @@ type Config struct {
 func NewDefaultConfig() Config {
 	return Config{
 		Name:              config.DefaultInstanceName,
-		Host:              defaultHost,
+		Host:              "0.0.0.0",
 		Port:              defaultPort,
 		H2C:               true,
+		MaxHeaderBytes:    http.DefaultMaxHeaderBytes,
 		ReadHeaderTimeout: defaultReadHeaderTimeout,
 		Handlers:          make(map[string]http.Handler),
 
@@ -147,6 +147,22 @@ func (c *Config) AddrPort() (netip.AddrPort, error) {
 	return netip.AddrPortFrom(addr, c.Port), nil
 }
 
+// Validate checks the listen address and the header limit net/http would
+// otherwise replace with its own default.
+func (c *Config) Validate() error {
+	var problems []error
+
+	if _, err := c.AddrPort(); err != nil {
+		problems = append(problems, err)
+	}
+
+	if c.MaxHeaderBytes <= 0 {
+		problems = append(problems, oops.Errorf("max_header_bytes must be positive, got %d", c.MaxHeaderBytes))
+	}
+
+	return errors.Join(problems...)
+}
+
 // ServerTLSConfig builds the *tls.Config for HTTP/2-over-TLS, or nil (plaintext/h2c).
 func (c *Config) ServerTLSConfig() (*tls.Config, error) {
 	cfg, err := c.TLS.ServerConfig()
@@ -159,31 +175,6 @@ type Option func(m *Config)
 // WithName sets the instance name for this module.
 func WithName(name string) Option {
 	return func(m *Config) { m.Name = name }
-}
-
-// WithHost sets the host address.
-func WithHost(host string) Option {
-	return func(m *Config) { m.Host = host }
-}
-
-// WithPort sets the port number.
-func WithPort(port uint16) Option {
-	return func(m *Config) { m.Port = port }
-}
-
-// WithH2C toggles cleartext HTTP/2 (h2c).
-func WithH2C(enabled bool) Option {
-	return func(m *Config) { m.H2C = enabled }
-}
-
-// WithReadTimeout sets http.Server.ReadTimeout (whole request; 0 disables).
-func WithReadTimeout(d time.Duration) Option {
-	return func(m *Config) { m.ReadTimeout = d }
-}
-
-// WithReadHeaderTimeout sets http.Server.ReadHeaderTimeout (slowloris guard).
-func WithReadHeaderTimeout(d time.Duration) Option {
-	return func(m *Config) { m.ReadHeaderTimeout = d }
 }
 
 // WithHandler registers a pre-built (path, handler) pair directly; spreads a
@@ -240,46 +231,6 @@ func WithService(service any) Option {
 	constructor := lakta.NewConstructor(service)
 
 	return func(m *Config) { m.serviceConstructors = append(m.serviceConstructors, constructor) }
-}
-
-// WithReadMaxBytes caps request messages and unary bodies.
-func WithReadMaxBytes(n int) Option {
-	return func(m *Config) { m.ReadMaxBytes = n }
-}
-
-// WithMaxHeaderBytes caps request header size.
-func WithMaxHeaderBytes(n int) Option {
-	return func(m *Config) { m.MaxHeaderBytes = n }
-}
-
-// WithDefaultDeadline sets the deadline for unary calls that arrive without one.
-func WithDefaultDeadline(d time.Duration) Option {
-	return func(m *Config) { m.DefaultDeadline = d }
-}
-
-// WithMaxDeadline caps unary client deadlines.
-func WithMaxDeadline(d time.Duration) Option {
-	return func(m *Config) { m.MaxDeadline = d }
-}
-
-// WithAllowGet permits Connect GET requests.
-func WithAllowGet(allow bool) Option {
-	return func(m *Config) { m.AllowGet = allow }
-}
-
-// WithAllowedCallers sets the SPIFFE IDs allowed to call the server.
-func WithAllowedCallers(ids ...string) Option {
-	return func(m *Config) { m.AllowedCallers = ids }
-}
-
-// WithTrustedIPCallers sets the SPIFFE IDs whose X-Client-IP is believed.
-func WithTrustedIPCallers(ids ...string) Option {
-	return func(m *Config) { m.TrustedIPCallers = ids }
-}
-
-// WithRequirePeerAuth makes mTLS and allowed callers mandatory in production.
-func WithRequirePeerAuth(require bool) Option {
-	return func(m *Config) { m.RequirePeerAuth = require }
 }
 
 // WithTLSProvider builds the server TLS config during Init.

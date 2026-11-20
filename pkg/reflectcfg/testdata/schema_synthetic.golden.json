@@ -3,6 +3,24 @@
   "$id": "https://vilsol.github.io/lakta/lakta.schema.json",
   "type": "object",
   "properties": {
+    "app": {
+      "type": "object",
+      "properties": {
+        "limits": {
+          "type": "object",
+          "properties": {
+            "max_items": {
+              "type": "integer",
+              "default": 0
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "max_items"
+          ]
+        }
+      }
+    },
     "modules": {
       "type": "object",
       "properties": {
@@ -27,22 +45,24 @@
               },
               "additionalProperties": false
             }
-          }
+          },
+          "additionalProperties": false
         }
-      }
+      },
+      "additionalProperties": false
     }
   },
   "$defs": {
     "demo_raw": {
       "type": "object",
-      "description": "https://pkg.go.dev/github.com/gofiber/fiber/v3@v3.3.0#Config",
-      "additionalProperties": true
+      "additionalProperties": false
     },
     "demo_widget": {
       "type": "object",
       "properties": {
         "enabled": {
-          "type": "boolean"
+          "type": "boolean",
+          "default": false
         },
         "endpoints": {
           "type": "array",
@@ -64,6 +84,10 @@
             ]
           }
         },
+        "extra": {
+          "type": "object",
+          "additionalProperties": {}
+        },
         "host": {
           "type": "string",
           "description": "bind host",
@@ -77,6 +101,7 @@
         },
         "level": {
           "enum": [
+            "",
             "debug",
             "info",
             "warn"
@@ -87,7 +112,8 @@
           "description": "listen port"
         },
         "ratio": {
-          "type": "number"
+          "type": "number",
+          "default": 0
         },
         "routes": {
           "type": "object",
@@ -95,10 +121,12 @@
             "type": "object",
             "properties": {
               "host": {
-                "type": "string"
+                "type": "string",
+                "default": "localhost"
               },
               "weight": {
-                "type": "integer"
+                "type": "integer",
+                "default": 1
               }
             },
             "additionalProperties": false,
@@ -117,11 +145,22 @@
           "type": "string",
           "default": "30s",
           "pattern": "^([0-9]+(ns|us|µs|ms|s|m|h))+$"
+        },
+        "tls": {
+          "type": "object",
+          "description": "transport security",
+          "properties": {
+            "cert_file": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
         }
       },
       "additionalProperties": false,
       "required": [
-        "timeout"
+        "timeout",
+        "endpoints"
       ]
     }
   }

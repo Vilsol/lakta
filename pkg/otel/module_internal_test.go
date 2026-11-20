@@ -60,7 +60,7 @@ func TestInit_FailOpenWhenSetupErrorsAndNotRequired(t *testing.T) {
 
 	h := testkit.NewHarness(t)
 	m := NewModule(
-		WithRequired(false),
+		func(c *Config) { c.Required = false },
 		WithSetupFn(func(context.Context, string) (func(context.Context) error, error) {
 			return nil, errors.New("collector exploded")
 		}),
@@ -74,7 +74,7 @@ func TestInit_FatalWhenSetupErrorsAndRequired(t *testing.T) {
 
 	h := testkit.NewHarness(t)
 	m := NewModule(
-		WithRequired(true),
+		func(c *Config) { c.Required = true },
 		WithSetupFn(func(context.Context, string) (func(context.Context) error, error) {
 			return nil, errors.New("collector exploded")
 		}),
@@ -87,8 +87,10 @@ func TestInit_FatalWhenSetupErrorsAndRequired(t *testing.T) {
 func TestInit_RegistersRealProvidersInDI(t *testing.T) {
 	h := testkit.NewHarness(t)
 	m := NewModule(
-		WithEnabled(true),
-		WithSignals(signalTraces),
+		func(c *Config) {
+			c.Enabled = true
+			c.Signals = []string{signalTraces}
+		},
 		WithTraceExporter(tracetest.NewInMemoryExporter()),
 	)
 

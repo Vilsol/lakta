@@ -63,17 +63,16 @@ func TestVerify_TokenTypeEnforcedWhenConfigured(t *testing.T) {
 	srv := jwksServer(t, &body)
 
 	reg := &Registry{}
-	issuers, err := buildIssuers(context.Background(), []IssuerConfig{{
+	issuers := buildIssuers(context.Background(), []IssuerConfig{{
 		Issuer: testIssuer, Audience: []string{testAudience}, JWKSURL: srv.URL,
 		Algorithms: []string{algRS256}, TokenType: "Bearer",
 	}})
-	testza.AssertNoError(t, err)
 	reg.state.Store(&registryState{issuers: issuers})
 
 	refresh := signRS256(t, priv, func(b *jwt.Builder) *jwt.Builder {
 		return standardClaims(b, testIssuer, testAudience).Claim("typ", "Refresh")
 	})
-	_, err = reg.Verify(context.Background(), refresh)
+	_, err := reg.Verify(context.Background(), refresh)
 	testza.AssertEqual(t, ReasonTokenType, ReasonOf(err))
 
 	bearer := signRS256(t, priv, func(b *jwt.Builder) *jwt.Builder {
@@ -137,7 +136,7 @@ func TestGuards_ProductionProfile(t *testing.T) {
 		},
 		"static key": {
 			Issuers:   []IssuerConfig{{Issuer: "https://kc/realms/x", JWKSURL: "https://kc/jwks", Audience: []string{"a"}, Algorithms: []string{algRS256}}},
-			StaticKey: &StaticKey{Secret: "s", Profiles: []string{"prod"}},
+			StaticKey: StaticKey{Secret: "s", Profiles: []string{"prod"}},
 		},
 	}
 	for name, cfg := range tests {
@@ -157,7 +156,7 @@ func TestGuards_DevProfileAllowsHTTP(t *testing.T) {
 	m := &Module{
 		config: Config{
 			Issuers: []IssuerConfig{
-				{Issuer: "http://kc/realms/x", JWKSURL: "http://127.0.0.1:1/jwks", Audience: []string{"a"}, Algorithms: []string{algRS256}},
+				{Issuer: "http://kc/realms/x", JWKSURL: httpJWKSURL, Audience: []string{"a"}, Algorithms: []string{algRS256}},
 			},
 		},
 	}

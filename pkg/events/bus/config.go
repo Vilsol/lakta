@@ -2,6 +2,7 @@ package bus
 
 import (
 	"github.com/Vilsol/lakta/pkg/config"
+	"github.com/samber/oops"
 )
 
 // Config represents configuration for the event bus [Module]
@@ -11,6 +12,14 @@ type Config struct {
 
 	// BufferSize is the queue capacity for each async subscription.
 	BufferSize int `koanf:"buffer_size"`
+}
+
+// Validate checks the rules tags cannot express.
+func (c *Config) Validate() error {
+	if c.BufferSize < 1 {
+		return oops.Errorf("buffer_size must be at least 1")
+	}
+	return nil
 }
 
 // NewDefaultConfig returns default configuration
@@ -32,9 +41,4 @@ type Option func(m *Config)
 // WithName sets the instance name for this module.
 func WithName(name string) Option {
 	return func(m *Config) { m.Name = name }
-}
-
-// WithBufferSize sets the queue capacity for async subscriptions.
-func WithBufferSize(size int) Option {
-	return func(m *Config) { m.BufferSize = size }
 }

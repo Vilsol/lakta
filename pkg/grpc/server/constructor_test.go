@@ -40,8 +40,10 @@ func TestGRPCServer_WithService_ConstructorReceivesDependencies(t *testing.T) {
 	t.Parallel()
 
 	m := grpcserver.NewModule(
-		grpcserver.WithHost("127.0.0.1"),
-		grpcserver.WithPort(0),
+		func(c *grpcserver.Config) {
+			c.Host = loopbackHost
+			c.Port = 0
+		},
 		grpcserver.WithService(&healthpb.Health_ServiceDesc, newInjectedHealthServer),
 	)
 
@@ -97,8 +99,10 @@ func TestGRPCServer_WithUnaryInterceptor_ConstructorReceivesDependencies(t *test
 	}
 
 	m := grpcserver.NewModule(
-		grpcserver.WithHost("127.0.0.1"),
-		grpcserver.WithPort(0),
+		func(c *grpcserver.Config) {
+			c.Host = loopbackHost
+			c.Port = 0
+		},
 		grpcserver.WithService(&healthpb.Health_ServiceDesc, newInjectedHealthServer),
 		grpcserver.WithUnaryInterceptor(plain("first")),
 		grpcserver.WithUnaryInterceptor(func(source *statusSource) grpc.UnaryServerInterceptor {

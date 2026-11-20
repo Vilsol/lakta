@@ -76,6 +76,27 @@ The following middleware is applied automatically:
 
 With `health_check` enabled the server registers the standard `grpc.health.v1.Health` service. The module takes `*health.Health` as an optional dependency at `Init`: `Check` reports `SERVING` while that registry's checks pass. Without a health module in the runtime it reports `NOT_SERVING`.
 
+## Keepalive
+
+The `keepalive` block holds the server's HTTP/2 keepalive parameters and the policy it enforces on client pings. The values below are the defaults:
+
+```yaml
+modules:
+  grpc:
+    server:
+      default:
+        keepalive:
+          max_connection_idle: 5m     # close a connection with no RPC in flight for this long; 0 never does
+          time: 2h                    # ping the client after this much inactivity
+          timeout: 20s                # close the connection if the ping is not acknowledged in time
+          min_time: 30s               # a client pinging more often than this is disconnected
+          permit_without_stream: true # let clients ping while no RPC is in flight
+```
+
+Values gRPC would replace with its own defaults are rejected at startup instead: `time` must be at least `1s`, `timeout` and `min_time` must be positive, and `max_connection_idle` must not be negative. Keep `min_time` at or below the keepalive `time` of your clients, or their pings get them disconnected.
+
+`host` must be an IP address.
+
 ## Multi-instance
 
 ```go compile=skip

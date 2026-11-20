@@ -67,8 +67,10 @@ func TestGRPCServer_HandlerKeepsRequestContext(t *testing.T) {
 
 	srv := &contextHealthServer{seen: make(chan seenContext, 1)}
 	m := grpcserver.NewModule(
-		grpcserver.WithHost("127.0.0.1"),
-		grpcserver.WithPort(0),
+		func(c *grpcserver.Config) {
+			c.Host = loopbackHost
+			c.Port = 0
+		},
 		grpcserver.WithService(&healthpb.Health_ServiceDesc, srv),
 	)
 	testkit.NewRuntimeHarness(t, lakta.Provide(newStatusSource), m)
@@ -108,8 +110,10 @@ func TestGRPCServer_ClientCancelReachesHandler(t *testing.T) {
 
 	srv := &cancelHealthServer{reached: make(chan struct{}), done: make(chan error, 1)}
 	m := grpcserver.NewModule(
-		grpcserver.WithHost("127.0.0.1"),
-		grpcserver.WithPort(0),
+		func(c *grpcserver.Config) {
+			c.Host = loopbackHost
+			c.Port = 0
+		},
 		grpcserver.WithService(&healthpb.Health_ServiceDesc, srv),
 	)
 	testkit.NewRuntimeHarness(t, m)

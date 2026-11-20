@@ -1,6 +1,7 @@
 package grpcserver
 
 import (
+	"errors"
 	"fmt"
 	"net/netip"
 	"reflect"
@@ -15,13 +16,15 @@ import (
 )
 
 const (
-	defaultHost = "0.0.0.0"
 	defaultPort = 50051
 
 	defaultMaxConnectionIdle  = 5 * time.Minute
 	defaultKeepaliveTime      = 2 * time.Hour
 	defaultKeepaliveTimeout   = 20 * time.Second
 	defaultEnforcementMinTime = 30 * time.Second
+
+	// grpc-go raises a shorter server ping interval to this.
+	minKeepaliveTime = time.Second
 )
 
 // Config represents configuration for GRPC server [Module]
@@ -37,6 +40,9 @@ type Config struct {
 
 	// HealthCheck determines whether gRPC health checking is enabled or disabled.
 	HealthCheck bool `koanf:"health_check"`
+
+	// Keepalive configures HTTP/2 keepalive pings and idle-connection handling.
+	Keepalive Keepalive `koanf:"keepalive"`
 
 	// TLS configures file-path based transport security. When unset the server
 	// listens in plaintext.
@@ -63,12 +69,62 @@ type Config struct {
 	StreamInterceptors []lakta.Constructor `code_only:"WithStreamInterceptor" koanf:"-"`
 }
 
+// Keepalive holds the server's keepalive parameters and the policy it
+// enforces on client pings.
+type Keepalive struct {
+	// MaxConnectionIdle closes a connection that has had no RPC in flight for
+	// this long. Zero never closes idle connections.
+	MaxConnectionIdle time.Duration `koanf:"max_connection_idle"`
+
+	// Time is how long a connection may see no activity before the server
+	// pings the client.
+	Time time.Duration `koanf:"time"`
+
+	// Timeout is how long the server waits for a ping to be acknowledged
+	// before closing the connection.
+	Timeout time.Duration `koanf:"timeout"`
+
+	// MinTime is the shortest interval a client may ping at; a client pinging
+	// more often is disconnected.
+	MinTime time.Duration `koanf:"min_time"`
+
+	// PermitWithoutStream lets clients ping while no RPC is in flight.
+	PermitWithoutStream bool `koanf:"permit_without_stream"`
+}
+
+// Validate rejects the values grpc-go would replace with its own defaults.
+func (k Keepalive) Validate() error {
+	var problems []error
+
+	if k.MaxConnectionIdle < 0 {
+		problems = append(problems, oops.Errorf("max_connection_idle must not be negative, got %s", k.MaxConnectionIdle))
+	}
+	if k.Time < minKeepaliveTime {
+		problems = append(problems, oops.Errorf("time must be at least %s, got %s", minKeepaliveTime, k.Time))
+	}
+	if k.Timeout <= 0 {
+		problems = append(problems, oops.Errorf("timeout must be positive, got %s", k.Timeout))
+	}
+	if k.MinTime <= 0 {
+		problems = append(problems, oops.Errorf("min_time must be positive, got %s", k.MinTime))
+	}
+
+	return errors.Join(problems...)
+}
+
 // NewDefaultConfig returns default configuration
 func NewDefaultConfig() Config {
 	return Config{
-		Name:     config.DefaultInstanceName,
-		Host:     defaultHost,
-		Port:     defaultPort,
+		Name: config.DefaultInstanceName,
+		Host: "0.0.0.0",
+		Port: defaultPort,
+		Keepalive: Keepalive{
+			MaxConnectionIdle:   defaultMaxConnectionIdle,
+			Time:                defaultKeepaliveTime,
+			Timeout:             defaultKeepaliveTimeout,
+			MinTime:             defaultEnforcementMinTime,
+			PermitWithoutStream: true,
+		},
 		Services: make(map[*grpc.ServiceDesc]any),
 
 		serviceConstructors: make(map[*grpc.ServiceDesc]lakta.Constructor),
@@ -89,27 +145,18 @@ func (c *Config) AddrPort() (netip.AddrPort, error) {
 	return netip.AddrPortFrom(addr, c.Port), nil
 }
 
+// Validate checks the listen address.
+func (c *Config) Validate() error {
+	_, err := c.AddrPort()
+	return err
+}
+
 // Option configures the Module.
 type Option func(m *Config)
 
 // WithName sets the instance name for this module.
 func WithName(name string) Option {
 	return func(m *Config) { m.Name = name }
-}
-
-// WithHost sets the host address.
-func WithHost(host string) Option {
-	return func(m *Config) { m.Host = host }
-}
-
-// WithPort sets the port number.
-func WithPort(port uint16) Option {
-	return func(m *Config) { m.Port = port }
-}
-
-// WithHealthCheck enables or disables the gRPC health check.
-func WithHealthCheck(enabled bool) Option {
-	return func(m *Config) { m.HealthCheck = enabled }
 }
 
 // WithService adds service to the list of services to be registered (code-only).
@@ -188,19 +235,19 @@ func (c *Config) ServerCredentials() (credentials.TransportCredentials, error) {
 	return credentials.NewTLS(tlsCfg), nil
 }
 
-// KeepaliveServerParameters returns generous keepalive parameters for the server.
+// KeepaliveServerParameters returns the server's keepalive parameters.
 func (c *Config) KeepaliveServerParameters() keepalive.ServerParameters {
 	return keepalive.ServerParameters{
-		MaxConnectionIdle: defaultMaxConnectionIdle,
-		Time:              defaultKeepaliveTime,
-		Timeout:           defaultKeepaliveTimeout,
+		MaxConnectionIdle: c.Keepalive.MaxConnectionIdle,
+		Time:              c.Keepalive.Time,
+		Timeout:           c.Keepalive.Timeout,
 	}
 }
 
 // KeepaliveEnforcementPolicy returns the server's keepalive enforcement policy.
 func (c *Config) KeepaliveEnforcementPolicy() keepalive.EnforcementPolicy {
 	return keepalive.EnforcementPolicy{
-		MinTime:             defaultEnforcementMinTime,
-		PermitWithoutStream: true,
+		MinTime:             c.Keepalive.MinTime,
+		PermitWithoutStream: c.Keepalive.PermitWithoutStream,
 	}
 }
