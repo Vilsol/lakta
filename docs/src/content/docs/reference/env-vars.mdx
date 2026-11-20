@@ -37,6 +37,8 @@ config file < environment variable < CLI flag
 
 Values set in code (`NewDefaultConfig()` and `NewModule` options) sit below all three; the full order is in [Configuration](/lakta/core-concepts/configuration/#sources-lowest--highest-priority).
 
+A key of a module's [`native` block](/lakta/core-concepts/configuration/#the-native-block) has a variable like any other key: `modules.http.fiber.default.native.stream_request_body` is `LAKTA_MODULES__HTTP__FIBER__DEFAULT__NATIVE__STREAM_REQUEST_BODY`.
+
 A variable is checked like a key in a file: one that names no key of the module it addresses (`LAKTA_MODULES__GRPC__SERVER__DEFAULT__PROT`) fails startup with an unknown-key error, and its value must pass the key's validation.
 
 ## Docker / Kubernetes example

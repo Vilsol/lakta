@@ -40,6 +40,22 @@ modules:
         service: my-service
 ```
 
+### Native settings
+
+`tint.Options` fields the module has no key for are set under `native`, by the snake_case name of the Go field. `add_source` is `true` by default; `no_color` is left to tint:
+
+```yaml
+modules:
+  logging:
+    tint:
+      default:
+        native:
+          add_source: false
+          no_color: true
+```
+
+`time_format` stays a key of the module and is rejected inside `native`. The rules are in [Configuration](/lakta/core-concepts/configuration/#the-native-block).
+
 ## Configuration Reference
 
 <ModuleConfig category="logging" type="tint" />

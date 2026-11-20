@@ -7,21 +7,19 @@ import (
 	"net"
 	"net/netip"
 	"reflect"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"sync"
 
 	"github.com/Vilsol/lakta/pkg/config"
-	apperrors "github.com/Vilsol/lakta/pkg/errors"
 	"github.com/Vilsol/lakta/pkg/lakta"
 	"github.com/Vilsol/slox"
-	"github.com/grpc-ecosystem/go-grpc-middleware/v2/interceptors/logging"
-	"github.com/grpc-ecosystem/go-grpc-middleware/v2/interceptors/recovery"
 	"github.com/hellofresh/health-go/v5"
 	"github.com/samber/oops"
-	"go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc"
 	"golang.org/x/sync/errgroup"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	healthpb "google.golang.org/grpc/health/grpc_health_v1"
 	"google.golang.org/grpc/status"
 )
@@ -66,50 +64,52 @@ func NewModule(options ...Option) *Module {
 	return m
 }
 
-// Constructors returns the service and interceptor constructors, whose
+// Constructors returns the service, slot and tap handle constructors, whose
 // parameters the runtime resolves before Init.
 func (m *Module) Constructors() []lakta.Constructor {
 	// Sorted because map order is random and module metadata must be stable across runs.
 	constructors := slices.SortedFunc(maps.Values(m.config.serviceConstructors), func(a, b lakta.Constructor) int {
 		return strings.Compare(a.Name(), b.Name())
 	})
-	constructors = append(constructors, m.config.UnaryInterceptors...)
+	constructors = append(constructors, m.config.Slots.Constructors()...)
 
-	return append(constructors, m.config.StreamInterceptors...)
+	return append(constructors, m.config.TapHandles...)
 }
 
-// Init creates the gRPC server with interceptors. The health registry, when
-// one is provided, answers the gRPC health check.
+// Init creates the gRPC server and builds its slot pipeline. The health
+// registry, when one is provided, answers the gRPC health check.
 func (m *Module) Init(ctx context.Context, h lakta.Optional[*health.Health]) error {
 	m.health, _ = h.Get()
 
-	// The request context keeps its metadata, deadline, peer and cancellation;
-	// joining adds the injector and logger, and serveCtx's shutdown cancellation.
-	contextInjector := func(ctx context.Context, req any, _ *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
+	// Not a slot: every slot and handler relies on it. The request context
+	// keeps its metadata, deadline, peer and cancellation; joining adds the
+	// injector and logger, and serveCtx's shutdown cancellation.
+	//
+	// It is also the last line of defence against a panic: SlotRecovery sits
+	// inside the outer slots and can be replaced, and grpc-go does not
+	// recover, so a panic that escapes it would take the whole process down.
+	contextInjector := func(ctx context.Context, req any, _ *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (_ any, err error) {
 		ctx, release := lakta.JoinContext(m.serveContext(), ctx)
 		defer release()
+		defer func() {
+			if p := recover(); p != nil {
+				err = panicStatus(ctx, p)
+			}
+		}()
+
 		return handler(ctx, req)
 	}
 
-	streamContextInjector := func(srv any, ss grpc.ServerStream, _ *grpc.StreamServerInfo, handler grpc.StreamHandler) error {
+	streamContextInjector := func(srv any, ss grpc.ServerStream, _ *grpc.StreamServerInfo, handler grpc.StreamHandler) (err error) {
 		ctx, release := lakta.JoinContext(m.serveContext(), ss.Context())
 		defer release()
+		defer func() {
+			if p := recover(); p != nil {
+				err = panicStatus(ctx, p)
+			}
+		}()
+
 		return handler(srv, &contextServerStream{ServerStream: ss, ctx: ctx})
-	}
-
-	interceptorLogger := func() logging.Logger {
-		return logging.LoggerFunc(func(ctx context.Context, lvl logging.Level, msg string, fields ...any) {
-			slox.Log(ctx, slog.Level(lvl), msg, fields...)
-		})
-	}
-
-	recoveryHandler := func(ctx context.Context, p any) error {
-		slox.Error(ctx, "recovered from panic in grpc handler", slog.Any("panic", p))
-		// Recovery is outer of the appended errors interceptor, so it renders the
-		// panic itself: build an INTERNAL AppError and map it to an opaque status.
-		// The panic value stays in the log line above, never on the wire.
-		appErr := apperrors.Internal("internal error")
-		return status.New(appErr.GRPC, appErr.Message).Err()
 	}
 
 	creds, err := m.config.ServerCredentials()
@@ -117,41 +117,36 @@ func (m *Module) Init(ctx context.Context, h lakta.Optional[*health.Health]) err
 		return oops.Wrapf(err, "failed to resolve server credentials")
 	}
 
-	unary, err := constructInterceptors[grpc.UnaryServerInterceptor](ctx, m.config.UnaryInterceptors)
+	built, err := m.config.buildPipeline(ctx)
 	if err != nil {
 		return err
 	}
 
-	stream, err := constructInterceptors[grpc.StreamServerInterceptor](ctx, m.config.StreamInterceptors)
+	tapHandle, err := m.config.tapHandle(ctx)
 	if err != nil {
 		return err
 	}
 
 	serverOptions := []grpc.ServerOption{
-		grpc.StatsHandler(otelgrpc.NewServerHandler()),
 		grpc.KeepaliveParams(m.config.KeepaliveServerParameters()),
 		grpc.KeepaliveEnforcementPolicy(m.config.KeepaliveEnforcementPolicy()),
-		grpc.ChainUnaryInterceptor(append(
-			[]grpc.UnaryServerInterceptor{
-				contextInjector,
-				logging.UnaryServerInterceptor(interceptorLogger(), logging.WithLogOnEvents(logging.FinishCall)),
-				recovery.UnaryServerInterceptor(recovery.WithRecoveryHandlerContext(recoveryHandler)),
-			},
-			unary...,
-		)...),
-		grpc.ChainStreamInterceptor(append(
-			[]grpc.StreamServerInterceptor{
-				streamContextInjector,
-				logging.StreamServerInterceptor(interceptorLogger(), logging.WithLogOnEvents(logging.FinishCall)),
-				recovery.StreamServerInterceptor(recovery.WithRecoveryHandlerContext(recoveryHandler)),
-			},
-			stream...,
-		)...),
+		grpc.ChainUnaryInterceptor(append([]grpc.UnaryServerInterceptor{contextInjector}, built.unary...)...),
+		grpc.ChainStreamInterceptor(append([]grpc.StreamServerInterceptor{streamContextInjector}, built.stream...)...),
+	}
+
+	for _, handler := range built.stats {
+		serverOptions = append(serverOptions, grpc.StatsHandler(handler))
+	}
+
+	if tapHandle != nil {
+		serverOptions = append(serverOptions, grpc.InTapHandle(tapHandle))
 	}
 
 	if creds != nil {
 		serverOptions = append(serverOptions, grpc.Creds(creds))
 	}
+
+	serverOptions = append(serverOptions, m.config.ServerOptions...)
 
 	server := grpc.NewServer(serverOptions...)
 
@@ -215,24 +210,6 @@ func (m *Module) Start(ctx context.Context) error {
 	}
 
 	return nil
-}
-
-// constructInterceptors builds the user interceptors from DI, in registration order.
-func constructInterceptors[T any](ctx context.Context, constructors []lakta.Constructor) ([]T, error) {
-	interceptors := make([]T, 0, len(constructors))
-
-	for _, constructor := range constructors {
-		values, err := constructor.Call(ctx)
-		if err != nil {
-			return nil, oops.Wrapf(err, "failed to construct grpc interceptor")
-		}
-
-		// The option already checked the first result converts to T.
-		interceptor, _ := reflect.ValueOf(values[0]).Convert(reflect.TypeFor[T]()).Interface().(T)
-		interceptors = append(interceptors, interceptor)
-	}
-
-	return interceptors, nil
 }
 
 // constructService builds a service from DI and checks it against the
@@ -312,4 +289,13 @@ type contextServerStream struct {
 
 func (s *contextServerStream) Context() context.Context {
 	return s.ctx
+}
+
+// panicStatus turns a panic that escaped the recovery slot into an Internal
+// status, keeping the panic value in the log and off the wire.
+func panicStatus(ctx context.Context, p any) error {
+	slox.Error(ctx, "recovered from panic outside the recovery slot",
+		slog.Any("panic", p), slog.String("stack", string(debug.Stack())))
+
+	return status.Error(codes.Internal, "internal error") //nolint:wrapcheck // status error is the translation, not a wrapped cause
 }

@@ -531,6 +531,82 @@
           "description": "The minimum number of idle connections kept in the pool",
           "default": 0
         },
+        "native": {
+          "type": "object",
+          "description": "Sets the pgxpool.Config fields this Config has no key of its own for, by the snake_case name of the field, on top of what pgx parsed from the DSN. A key left unset keeps what the DSN or pgx decided",
+          "properties": {
+            "conn_config": {
+              "type": "object",
+              "properties": {
+                "channel_binding": {
+                  "type": "string",
+                  "description": "The channel_binding parameter for SCRAM-SHA-256-PLUS authentication. Valid values: \"disable\", \"prefer\", \"require\". Defaults to \"prefer\""
+                },
+                "connect_timeout": {
+                  "type": "string",
+                  "pattern": "^([0-9]+(ns|us|µs|ms|s|m|h))+$"
+                },
+                "default_query_exec_mode": {
+                  "type": "integer",
+                  "description": "Controls the default mode for executing queries. By default pgx uses the extended protocol and automatically prepares and caches prepared statements. However, this may be incompatible with proxies such as PGBouncer. In this case it may be preferable to use [QueryExecModeExec] or [QueryExecModeSimpleProtocol]. The same functionality can be controlled on a per query basis by passing a [QueryExecMode] as the first query argument"
+                },
+                "description_cache_capacity": {
+                  "type": "integer",
+                  "description": "The maximum size of the description cache used when executing a query with \"cache_describe\" query exec mode"
+                },
+                "kerberos_spn": {
+                  "type": "string"
+                },
+                "kerberos_srv_name": {
+                  "type": "string"
+                },
+                "max_protocol_version": {
+                  "type": "string",
+                  "description": "The maximum PostgreSQL protocol version to request from the server. Valid values: \"3.0\", \"3.2\", \"latest\". Defaults to \"3.0\" for compatibility"
+                },
+                "min_protocol_version": {
+                  "type": "string",
+                  "description": "The minimum acceptable PostgreSQL protocol version. If the server does not support at least this version, the connection will fail. Valid values: \"3.0\", \"3.2\", \"latest\". Defaults to \"3.0\""
+                },
+                "require_auth": {
+                  "type": "string",
+                  "description": "Restricts which authentication methods the client will accept from the server, matching libpq's require_auth parameter. It is a comma-separated list of method names (password, md5, gss, sspi, scram-sha-256, oauth, none). A leading \"!\" on every entry negates the list (forbid these methods, allow all others). Empty (the default) means all methods are accepted"
+                },
+                "runtime_params": {
+                  "type": "object",
+                  "description": "Run-time parameters to set on connection as session default values (e.g. search_path or application_name)",
+                  "additionalProperties": {
+                    "type": "string"
+                  }
+                },
+                "ssl_negotiation": {
+                  "type": "string",
+                  "description": "sslnegotiation=postgres or sslnegotiation=direct"
+                },
+                "statement_cache_capacity": {
+                  "type": "integer",
+                  "description": "Maximum size of the statement cache used when executing a query with \"cache_statement\" query exec mode"
+                }
+              },
+              "additionalProperties": false
+            },
+            "max_conn_lifetime_jitter": {
+              "type": "string",
+              "description": "The duration after MaxConnLifetime to randomly decide to close a connection. This helps prevent all connections from being closed at the exact same time, starving the pool",
+              "pattern": "^([0-9]+(ns|us|µs|ms|s|m|h))+$"
+            },
+            "min_idle_conns": {
+              "type": "integer",
+              "description": "The minimum number of idle connections in the pool. You can increase this to ensure that there are always idle connections available. This can help reduce tail latencies during request processing, as you can avoid the latency of establishing a new connection while handling requests. It is superior to MinConns for this purpose. Similar to MinConns, the pool might temporarily dip below MinIdleConns after connection closes"
+            },
+            "ping_timeout": {
+              "type": "string",
+              "description": "The maximum amount of time to wait for a connection to pong before considering it as unhealthy and destroying it. If zero, the default is no timeout",
+              "pattern": "^([0-9]+(ns|us|µs|ms|s|m|h))+$"
+            }
+          },
+          "additionalProperties": false
+        },
         "statement_timeout": {
           "type": "string",
           "description": "Sets the per-statement timeout (Postgres statement_timeout). Zero disables it",
@@ -715,6 +791,12 @@
     "grpc_server": {
       "type": "object",
       "properties": {
+        "default_deadline": {
+          "type": "string",
+          "description": "Applied to unary calls whose client sent none. Zero leaves them without a deadline",
+          "default": "0s",
+          "pattern": "^([0-9]+(ns|us|µs|ms|s|m|h))+$"
+        },
         "health_check": {
           "type": "boolean",
           "description": "Determines whether gRPC health checking is enabled or disabled",
@@ -760,6 +842,12 @@
             }
           },
           "additionalProperties": false
+        },
+        "max_deadline": {
+          "type": "string",
+          "description": "Caps unary client deadlines. Zero means no cap",
+          "default": "0s",
+          "pattern": "^([0-9]+(ns|us|µs|ms|s|m|h))+$"
         },
         "port": {
           "type": "integer",
@@ -858,6 +946,81 @@
           "type": "integer",
           "description": "Caps request header size (http.Server.MaxHeaderBytes)",
           "default": 1048576
+        },
+        "native": {
+          "type": "object",
+          "description": "Sets the net/http Server fields this Config has no key of its own for, by the snake_case name of the field. A key left unset keeps net/http's default",
+          "properties": {
+            "disable_general_options_handler": {
+              "type": "boolean",
+              "description": "DisableGeneralOptionsHandler, if true, passes \"OPTIONS *\" requests to the Handler, otherwise responds with 200 OK and Content-Length: 0"
+            },
+            "http2": {
+              "type": "object",
+              "description": "Configures HTTP/2 connections",
+              "properties": {
+                "max_concurrent_streams": {
+                  "type": "integer",
+                  "description": "Optionally specifies the number of concurrent streams that a client may have open at a time. If zero, MaxConcurrentStreams defaults to at least 100"
+                },
+                "max_decoder_header_table_size": {
+                  "type": "integer",
+                  "description": "Optionally specifies an upper limit for the size of the header compression table used for decoding headers sent by the peer. A valid value is less than 4MiB. If zero or invalid, a default value is used"
+                },
+                "max_encoder_header_table_size": {
+                  "type": "integer",
+                  "description": "Optionally specifies an upper limit for the header compression table used for sending headers to the peer. A valid value is less than 4MiB. If zero or invalid, a default value is used"
+                },
+                "max_read_frame_size": {
+                  "type": "integer",
+                  "description": "Optionally specifies the largest frame this endpoint is willing to read. A valid value is between 16KiB and 16MiB, inclusive. If zero or invalid, a default value is used"
+                },
+                "max_receive_buffer_per_connection": {
+                  "type": "integer",
+                  "description": "The maximum size of the flow control window for data received on a connection. A valid value is at least 64KiB and less than 4MiB. If invalid, a default value is used"
+                },
+                "max_receive_buffer_per_stream": {
+                  "type": "integer",
+                  "description": "The maximum size of the flow control window for data received on a stream (request). A valid value is less than 4MiB. If zero or invalid, a default value is used"
+                },
+                "permit_prohibited_cipher_suites": {
+                  "type": "boolean",
+                  "description": "PermitProhibitedCipherSuites, if true, permits the use of cipher suites prohibited by the HTTP/2 spec"
+                },
+                "ping_timeout": {
+                  "type": "string",
+                  "description": "The timeout after which a connection will be closed if a response to a ping is not received. If zero, a default of 15 seconds is used",
+                  "pattern": "^([0-9]+(ns|us|µs|ms|s|m|h))+$"
+                },
+                "send_ping_timeout": {
+                  "type": "string",
+                  "description": "The timeout after which a health check using a ping frame will be carried out if no frame is received on a connection. If zero, no health check is performed",
+                  "pattern": "^([0-9]+(ns|us|µs|ms|s|m|h))+$"
+                },
+                "strict_max_concurrent_requests": {
+                  "type": "boolean",
+                  "description": "Controls whether an HTTP/2 server's concurrency limit should be respected across all connections to that server. If true, new requests sent when a connection's concurrency limit has been exceeded will block until an existing request completes. If false, an additional connection will be opened if all existing connections are at their limit"
+                },
+                "write_byte_timeout": {
+                  "type": "string",
+                  "description": "The timeout after which a connection will be closed if no data can be written to it. The timeout begins when data is available to write, and is extended whenever any bytes are written",
+                  "pattern": "^([0-9]+(ns|us|µs|ms|s|m|h))+$"
+                }
+              },
+              "additionalProperties": false
+            },
+            "idle_timeout": {
+              "type": "string",
+              "description": "The maximum amount of time to wait for the next request when keep-alives are enabled. If zero, the value of ReadTimeout is used. If negative, or if zero and ReadTimeout is zero or negative, there is no timeout",
+              "pattern": "^([0-9]+(ns|us|µs|ms|s|m|h))+$"
+            },
+            "write_timeout": {
+              "type": "string",
+              "description": "The maximum duration before timing out writes of the response. It is reset whenever a new request's header is read. Like ReadTimeout, it does not let Handlers make decisions on a per-request basis. A zero or negative value means there will be no timeout",
+              "pattern": "^([0-9]+(ns|us|µs|ms|s|m|h))+$"
+            }
+          },
+          "additionalProperties": false
         },
         "port": {
           "type": "integer",
@@ -983,6 +1146,12 @@
           "description": "The largest request body accepted, in bytes",
           "default": 4194304
         },
+        "default_deadline": {
+          "type": "string",
+          "description": "Bounds how long a request may be handled, as a deadline on the request context: a handler that returns the context's error once it has passed is answered 504. Zero means no deadline. The health route is exempt. HTTP clients send no deadline of their own, so unlike the RPC transports there is no max_deadline to cap one",
+          "default": "0s",
+          "pattern": "^([0-9]+(ns|us|µs|ms|s|m|h))+$"
+        },
         "enable_ip_validation": {
           "type": "boolean",
           "description": "Makes c.IP() and c.IPs() skip values that are not IP addresses, at some cost per request",
@@ -1002,6 +1171,154 @@
           "description": "Bounds the wait for the next request on a keep-alive connection. Zero uses ReadTimeout",
           "default": "2m0s",
           "pattern": "^([0-9]+(ns|us|µs|ms|s|m|h))+$"
+        },
+        "native": {
+          "type": "object",
+          "description": "Sets the fiber.Config fields this Config has no key of its own for, by the snake_case name of the field. A key left unset keeps fiber's default",
+          "properties": {
+            "case_sensitive": {
+              "type": "boolean",
+              "description": "When set to true, enables case-sensitive routing. E.g. \"/FoO\" and \"/foo\" are treated as different routes. By default this is disabled and both \"/FoO\" and \"/foo\" will execute the same handler"
+            },
+            "color_scheme": {
+              "type": "object",
+              "description": "You can define custom color scheme. They'll be used for startup message, route list and some middlewares",
+              "properties": {
+                "black": {
+                  "type": "string",
+                  "description": "Color"
+                },
+                "blue": {
+                  "type": "string",
+                  "description": "Color"
+                },
+                "cyan": {
+                  "type": "string",
+                  "description": "Color"
+                },
+                "green": {
+                  "type": "string",
+                  "description": "Color"
+                },
+                "magenta": {
+                  "type": "string",
+                  "description": "Color"
+                },
+                "red": {
+                  "type": "string",
+                  "description": "Color"
+                },
+                "reset": {
+                  "type": "string",
+                  "description": "Color"
+                },
+                "white": {
+                  "type": "string",
+                  "description": "Color"
+                },
+                "yellow": {
+                  "type": "string",
+                  "description": "Color"
+                }
+              },
+              "additionalProperties": false
+            },
+            "compressed_file_suffixes": {
+              "type": "object",
+              "description": "Adds suffix to the original file name and tries saving the resulting compressed file under the new file name",
+              "additionalProperties": {
+                "type": "string"
+              }
+            },
+            "concurrency": {
+              "type": "integer",
+              "description": "Maximum number of concurrent connections"
+            },
+            "disable_default_content_type": {
+              "type": "boolean",
+              "description": "When set to true, causes the default Content-Type header to be excluded from the response"
+            },
+            "disable_default_date": {
+              "type": "boolean",
+              "description": "When set to true, causes the default date header to be excluded from the response"
+            },
+            "disable_head_auto_register": {
+              "type": "boolean",
+              "description": "When set to true, disables automatic registration of HEAD routes for every GET route"
+            },
+            "disable_header_normalizing": {
+              "type": "boolean",
+              "description": "When set to true, disables header normalization. By default all header names are normalized: conteNT-tYPE -> Content-Type"
+            },
+            "disable_keepalive": {
+              "type": "boolean",
+              "description": "When set to true, disables keep-alive connections. The server will close incoming connections after sending the first response to client"
+            },
+            "disable_pre_parse_multipart_form": {
+              "type": "boolean",
+              "description": "Will not pre parse Multipart Form data if set to true"
+            },
+            "enable_splitting_on_parsers": {
+              "type": "boolean",
+              "description": "Splits the query/body/header parameters by comma when it's true. For example, you can use it to parse multiple values from a query parameter like this: /api?foo=bar,baz == foo[]=bar&foo[]=baz"
+            },
+            "get_only": {
+              "type": "boolean",
+              "description": "Rejects all non-GET requests if set to true. This option is useful as anti-DoS protection for servers accepting only GET requests. The request size is limited by ReadBufferSize if GETOnly is set"
+            },
+            "immutable": {
+              "type": "boolean",
+              "description": "When set to true, this relinquishes the 0-allocation promise in certain cases in order to access the handler values (e.g. request bodies) in an immutable fashion so that these values are available even if you return from handler"
+            },
+            "max_ranges": {
+              "type": "integer",
+              "description": "Sets the maximum number of ranges parsed from a Range header. Zero or negative values fall back to the default limit"
+            },
+            "pass_locals_to_context": {
+              "type": "boolean",
+              "description": "Controls whether StoreInContext also propagates values to the request context.Context for Fiber-backed contexts"
+            },
+            "pass_locals_to_views": {
+              "type": "boolean",
+              "description": "Enables passing of the locals set on a fiber.Ctx to the template engine"
+            },
+            "reduce_memory_usage": {
+              "type": "boolean",
+              "description": "Aggressively reduces memory usage at the cost of higher CPU usage if set to true"
+            },
+            "request_methods": {
+              "type": "array",
+              "description": "Provides customizability for HTTP methods. You can add/remove methods as you wish",
+              "items": {
+                "type": "string"
+              }
+            },
+            "server_header": {
+              "type": "string",
+              "description": "Enables the \"Server: value\" HTTP header"
+            },
+            "shared_state_prefix": {
+              "type": "string",
+              "description": "Customizes the namespace prefix for keys written to SharedStorage. If empty, Fiber derives a prefixed namespace using AppName (when set) or an internal default"
+            },
+            "stream_request_body": {
+              "type": "boolean",
+              "description": "Enables request body streaming, and calls the handler sooner when given body is larger than the current limit"
+            },
+            "strict_routing": {
+              "type": "boolean",
+              "description": "When set to true, the router treats \"/foo\" and \"/foo/\" as different. By default this is disabled and both \"/foo\" and \"/foo/\" will execute the same handler"
+            },
+            "unescape_path": {
+              "type": "boolean",
+              "description": "When set to true, converts all encoded characters in the route back before setting the path for the context, so that the routing, the returning of the current url from the context `ctx.Path()` and the parameters `ctx.Params(%key%)` with decoded characters will work"
+            },
+            "views_layout": {
+              "type": "string",
+              "description": "Views Layout is the global layout for all template render until override on Render function"
+            }
+          },
+          "additionalProperties": false
         },
         "port": {
           "type": "integer",
@@ -1118,6 +1435,90 @@
           "description": "Specifies the address for the server to bind to",
           "default": "0.0.0.0"
         },
+        "native": {
+          "type": "object",
+          "description": "Sets the net/http Server fields this Config has no key of its own for, by the snake_case name of the field. A key left unset keeps net/http's default. The server is plaintext, so TLS is not among them",
+          "properties": {
+            "disable_general_options_handler": {
+              "type": "boolean",
+              "description": "DisableGeneralOptionsHandler, if true, passes \"OPTIONS *\" requests to the Handler, otherwise responds with 200 OK and Content-Length: 0"
+            },
+            "http2": {
+              "type": "object",
+              "description": "Configures HTTP/2 connections",
+              "properties": {
+                "max_concurrent_streams": {
+                  "type": "integer",
+                  "description": "Optionally specifies the number of concurrent streams that a client may have open at a time. If zero, MaxConcurrentStreams defaults to at least 100"
+                },
+                "max_decoder_header_table_size": {
+                  "type": "integer",
+                  "description": "Optionally specifies an upper limit for the size of the header compression table used for decoding headers sent by the peer. A valid value is less than 4MiB. If zero or invalid, a default value is used"
+                },
+                "max_encoder_header_table_size": {
+                  "type": "integer",
+                  "description": "Optionally specifies an upper limit for the header compression table used for sending headers to the peer. A valid value is less than 4MiB. If zero or invalid, a default value is used"
+                },
+                "max_read_frame_size": {
+                  "type": "integer",
+                  "description": "Optionally specifies the largest frame this endpoint is willing to read. A valid value is between 16KiB and 16MiB, inclusive. If zero or invalid, a default value is used"
+                },
+                "max_receive_buffer_per_connection": {
+                  "type": "integer",
+                  "description": "The maximum size of the flow control window for data received on a connection. A valid value is at least 64KiB and less than 4MiB. If invalid, a default value is used"
+                },
+                "max_receive_buffer_per_stream": {
+                  "type": "integer",
+                  "description": "The maximum size of the flow control window for data received on a stream (request). A valid value is less than 4MiB. If zero or invalid, a default value is used"
+                },
+                "permit_prohibited_cipher_suites": {
+                  "type": "boolean",
+                  "description": "PermitProhibitedCipherSuites, if true, permits the use of cipher suites prohibited by the HTTP/2 spec"
+                },
+                "ping_timeout": {
+                  "type": "string",
+                  "description": "The timeout after which a connection will be closed if a response to a ping is not received. If zero, a default of 15 seconds is used",
+                  "pattern": "^([0-9]+(ns|us|µs|ms|s|m|h))+$"
+                },
+                "send_ping_timeout": {
+                  "type": "string",
+                  "description": "The timeout after which a health check using a ping frame will be carried out if no frame is received on a connection. If zero, no health check is performed",
+                  "pattern": "^([0-9]+(ns|us|µs|ms|s|m|h))+$"
+                },
+                "strict_max_concurrent_requests": {
+                  "type": "boolean",
+                  "description": "Controls whether an HTTP/2 server's concurrency limit should be respected across all connections to that server. If true, new requests sent when a connection's concurrency limit has been exceeded will block until an existing request completes. If false, an additional connection will be opened if all existing connections are at their limit"
+                },
+                "write_byte_timeout": {
+                  "type": "string",
+                  "description": "The timeout after which a connection will be closed if no data can be written to it. The timeout begins when data is available to write, and is extended whenever any bytes are written",
+                  "pattern": "^([0-9]+(ns|us|µs|ms|s|m|h))+$"
+                }
+              },
+              "additionalProperties": false
+            },
+            "idle_timeout": {
+              "type": "string",
+              "description": "The maximum amount of time to wait for the next request when keep-alives are enabled. If zero, the value of ReadTimeout is used. If negative, or if zero and ReadTimeout is zero or negative, there is no timeout",
+              "pattern": "^([0-9]+(ns|us|µs|ms|s|m|h))+$"
+            },
+            "max_header_bytes": {
+              "type": "integer",
+              "description": "Controls the maximum number of bytes the server will read parsing the request header's keys and values, including the request line. It does not limit the size of the request body. If zero, DefaultMaxHeaderBytes is used"
+            },
+            "read_timeout": {
+              "type": "string",
+              "description": "The maximum duration for reading the entire request, including the body. A zero or negative value means there will be no timeout",
+              "pattern": "^([0-9]+(ns|us|µs|ms|s|m|h))+$"
+            },
+            "write_timeout": {
+              "type": "string",
+              "description": "The maximum duration before timing out writes of the response. It is reset whenever a new request's header is read. Like ReadTimeout, it does not let Handlers make decisions on a per-request basis. A zero or negative value means there will be no timeout",
+              "pattern": "^([0-9]+(ns|us|µs|ms|s|m|h))+$"
+            }
+          },
+          "additionalProperties": false
+        },
         "port": {
           "type": "integer",
           "description": "Represents the port number on which the server listens",
@@ -1186,6 +1587,22 @@
     "logging_tint": {
       "type": "object",
       "properties": {
+        "native": {
+          "type": "object",
+          "description": "Sets the tint.Options fields this Config has no key of its own for, by the snake_case name of the field",
+          "properties": {
+            "add_source": {
+              "type": "boolean",
+              "description": "Enable source code location (Default: false)",
+              "default": true
+            },
+            "no_color": {
+              "type": "boolean",
+              "description": "Disable color (Default: false)"
+            }
+          },
+          "additionalProperties": false
+        },
         "time_format": {
           "type": "string",
           "description": "The Go time layout of log timestamps; empty uses tint's own layout",
@@ -1586,6 +2003,334 @@
           "type": "string",
           "description": "Defines the Temporal namespace to be used for client and worker operations",
           "default": "default"
+        },
+        "native": {
+          "type": "object",
+          "description": "Sets the Temporal SDK settings this Config has no key of its own for",
+          "properties": {
+            "client": {
+              "type": "object",
+              "description": "Sets the client.Options fields Config has no key of its own for, by the snake_case name of the field. A key left unset keeps the SDK's default",
+              "properties": {
+                "connection_options": {
+                  "type": "object",
+                  "description": "Optional: Sets options for server connection that allow users to control features of connections such as TLS settings",
+                  "properties": {
+                    "authority": {
+                      "type": "string",
+                      "description": "Specifies the value to be used as the :authority pseudo-header. This value only used when TLS is nil"
+                    },
+                    "disable_keep_alive_check": {
+                      "type": "boolean",
+                      "description": "Disable keep alive ping from client to the server"
+                    },
+                    "disable_keep_alive_permit_without_stream": {
+                      "type": "boolean",
+                      "description": "If true, when there are no active RPCs, Time and Timeout will be ignored and no keepalive pings will be sent. If false, client sends keepalive pings even with no active RPCs"
+                    },
+                    "get_system_info_timeout": {
+                      "type": "string",
+                      "description": "The timeout for the RPC made by the client to fetch server capabilities",
+                      "pattern": "^([0-9]+(ns|us|µs|ms|s|m|h))+$"
+                    },
+                    "keep_alive_time": {
+                      "type": "string",
+                      "description": "After a duration of this time if the client doesn't see any activity it pings the server to see if the transport is still alive. If set below 10s, a minimum value of 10s will be used instead",
+                      "pattern": "^([0-9]+(ns|us|µs|ms|s|m|h))+$"
+                    },
+                    "keep_alive_timeout": {
+                      "type": "string",
+                      "description": "After having pinged for keepalive check, the client waits for a duration of Timeout and if no activity is seen even after that the connection is closed",
+                      "pattern": "^([0-9]+(ns|us|µs|ms|s|m|h))+$"
+                    },
+                    "max_payload_size": {
+                      "type": "integer",
+                      "description": "A number of bytes that gRPC would allow to travel to and from server. Defaults to 128 MB"
+                    },
+                    "tls": {
+                      "type": "object",
+                      "description": "Configures connection level security credentials",
+                      "properties": {
+                        "cipher_suites": {
+                          "type": "array",
+                          "description": "A list of enabled TLS 1.0–1.2 cipher suites. The order of the list is ignored. Note that TLS 1.3 ciphersuites are not configurable",
+                          "items": {
+                            "type": "integer"
+                          }
+                        },
+                        "client_auth": {
+                          "type": "integer",
+                          "description": "Determines the server's policy for TLS Client Authentication. The default is NoClientCert"
+                        },
+                        "curve_preferences": {
+                          "type": "array",
+                          "description": "Contains a set of supported key exchange mechanisms. The name refers to elliptic curves for legacy reasons, see [CurveID]. The order of the list is ignored, and key exchange mechanisms are chosen from this list using an internal preference order. If empty, the default will be used",
+                          "items": {
+                            "type": "integer"
+                          }
+                        },
+                        "dynamic_record_sizing_disabled": {
+                          "type": "boolean",
+                          "description": "Disables adaptive sizing of TLS records. When true, the largest possible TLS record size is always used. When false, the size of TLS records may be adjusted in an attempt to improve latency"
+                        },
+                        "encrypted_client_hello_config_list": {
+                          "type": "array",
+                          "description": "A serialized ECHConfigList. If provided, clients will attempt to connect to servers using Encrypted Client Hello (ECH) using one of the provided ECHConfigs",
+                          "items": {
+                            "type": "integer"
+                          }
+                        },
+                        "insecure_skip_verify": {
+                          "type": "boolean",
+                          "description": "Controls whether a client verifies the server's certificate chain and host name. If InsecureSkipVerify is true, crypto/tls accepts any certificate presented by the server and any host name in that certificate. In this mode, TLS is susceptible to machine-in-the-middle attacks unless custom verification is used. This should be used only for testing or in combination with VerifyConnection or VerifyPeerCertificate"
+                        },
+                        "max_version": {
+                          "type": "integer",
+                          "description": "Contains the maximum TLS version that is acceptable"
+                        },
+                        "min_version": {
+                          "type": "integer",
+                          "description": "Contains the minimum TLS version that is acceptable"
+                        },
+                        "next_protos": {
+                          "type": "array",
+                          "description": "A list of supported application level protocols, in order of preference. If both peers support ALPN, the selected protocol will be one from this list, and the connection will fail if there is no mutually supported protocol. If NextProtos is empty or the peer doesn't support ALPN, the connection will succeed and ConnectionState.NegotiatedProtocol will be empty",
+                          "items": {
+                            "type": "string"
+                          }
+                        },
+                        "prefer_server_cipher_suites": {
+                          "type": "boolean",
+                          "description": "A legacy field and has no effect"
+                        },
+                        "renegotiation": {
+                          "type": "integer",
+                          "description": "Controls what types of renegotiation are supported. The default, none, is correct for the vast majority of applications"
+                        },
+                        "server_name": {
+                          "type": "string",
+                          "description": "Used to verify the hostname on the returned certificates unless InsecureSkipVerify is given. It is also included in the client's handshake to support virtual hosting unless it is an IP address"
+                        },
+                        "session_tickets_disabled": {
+                          "type": "boolean",
+                          "description": "May be set to true to disable session ticket and PSK (resumption) support. Note that on clients, session ticket support is also disabled if ClientSessionCache is nil"
+                        }
+                      },
+                      "additionalProperties": false
+                    },
+                    "tls_disabled": {
+                      "type": "boolean",
+                      "description": "Explicitly disables TLS. When true, TLS will not be used even if API key credentials are provided (which would normally auto-enable TLS). This is not recommended for production use as it sends credentials in plaintext. This option is mutually exclusive with TLS - an error will be returned if both are set"
+                    }
+                  },
+                  "additionalProperties": false
+                },
+                "disable_error_code_metric_tags": {
+                  "type": "boolean",
+                  "description": "If set true, error code labels will not be included on request failure metrics"
+                },
+                "external_storage": {
+                  "type": "object",
+                  "description": "Configures external payload storage for this client. When set, payloads that exceed ExternalStorage.PayloadSizeThreshold are offloaded to an external store (e.g. S3, GCS) by the configured driver(s), and a storage reference is substituted into the history event. References are resolved back to the original payloads transparently before they reach the data converter or application code",
+                  "properties": {
+                    "payload_size_threshold": {
+                      "type": "integer",
+                      "description": "The minimum serialized payload size in bytes that triggers external storage. Payloads smaller than this value are left inline in the Temporal history event. A value of zero uses the default threshold of 256 KiB. Negative values are rejected at client/worker construction time"
+                    }
+                  },
+                  "additionalProperties": false
+                },
+                "identity": {
+                  "type": "string",
+                  "description": "Optional: Sets an identify that can be used to track this host for debugging"
+                },
+                "payload_limits": {
+                  "type": "object",
+                  "description": "Configuration for when payload sizes exceed limits",
+                  "properties": {
+                    "memo_size_warning": {
+                      "type": "integer",
+                      "description": "The limit (in bytes) at which an aggregate memo size warning is logged. If unspecified or zero, defaults to 512 KiB"
+                    },
+                    "payload_size_warning": {
+                      "type": "integer",
+                      "description": "The limit (in bytes) at which a payload size warning is logged. If unspecified or zero, defaults to 512 KiB"
+                    }
+                  },
+                  "additionalProperties": false
+                },
+                "worker_heartbeat_interval": {
+                  "type": "string",
+                  "description": "The interval at which the worker will send heartbeats to the server. Interval must be between 1s and 60s, inclusive, or a negative value to disable",
+                  "pattern": "^([0-9]+(ns|us|µs|ms|s|m|h))+$"
+                }
+              },
+              "additionalProperties": false
+            },
+            "worker": {
+              "type": "object",
+              "description": "Sets the worker.Options fields Config has no key of its own for, by the snake_case name of the field. A key left unset keeps the SDK's default",
+              "properties": {
+                "build_id": {
+                  "type": "string",
+                  "description": "Assign a BuildID to this worker. This replaces the deprecated binary checksum concept, and is used to provide a unique identifier for a set of worker code, and is necessary to opt in to the Worker Versioning feature. See [UseBuildIDForVersioning]"
+                },
+                "deadlock_detection_timeout": {
+                  "type": "string",
+                  "description": "Optional: If set defines maximum amount of time that workflow task will be allowed to run. Defaults to 1 sec",
+                  "pattern": "^([0-9]+(ns|us|µs|ms|s|m|h))+$"
+                },
+                "default_heartbeat_throttle_interval": {
+                  "type": "string",
+                  "description": "Optional: The default amount of time between sending each pending heartbeat to the server. This is used if the ActivityOptions do not provide a HeartbeatTimeout. Otherwise, the interval becomes a value a bit smaller than the given HeartbeatTimeout",
+                  "pattern": "^([0-9]+(ns|us|µs|ms|s|m|h))+$"
+                },
+                "deployment_options": {
+                  "type": "object",
+                  "description": "Optional: If set it configures Worker Versioning for this worker. See [WorkerDeploymentOptions] for more",
+                  "properties": {
+                    "default_versioning_behavior": {
+                      "type": "integer",
+                      "description": "Optional: Provides a default Versioning Behavior to workflows that do not set one with the registration option [RegisterWorkflowOptions.VersioningBehavior]. It is an error to set this without [UseVersioning] being true"
+                    },
+                    "use_versioning": {
+                      "type": "boolean",
+                      "description": "If set, opts this worker into the Worker Deployment Versioning feature. It will only operate on workflows it claims to be compatible with. You must set [Version] if this flag is true"
+                    },
+                    "version": {
+                      "type": "object",
+                      "description": "Assign a Deployment Version identifier to this worker. If [Version] is set [WorkerOptions.BuildID] will be ignored",
+                      "properties": {
+                        "build_id": {
+                          "type": "string",
+                          "description": "The build id specific to this worker"
+                        },
+                        "deployment_name": {
+                          "type": "string",
+                          "description": "The name of the deployment this worker version belongs to"
+                        }
+                      },
+                      "additionalProperties": false
+                    }
+                  },
+                  "additionalProperties": false
+                },
+                "disable_eager_activities": {
+                  "type": "boolean",
+                  "description": "Optional: Disable eager activities. If set to true, activities will not be requested to execute eagerly from the same workflow regardless of MaxEagerActivityReservationsPerWorkflowTask or MaxConcurrentEagerActivityExecutionSize"
+                },
+                "disable_payload_error_limit": {
+                  "type": "boolean",
+                  "description": "Optional: Disable payload size error limit enforcement in the worker"
+                },
+                "disable_registration_aliasing": {
+                  "type": "boolean",
+                  "description": "Optional: Disable allowing workflow and activity functions that are registered with custom names from being able to be called with their function references"
+                },
+                "disable_workflow_worker": {
+                  "type": "boolean",
+                  "description": "Optional: If set to true, a workflow worker is not started for this worker and workflows cannot be registered with this worker. Use this if you only want your worker to execute activities"
+                },
+                "enable_logging_in_replay": {
+                  "type": "boolean",
+                  "description": "Optional: Enable logging in replay. In the workflow code you can use workflow.GetLogger(ctx) to write logs. By default, the logger will skip log entry during replay mode so you won't see duplicate logs. This option will enable the logging in replay mode. This is only useful for debugging purpose"
+                },
+                "enable_session_worker": {
+                  "type": "boolean",
+                  "description": "Optional: Enable running session workers. Session workers is for activities within a session. Enable this option to allow worker to process sessions"
+                },
+                "identity": {
+                  "type": "string",
+                  "description": "Optional: If set overwrites the client level Identity value"
+                },
+                "local_activity_worker_only": {
+                  "type": "boolean",
+                  "description": "Optional: If set to true worker will only handle workflow tasks and local activities. Non-local activities will not be executed by this worker"
+                },
+                "max_concurrent_activity_execution_size": {
+                  "type": "integer",
+                  "description": "Optional: To set the maximum concurrent activity executions this worker can have. The zero value of this uses the default value"
+                },
+                "max_concurrent_activity_task_pollers": {
+                  "type": "integer",
+                  "description": "Optional: Sets the maximum number of goroutines that will concurrently poll the temporal-server to retrieve activity tasks. Changing this value will affect the rate at which the worker is able to consume tasks from a task queue"
+                },
+                "max_concurrent_eager_activity_execution_size": {
+                  "type": "integer",
+                  "description": "Optional: Maximum number of eager activities that can be running"
+                },
+                "max_concurrent_local_activity_execution_size": {
+                  "type": "integer",
+                  "description": "Optional: To set the maximum concurrent local activity executions this worker can have. The zero value of this uses the default value"
+                },
+                "max_concurrent_nexus_task_execution_size": {
+                  "type": "integer",
+                  "description": "Optional: Sets the maximum concurrent nexus task executions this worker can have. The zero value of this uses the default value"
+                },
+                "max_concurrent_nexus_task_pollers": {
+                  "type": "integer",
+                  "description": "Optional: Sets the maximum number of goroutines that will concurrently poll the temporal-server to retrieve nexus tasks. Changing this value will affect the rate at which the worker is able to consume tasks from a task queue"
+                },
+                "max_concurrent_session_execution_size": {
+                  "type": "integer",
+                  "description": "Optional: Sets the maximum number of concurrently running sessions the resource supports"
+                },
+                "max_concurrent_workflow_task_execution_size": {
+                  "type": "integer",
+                  "description": "Optional: To set the maximum concurrent workflow task executions this worker can have. The zero value of this uses the default value. Due to internal logic where pollers alternate between stick and non-sticky queues, this value cannot be 1 and will panic if set to that value"
+                },
+                "max_concurrent_workflow_task_external_storage_visits": {
+                  "type": "integer",
+                  "description": "Sets how many external storage operations (reads or writes) may run in parallel when the worker processes a single workflow task. When a workflow task contains many large payloads that need to be fetched from or uploaded to external storage, raising this value can reduce latency by overlapping those calls. Lower values reduce pressure on the storage backend. A value of 0 uses the default. Set to 1 to disable parallelism. Please report any issues you encounter with this setting or if you feel the default should be changed"
+                },
+                "max_concurrent_workflow_task_pollers": {
+                  "type": "integer",
+                  "description": "Optional: Sets the maximum number of goroutines that will concurrently poll the temporal-server to retrieve workflow tasks. Changing this value will affect the rate at which the worker is able to consume tasks from a task queue. Due to internal logic where pollers alternate between stick and non-sticky queues, this value cannot be 1 and will panic if set to that value"
+                },
+                "max_eager_activity_reservations_per_workflow_task": {
+                  "type": "integer",
+                  "description": "Optional: Maximum number of activity slots that may be reserved for eager execution when completing a workflow task"
+                },
+                "max_heartbeat_throttle_interval": {
+                  "type": "string",
+                  "description": "Optional: The maximum amount of time between sending each pending heartbeat to the server. Regardless of heartbeat timeout, no pending heartbeat will wait longer than this amount of time to send. To effectively disable heartbeat throttling, this can be set to something like 1 nanosecond, but it is not recommended",
+                  "pattern": "^([0-9]+(ns|us|µs|ms|s|m|h))+$"
+                },
+                "sticky_schedule_to_start_timeout": {
+                  "type": "string",
+                  "description": "Optional: Sticky schedule to start timeout. The resolution is seconds",
+                  "pattern": "^([0-9]+(ns|us|µs|ms|s|m|h))+$"
+                },
+                "task_queue_activities_per_second": {
+                  "type": "number",
+                  "description": "Optional: Sets the rate limiting on number of activities that can be executed per second. This is managed by the server and controls activities per second for your entire taskqueue whereas WorkerActivityTasksPerSecond controls activities only per worker. Notice that the number is represented in float, so that you can set it to less than 1 if needed. For example, set the number to 0.1 means you want your activity to be executed once for every 10 seconds. This can be used to protect down stream services from flooding. The zero value of this uses the default value"
+                },
+                "use_build_id_for_versioning": {
+                  "type": "boolean",
+                  "description": "If set, opts this worker into the Worker Versioning feature. It will only operate on workflows it claims to be compatible with. You must set BuildID if this flag is true"
+                },
+                "worker_activities_per_second": {
+                  "type": "number",
+                  "description": "Optional: Sets the rate limiting on number of activities that can be executed per second per worker. This can be used to limit resources used by the worker. Notice that the number is represented in float, so that you can set it to less than 1 if needed. For example, setting the number to 0.1 means activities execute once every 10 seconds. This can be used to protect downstream services from flooding. This rate limit is applied after activity tasks are received by the worker. If this value is set very low, server-side timeouts may continue to elapse while tasks wait behind this worker-side rate limiter. The zero value of this uses the default value"
+                },
+                "worker_local_activities_per_second": {
+                  "type": "number",
+                  "description": "Optional: Sets the rate limiting on number of local activities that can be executed per second per worker. This can be used to limit resources used by the worker. Notice that the number is represented in float, so that you can set it to less than 1 if needed. For example, set the number to 0.1 means you want your local activity to be executed once for every 10 seconds. This can be used to protect down stream services from flooding. The zero value of this uses the default value"
+                },
+                "worker_stop_timeout": {
+                  "type": "string",
+                  "description": "Optional: worker graceful stop timeout",
+                  "pattern": "^([0-9]+(ns|us|µs|ms|s|m|h))+$"
+                },
+                "workflow_panic_policy": {
+                  "type": "integer",
+                  "description": "Optional: Sets how workflow worker deals with non-deterministic history events (presumably arising from non-deterministic workflow definitions or non-backward compatible workflow definition changes) and other panics raised from workflow code"
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
         },
         "target": {
           "type": "string",

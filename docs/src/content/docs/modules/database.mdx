@@ -190,6 +190,28 @@ rows, err := pgx.QNamed(ctx, "replica").Query(ctx, "SELECT name FROM users")
 
 Each transaction carries a **done flag**: once it commits or rolls back, `Q(ctx)` falls back to the pool rather than handing out the finished transaction. This guards against a goroutine detached inside `WithTx` (which copies the context values under `context.WithoutCancel`) accidentally using a completed transaction — a spawned goroutine correctly gets the pool, never the dead transaction.
 
+## Native settings
+
+`pgxpool.Config` fields the module has no key for are set under `native`, by the snake_case name of the Go field. The connection settings of `pgx.ConnConfig` are under `native.conn_config`:
+
+```yaml
+modules:
+  db:
+    pgx:
+      default:
+        native:
+          min_idle_conns: 2
+          max_conn_lifetime_jitter: 30s
+          conn_config:
+            connect_timeout: 3s
+            runtime_params:
+              search_path: "app"
+```
+
+The block is applied on top of what pgx parsed from the DSN, and the module's own keys on top of the block. `runtime_params` entries are added to those of the DSN, and a `statement_timeout` entry is replaced by the module's `statement_timeout` key unless that is `0`.
+
+What the DSN supplies is reserved for it: `host`, `port`, `database`, `user`, `password` and `tls_config` under `native.conn_config` are rejected with an error naming `dsn`. The pool settings that are keys of the module are rejected the same way (`native.max_conns` names `max_open_conns`). The keys are listed in the reference below and the rules are in [Configuration](/lakta/core-concepts/configuration/#the-native-block).
+
 ## Configuration Reference
 
 <ModuleConfig category="db" type="pgx" />

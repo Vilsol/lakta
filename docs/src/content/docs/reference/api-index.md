@@ -59,6 +59,13 @@ pkg/config: Apply, Config, NewConfig, NewDefaultConfig (low-level/boilerplate co
 | `JoinContext(base, request) (context.Context, context.CancelFunc)` | Request context extended with the runtime context's values and cancellation; for transport authors |
 | `HasInjector(ctx) bool` | Report whether a context carries DI (guards optional DI access in bare test contexts) |
 | `RenderWiringReport(info []ModuleInfo, prov map[string]string) string` | Render a `RuntimeInfo` snapshot as an aligned wiring table (boot debug log / `LAKTA_DEBUG_WIRING=1` dump) |
+| `Slot` | A position in a server's [request pipeline](/lakta/core-concepts/pipeline/). Constants, outer to inner: `SlotTelemetry`, `SlotRequestID`, `SlotAccessLog`, `SlotErrorBoundary`, `SlotRecovery`, `SlotLimits`, `SlotDeadline`, `SlotAuth`, `SlotAuthz`, `SlotValidate`, `SlotUser`. The server modules re-export them |
+| `Slots` | A server pipeline: per slot, an ordered list of constructors. `SetDefault` seeds a transport's built-ins, `Append` adds after them, `Replace` discards defaults and earlier entries (with nothing, the slot is empty), `Require` makes `Build` fail naming a slot that ends up empty; `At`, `Constructors`, `Required` and `Build(ctx, supplied...) ([]SlotValue, error)` are for transport authors |
+| `SlotValue` | One built pipeline entry: its `Slot` and the `Value` its constructor returned |
+| `RequestID(ctx) string` | The request ID the transport's `SlotRequestID` put on the context, empty outside a request. The same call on Fiber, gRPC and Connect |
+| `WithRequestID(ctx, id string) context.Context` | Put a request ID on the context and on its logger as `request_id`; for a custom `SlotRequestID` entry or a non-request entry point (job, consumer) |
+| `ConstructorFor[T](option string, v any) Constructor` | Turn `v` into a `Constructor` producing a `T`: `v` is a ready `T` (anything convertible to it) or a constructor function whose first result converts to `T`. Panics on any other shape, naming `option`; a nil `v` yields a constructor of nothing |
+| `As[T](value any) (T, bool)` | Convert a built slot value to `T`, for values produced through `ConstructorFor[T]` |
 | `HotReloadable` | Adds `OnReload(*koanf.Koanf)`; wired by the runtime for config reloads |
 | `ValidatableModule` | Adds `ValidateReload(*koanf.Koanf) error`; can veto a config hot-reload before it is committed |
 | `Runtime.WithDescriber(fn Describer) *Runtime` | Set the renderer used when `LAKTA_DESCRIBE=config` |
@@ -92,6 +99,13 @@ pkg/config: Apply, Config, NewConfig, NewDefaultConfig (low-level/boilerplate co
 | `NewBase[C](category, moduleType, name string, cfg *C) Base[C]` | Bind a module instance to `modules.<category>.<moduleType>.<name>` and to the config struct loaded from it |
 | `UnmarshalKoanf[C](c *C, k *koanf.Koanf, path string) error` | Decode a config sub-tree into a typed struct (what `Base.LoadConfig` calls); a key the struct has no field for is an error naming the key and the closest valid one |
 | `Validate(cfg any, path string) error` | Check a config struct against its `required`/`enum` tags and the `Validate()` methods of it and its nested structs (what `Base.ValidateConfig` calls); reports every problem, prefixed with `path` |
+| `Native[T]` | Config field type for a module's [`native` block](/lakta/core-concepts/configuration/#the-native-block): sets the plain-data fields of the library struct `T` by the snake_case name of the Go field. `Apply(dst *T)` sets the fields that have a key set and leaves the rest; `Values()` returns the keys that are set |
+| `NewNative[T](defaults T) Native[T]` | A block with the non-zero plain-data fields of `defaults` set: the module's defaults for the library, for `NewDefaultConfig` |
+| `NativeKey` | The config key and struct tag of a native block (`"native"`) |
+| `CheckNative(cfg any) error` | Report mistakes in a config's native blocks: a block outside the `native` key, a `native` tag naming a library field that does not exist, a default set for a reserved field. Call it from a module test with the default config |
+| `NativeSpecs(root reflect.Type) []NativeSpec` | List the native blocks a config struct declares, without the library fields it reserves; for documentation tools |
+| `NativeSpec` | One native block: its `Key` (`native`, or `native.<part>`), the library struct `Target` and the `Fields` it accepts |
+| `NativeField` | One key of a native block: the config `Key`, the Go field `Name`, the struct that declares it (`Owner`), its `Type`, and the `Fields` of a nested struct |
 | `TLS` | Embeddable file-path TLS config (`cert_file`/`key_file`/`ca_file`/`client_ca_file`/`client_auth`); builds server/client `*tls.Config`. Validated: `cert_file` and `key_file` are set together, `client_auth` is one of `none`, `request`, `require`, `verify`, `require_and_verify`, and client-certificate settings need a server certificate |
 | `Validatable` | Adds `Validate() error`; implemented by config structs (and nested ones) for rules tags cannot express. Bound configs are validated on load/reload |
 | `ReloadNotifier` | Subscribe to hot-reload events |
@@ -99,6 +113,17 @@ pkg/config: Apply, Config, NewConfig, NewDefaultConfig (low-level/boilerplate co
 | `ReloadNotifier.OnValidate(fn)` | Register a validator that can veto a reload before commit |
 | `ProvenanceEntry` | Per-key config origin (`file`/`env`/`flag`/`override`/`default`) from `Module.ProvenanceSnapshot()` |
 | `Profile` | Active config profile, provided in DI (also `Module.Profile()`) |
+
+## pkg/errors
+
+| Symbol | Description |
+|--------|-------------|
+| `AppError` | Transport-agnostic error with a canonical `Code`, fixed HTTP and gRPC statuses, field violations and metadata; see [Error Handling](/lakta/modules/errors/) for the constructors and builders |
+| `FromError(err error) *AppError` | Normalize any error: an `*AppError` unchanged, an oops error by its class tag or code, anything else `INTERNAL` |
+| `Mapper` | `func(err error) (*AppError, bool)`: recognises an error that did not originate in the app and says which `AppError` it stands for |
+| `Mappers` | The list of `Mapper`s every transport's error boundary consults before falling back to `INTERNAL`; provide a `*Mappers` through DI |
+| `NewMappers(fns ...Mapper) *Mappers` | Build a list consulted in the order given |
+| `Mappers.FromError(err error) *AppError` | `FromError` with the mappers applied first; safe on a nil `*Mappers` |
 
 ## pkg/testkit
 

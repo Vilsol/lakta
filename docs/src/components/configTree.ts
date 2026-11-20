@@ -9,6 +9,9 @@ export interface FieldDoc {
 	required?: boolean;
 	secret?: boolean;
 	reloadable?: boolean;
+	// A config.Native block: its keys are the fields of the library struct
+	// named by `type`, and one without a default is left to the library.
+	native?: boolean;
 	envVar?: string;
 	description?: string;
 	fields?: FieldDoc[];
@@ -47,26 +50,29 @@ export function joinKey(prefix: string, key: string): string {
 }
 
 // A row is a leaf key or the heading of a nested block. `path` is the key
-// relative to the module's config path.
+// relative to the module's config path. `native` marks a native block and
+// every key inside it.
 export interface Row {
 	group: boolean;
 	path: string;
 	field: FieldDoc;
+	native: boolean;
 }
 
 // flatten lists the tree depth-first. A map / slice of structs is one heading
 // at its element level (`caches.<name>`), followed by the element's keys.
-export function flatten(fields: FieldDoc[], prefix = ''): Row[] {
+export function flatten(fields: FieldDoc[], prefix = '', inNative = false): Row[] {
 	return fields.flatMap((f): Row[] => {
 		const path = joinKey(prefix, f.key);
-		if (!f.fields?.length) return [{ group: false, path, field: f }];
+		const native = inNative || !!f.native;
+		if (!f.fields?.length) return [{ group: false, path, field: f, native }];
 
 		const elem = elementOf(f);
-		if (!elem) return [{ group: true, path, field: f }, ...flatten(f.fields, path)];
+		if (!elem) return [{ group: true, path, field: f, native }, ...flatten(f.fields, path, native)];
 
 		const elemPath = joinKey(path, elem.key);
 		const heading = { ...f, description: f.description ?? elem.description };
-		return [{ group: true, path: elemPath, field: heading }, ...flatten(elem.fields ?? [], elemPath)];
+		return [{ group: true, path: elemPath, field: heading, native }, ...flatten(elem.fields ?? [], elemPath, native)];
 	});
 }
 

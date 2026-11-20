@@ -111,6 +111,25 @@ modules:
 
 `time` must be at least `10s` (gRPC raises anything shorter to that) and `timeout` must be positive. The server disconnects a client that pings more often than its `min_time` allows, or that pings without an RPC in flight when the server does not permit it.
 
+## Interceptors and dial options
+
+A client has no slot pipeline. Its interceptors run in the order they are given, the first one outermost, and the module always installs the otelgrpc client stats handler.
+
+```go compile imports="github.com/Vilsol/lakta/pkg/grpc/client,github.com/Vilsol/lakta/pkg/resilience/grpc,google.golang.org/grpc"
+grpcclient.NewModule(
+    grpcclient.WithName("data"),
+    grpcclient.WithUnaryInterceptor(resgrpc.NewUnaryClientInterceptor("upstream")),
+    grpcclient.WithDialOptions(grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(8<<20))),
+)
+```
+
+- `WithUnaryInterceptor` and `WithStreamInterceptor` take a `grpc.UnaryClientInterceptor` or a `grpc.StreamClientInterceptor`, or a constructor returning one (optionally with an `error`). A constructor's parameters are resolved from DI at `Init` and become dependencies of the module, so the module providing them may be listed anywhere. `resgrpc.NewUnaryClientInterceptor` is such a constructor: it runs calls through a named [resilience policy](/lakta/modules/resilience/#grpc).
+- `WithDialOptions` passes `grpc.DialOption` values to `grpc.NewClient` after the module's own. It is the escape hatch for what the module does not model, such as a service config or default call options. The module has no [`native` block](/lakta/core-concepts/configuration/#the-native-block): grpc-go is configured through `grpc.DialOption` functions, not a struct, so there are no fields for configuration to name.
+
+## Request ID propagation
+
+A call made while serving a request carries that request's ID (`lakta.RequestID(ctx)`) as `x-request-id` metadata, on unary and streaming calls, so a lakta server downstream logs the same ID. A context without a request ID sends nothing. This is on by default. `grpcclient.WithRequestIDPropagation(false)` turns it off, for example for a service outside your control that should not see internal IDs.
+
 ## Configuration Reference
 
 <ModuleConfig category="grpc" type="client" />

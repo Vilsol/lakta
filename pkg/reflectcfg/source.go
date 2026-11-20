@@ -14,6 +14,8 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+
+	"github.com/Vilsol/lakta/pkg/config"
 )
 
 // Descriptions holds the doc comments of config structs, keyed
@@ -67,6 +69,10 @@ func readSource(configs []any) source {
 	for _, cfg := range configs {
 		if t, _ := configValue(cfg); t != nil {
 			pkgPaths = configPackages(t, pkgPaths, seen)
+
+			for _, spec := range config.NativeSpecs(t) {
+				pkgPaths = nativePackages(spec.Fields, pkgPaths)
+			}
 		}
 	}
 
@@ -106,6 +112,19 @@ func configPackages(t reflect.Type, pkgPaths []string, seen map[reflect.Type]boo
 		if nested != nil {
 			pkgPaths = configPackages(nested, pkgPaths, seen)
 		}
+	}
+
+	return pkgPaths
+}
+
+// nativePackages collects the import paths of the library structs behind the
+// keys of a native block, whose doc comments describe those keys.
+func nativePackages(fields []config.NativeField, pkgPaths []string) []string {
+	for _, f := range fields {
+		if p := f.Owner.PkgPath(); p != "" && !slices.Contains(pkgPaths, p) {
+			pkgPaths = append(pkgPaths, p)
+		}
+		pkgPaths = nativePackages(f.Fields, pkgPaths)
 	}
 
 	return pkgPaths

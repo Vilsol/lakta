@@ -15,7 +15,9 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
+	"github.com/Vilsol/lakta/pkg/config"
 	"gopkg.in/yaml.v3"
 )
 
@@ -71,6 +73,10 @@ type ModuleDoc struct {
 // EnvVar is empty where no environment variable can set the key (slice items).
 // Reloadable marks a key that is applied on a config reload without a restart:
 // its field, or a block it sits in, is tagged reload:"true".
+//
+// Native marks a config.Native block: its keys are the fields of the library
+// struct named by Type. A key in it without a Default is left to the library,
+// which applies its own.
 type FieldDoc struct {
 	Key         string     `yaml:"key"`
 	Type        string     `yaml:"type"`
@@ -79,6 +85,7 @@ type FieldDoc struct {
 	Required    bool       `yaml:"required,omitempty"`
 	Secret      bool       `yaml:"secret,omitempty"`
 	Reloadable  bool       `yaml:"reloadable,omitempty"`
+	Native      bool       `yaml:"native,omitempty"`
 	EnvVar      string     `yaml:"envVar,omitempty"`
 	Description string     `yaml:"description,omitempty"`
 	Fields      []FieldDoc `yaml:"fields,omitempty"`
@@ -156,6 +163,8 @@ type reflector struct {
 	// concrete keeps paths and collection elements as they are (describe
 	// mode) instead of documenting them with placeholders.
 	concrete bool
+	// natives are the native blocks of the config being documented.
+	natives []config.NativeSpec
 }
 
 func (r reflector) module(e Entry) ModuleDoc {
@@ -165,6 +174,7 @@ func (r reflector) module(e Entry) ModuleDoc {
 	}
 
 	category, modType, configPath := r.configPath(e.Path, t.PkgPath())
+	r.natives = config.NativeSpecs(t)
 
 	return ModuleDoc{
 		Category:    category,
@@ -222,12 +232,30 @@ func (r reflector) structFields(st reflect.Type, sv reflect.Value, path string, 
 		}
 		fv, fieldPath := sv.Field(i), childPath(path, key)
 
+		if spec, values, ok := r.nativeSpec(key, fv); ok {
+			// describe mode lists what is set: an empty block has no keys
+			if block := r.nativeBlock(fd, spec, values, fieldPath); !r.concrete || len(block.Fields) > 0 {
+				// A library may export its struct as an alias of an internal
+				// type; reflection only sees the internal name, so the field
+				// can state the public one.
+				if public := f.Tag.Get("type"); public != "" {
+					block.Type = public
+				}
+				fields = append(fields, block)
+			}
+			continue
+		}
+
 		switch block, elem := blockStruct(f.Type), collectionElem(f.Type); {
 		case block != nil && !slices.Contains(parents, block):
 			if fd.Description == "" {
 				fd.Description = r.docs.typeDoc(block)
 			}
 			fd.Fields = r.structFields(block, derefOrZero(fv, block), fieldPath, fd.Reloadable, parents)
+			// only a block of native parts none of which is set (describe mode)
+			if len(fd.Fields) == 0 {
+				continue
+			}
 		case elem != nil && !slices.Contains(parents, elem):
 			fd.Fields = r.elements(f.Type, fv, elem, fieldPath, fd.Reloadable, parents)
 		default:
@@ -244,6 +272,90 @@ func (r reflector) structFields(st reflect.Type, sv reflect.Value, path string, 
 	}
 
 	return fields
+}
+
+// nativeSpec returns the native block declared by the field keyed key, with
+// the keys its value has set.
+func (r reflector) nativeSpec(key string, fv reflect.Value) (config.NativeSpec, map[string]any, bool) {
+	block, ok := fv.Interface().(interface{ Values() map[string]any })
+	if !ok {
+		return config.NativeSpec{}, nil, false
+	}
+
+	for _, spec := range r.natives {
+		if spec.Key == key || strings.HasSuffix(spec.Key, "."+key) {
+			return spec, block.Values(), true
+		}
+	}
+
+	return config.NativeSpec{}, nil, false
+}
+
+// nativeBlock documents a config.Native field: the plain-data fields of the
+// library struct it configures. Nothing in it is applied by a reload.
+func (r reflector) nativeBlock(fd FieldDoc, spec config.NativeSpec, values map[string]any, path string) FieldDoc {
+	fd.Type = formatType(spec.Target)
+	fd.Native = true
+	fd.Reloadable = false
+	fd.Fields = r.nativeFields(spec.Fields, values, path)
+
+	if fd.Description == "" {
+		fd.Description = "Sets " + fd.Type + " fields by the snake_case name of the field; a key left unset keeps the library's default"
+	}
+
+	return fd
+}
+
+// nativeFields documents library fields. Descriptions are the library's own
+// doc comments, and a default is shown only for a key the config sets: the
+// zero value of any other would hide the default the library applies. For the
+// same reason describe mode, which reports values, leaves unset keys out.
+func (r reflector) nativeFields(fields []config.NativeField, values map[string]any, path string) []FieldDoc {
+	var docs []FieldDoc
+
+	for _, f := range fields {
+		fd := FieldDoc{Key: f.Key, Type: nativeType(f.Type), Description: r.docs.fieldDoc(f.Owner, f.Name)}
+		value, set := values[f.Key]
+		fieldPath := childPath(path, f.Key)
+
+		if len(f.Fields) > 0 {
+			sub, _ := value.(map[string]any)
+			fd.Type = formatType(f.Type)
+			fd.Fields = r.nativeFields(f.Fields, sub, fieldPath)
+			set = len(fd.Fields) > 0
+		} else {
+			if set {
+				fd.Default = defaultValue(reflect.ValueOf(value))
+			}
+			fd.EnvVar = envVarName(fieldPath)
+		}
+
+		if set || !r.concrete {
+			docs = append(docs, fd)
+		}
+	}
+
+	return docs
+}
+
+// nativeType names the type of a library field by what is written for it: a
+// named type such as tls.ClientAuthType is documented as its kind.
+func nativeType(t reflect.Type) string {
+	switch t.Kind() {
+	case reflect.Pointer:
+		return "*" + nativeType(t.Elem())
+	case reflect.Slice:
+		return "[]" + nativeType(t.Elem())
+	case reflect.Map:
+		return "map[" + goTypeString + "]" + nativeType(t.Elem())
+	default:
+	}
+
+	if t == reflect.TypeFor[time.Duration]() {
+		return goTypeDuration
+	}
+
+	return t.Kind().String()
 }
 
 // elements documents the element level of a map or slice of config structs.

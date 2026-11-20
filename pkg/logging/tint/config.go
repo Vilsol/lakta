@@ -21,7 +21,11 @@ type Config struct {
 
 	// TimeFormat is the Go time layout of log timestamps; empty uses tint's own
 	// layout.
-	TimeFormat string `koanf:"time_format"`
+	TimeFormat string `koanf:"time_format" native:"TimeFormat"`
+
+	// Native sets the tint.Options fields this Config has no key of its own
+	// for, by the snake_case name of the field.
+	Native config.Native[tint.Options] `koanf:"native"`
 }
 
 // NewDefaultConfig returns default configuration
@@ -30,6 +34,7 @@ func NewDefaultConfig() Config {
 		Name:       config.DefaultInstanceName,
 		Writer:     os.Stderr,
 		TimeFormat: time.RFC3339,
+		Native:     config.NewNative(tint.Options{AddSource: true}),
 	}
 }
 
@@ -38,14 +43,17 @@ func NewConfig(options ...Option) Config {
 	return config.Apply(NewDefaultConfig(), options...)
 }
 
-// TintOptions returns tint.Options with config values applied.
+// TintOptions returns tint.Options: the native block with this Config's own
+// values applied on top.
 // Level is set to accept all messages; filtering is handled by the slog module's levelFilter.
 func (c *Config) TintOptions() *tint.Options {
-	return &tint.Options{
-		AddSource:  true,
-		Level:      slog.Level(math.MinInt),
-		TimeFormat: c.TimeFormat,
-	}
+	opts := &tint.Options{}
+	c.Native.Apply(opts)
+
+	opts.Level = slog.Level(math.MinInt)
+	opts.TimeFormat = c.TimeFormat
+
+	return opts
 }
 
 // NewHandler creates a new tint handler with config values applied.

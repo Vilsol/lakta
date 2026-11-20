@@ -6,7 +6,7 @@ description: HTTP server module backed by Fiber v3.
 import ModuleConfig from '../../../components/ModuleConfig.astro';
 import ModuleCodeOnly from '../../../components/ModuleCodeOnly.astro';
 
-`pkg/http/fiber` runs a [Fiber v3](https://gofiber.io/) HTTP server as a `SyncModule`.
+`pkg/http/fiber` runs a [Fiber v3](https://gofiber.io/) HTTP server as a `SyncModule`. Tracing, problem+json error rendering, panic recovery and request validation are built in as [pipeline slots](#request-pipeline).
 
 ## Setup
 
@@ -89,6 +89,55 @@ func (h *handlers) listItems(c fiber.Ctx) error {
 
 `c.Context()` is the request context extended with the runtime context: it keeps the values set by earlier middleware and the request's cancellation, and adds the logger and DI. Pass it to downstream calls and to `slox`. `lakta.Invoke[T](c.Context())` works for ad-hoc lookups, but a missing type is then only found when the route is hit.
 
+## Request pipeline
+
+Cross-cutting behaviour runs in slots, the model shared by every server transport: see [Request Pipeline](/lakta/core-concepts/pipeline/) for the slots, the three options and the add-ons. This section covers what is specific to fiber.
+
+```go compile imports="github.com/Vilsol/lakta/pkg/auth/fiber,github.com/Vilsol/lakta/pkg/http/fiber,github.com/Vilsol/lakta/pkg/resilience/fiber"
+fiberserver.NewModule(
+    fiberserver.WithSlot(fiberserver.SlotLimits, resfiber.New("api")),
+    fiberserver.WithSlot(fiberserver.SlotAuth, authfiber.New()),
+    fiberserver.WithRequiredSlots(fiberserver.SlotAuth),
+)
+```
+
+The module applies the whole pipeline to the app during `Init`, before it calls any router. The order of the slots therefore never depends on where a router calls `app.Use`. Middleware a router adds itself, with `app.Use` or on a group, still works: it runs after the pipeline, for the routes registered after it.
+
+Built-in defaults:
+
+| Slot | Default |
+|---|---|
+| `SlotTelemetry` | otelfiber (`github.com/gofiber/contrib/v3/otel`) tracing and metrics middleware |
+| `SlotRequestID` | the `X-Request-Id` header: a UUID or ULID sent by the client is kept, anything else is replaced by a new ULID |
+| `SlotAccessLog` | one info log line per finished request, with `procedure`, `code` and `duration_ms` |
+| `SlotErrorBoundary` | the problem+json error handler ([errors](/lakta/modules/errors/#http-rendering)) |
+| `SlotRecovery` | fiber's `recover` middleware with stack traces; the panic becomes an error for the error handler |
+| `SlotDeadline` | the `default_deadline` setting as a deadline on the request context; empty when it is zero, the default |
+| `SlotValidate` | the struct validator `c.Bind()` invokes ([validation](/lakta/modules/validation/#fiber)) |
+
+The request ID is in the request context and on the context logger as `request_id`: read it with `lakta.RequestID(c.Context())`. The response carries it in `X-Request-Id` (`fiberserver.RequestIDHeader`), on error responses too.
+
+In the access log, `procedure` is the method and the route pattern as registered (`GET /users/:id`), or the path when no route matches it, and `code` is the HTTP status sent, including one the error handler rendered. Requests to the module's own `health_path` route are not logged.
+
+`default_deadline` bounds handlers that watch `c.Context()`: one that returns the context's error after the deadline passed is answered 504 (`DEADLINE_EXCEEDED`) by the error handler. A handler that ignores its context runs on. HTTP clients send no deadline of their own, so there is no `max_deadline` key, and the health route is exempt.
+
+```yaml
+modules:
+  http:
+    fiber:
+      default:
+        default_deadline: 10s
+```
+
+A slot entry is a `fiber.Handler` or a constructor returning one. Two slots also hold something that is not middleware:
+
+- `SlotErrorBoundary` holds the app's `fiber.ErrorHandler`. It renders an error after it has left the whole pipeline, so middleware in any slot sees the error `c.Next()` returns, not the rendered response. Whichever handler is in the slot, the module logs each failed request as `http request failed` with `procedure`, `code`, the request ID and the error: at error level for a 5xx, whose response does not carry the cause, and at warn level otherwise.
+- `SlotValidate` holds the `fiber.StructValidator` behind `c.Bind()`.
+
+Fiber takes one of each, so set them with `ReplaceSlot`, or with the shorthands `WithErrorHandler(h)` and `WithStructValidator(v)`, which are `ReplaceSlot(SlotErrorBoundary, h)` and `ReplaceSlot(SlotValidate, v)` for a ready value. A second error handler or struct validator added with `WithSlot` fails `Init`. `ReplaceSlot` with no values leaves fiber's own behaviour: its default error handler (or the one in `WithDefaults`), and no validation on `c.Bind()`. Middleware given to either slot runs at that position like in any other.
+
+The module also recovers a panic that escapes `SlotRecovery`, for example one raised in an outer slot or after the slot was emptied. It logs the panic with its stack and answers 500, so a panic never takes the process down.
+
 ## Multi-instance
 
 ```go compile=skip
@@ -129,27 +178,53 @@ modules:
           loopback: true
 ```
 
-There is no passthrough of arbitrary `fiber.Config` fields: a key that is not in the reference is an unknown-key error at startup. Everything else in `fiber.Config` is set in code with `WithDefaults`:
+### Native settings
 
-```go compile imports="time,github.com/Vilsol/lakta/pkg/http/fiber,github.com/gofiber/fiber/v3"
+Every other plain-data field of `fiber.Config` is set under `native`, by the snake_case name of the Go field:
+
+```yaml
+modules:
+  http:
+    fiber:
+      default:
+        native:
+          server_header: "orders"
+          strict_routing: true
+          stream_request_body: true
+```
+
+The block is as strict as the module's own keys: a key that names no `fiber.Config` field is an unknown-key error at startup, and a field the module has a key for, such as `read_timeout`, is rejected inside `native` with an error naming that key. The keys are listed in the [reference](#configuration-reference) and the rules are in [Configuration](/lakta/core-concepts/configuration/#the-native-block).
+
+### Settings in code
+
+The functions and interfaces of `fiber.Config` (`JSONEncoder`, `Views`) have no key. They are set in code with `WithDefaults`, which takes the base `fiber.Config`:
+
+```go compile imports="encoding/json,time,github.com/Vilsol/lakta/pkg/http/fiber,github.com/gofiber/fiber/v3"
 fiberserver.NewModule(
     fiberserver.WithDefaults(fiber.Config{
-        ServerHeader:  "orders",
-        StrictRouting: true,
-        ReadTimeout:   10 * time.Second,
+        JSONEncoder:  json.Marshal,
+        ServerHeader: "orders",
+        ReadTimeout:  10 * time.Second,
     }),
 )
 ```
 
-- A setting with no config key (`ServerHeader`, `StrictRouting`) is used as given.
+- A function or interface (`JSONEncoder`) can only be set here.
+- A plain setting without a key of the module's own (`ServerHeader`) is used as given unless the `native` block sets it.
 - A setting that is also a config key (`ReadTimeout`) becomes that key's code default, so configuration can still override it. A zero value in the literal means "not set" and leaves the module's default in place.
-- The error handler and struct validator have their own options, `WithErrorHandler` and `WithStructValidator`, which win over `WithDefaults`.
+- The error handler and struct validator come from the `SlotErrorBoundary` and `SlotValidate` [slots](#request-pipeline), which win over `WithDefaults` unless the slot is emptied.
 
 Validation rejects what Fiber would silently replace or ignore: `host` must be an IP address, `body_limit`, `read_buffer_size` and `write_buffer_size` must be positive, and every `trust_proxy_config.proxies` entry must be an IP address or CIDR range. A timeout of `0` means no limit (for `idle_timeout`, the read timeout is used).
 
 ## Health endpoint
 
-The module takes `*health.Health` as an optional dependency at `Init`. When `health_path` is set, it serves that registry on the path. With `health_path` set and no health module in the runtime, `Start` fails.
+The module takes `*health.Health` as an optional dependency at `Init`. When `health_path` is set, it serves that registry on the path. With `health_path` set and no health module in the runtime, `Init` fails.
+
+The route is registered during `Init`, between `SlotRecovery` and `SlotLimits` and ahead of every router:
+
+- telemetry, the error handler and recovery apply to it;
+- nothing from `SlotLimits` inward does (limits, deadline, auth, authz, user middleware), so a probe is never shed and never asked for credentials;
+- no router can shadow it, not even with a catch-all route.
 
 ## Configuration Reference
 

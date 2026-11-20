@@ -15,6 +15,7 @@ import (
 	"slices"
 	"sync"
 
+	"connectrpc.com/connect"
 	"github.com/Vilsol/lakta/pkg/config"
 	"github.com/Vilsol/lakta/pkg/lakta"
 	"github.com/Vilsol/slox"
@@ -54,11 +55,8 @@ func (m *Module) Constructors() []lakta.Constructor {
 	for _, path := range slices.Sorted(maps.Keys(m.config.handlerConstructors)) {
 		constructors = append(constructors, m.config.handlerConstructors[path])
 	}
-	for _, slot := range slices.Sorted(maps.Keys(m.config.Slots)) {
-		constructors = append(constructors, m.config.Slots[slot])
-	}
 
-	return constructors
+	return append(constructors, m.config.Slots.Constructors()...)
 }
 
 // Init builds the interceptor slots, mounts WithHandler entries as-is, passes
@@ -67,7 +65,7 @@ func (m *Module) Constructors() []lakta.Constructor {
 func (m *Module) Init(ctx context.Context, profile lakta.Optional[config.Profile]) error {
 	mux := http.NewServeMux()
 
-	opts, err := m.config.Interceptors(ctx)
+	chain, err := m.config.chain(ctx)
 	if err != nil {
 		return oops.Wrapf(err, "failed to build interceptors")
 	}
@@ -96,19 +94,25 @@ func (m *Module) Init(ctx context.Context, profile lakta.Optional[config.Profile
 		mux.Handle(path, h)
 		paths = append(paths, path)
 	}
+
+	var unchained []string
 	for _, reg := range registrars {
-		path, h := reg(ctx, opts)
+		applied := false
+		probed := append([]connect.Interceptor{appliedProbe{applied: &applied}}, chain...)
+
+		path, h := reg(ctx, m.config.handlerOptions(probed))
 		mux.Handle(path, h)
 		paths = append(paths, path)
+		if !applied {
+			unchained = append(unchained, path)
+		}
 	}
 
 	mounted, unresolved := resolveMounted(paths)
-	if len(m.config.RequiredSlots) > 0 {
-		for path := range handlers {
-			return oops.With("path", path).Errorf("handler mounted outside the required interceptor slots")
-		}
-		if len(unresolved) > 0 {
-			return oops.With("path", unresolved[0]).Errorf("mounted path is not a protobuf service, so the required interceptor slots never see it")
+	unchained = withoutEmptyServices(unchained, mounted)
+	if m.config.chainRequired {
+		if err := m.checkChained(slices.Sorted(maps.Keys(handlers)), unresolved, unchained); err != nil {
+			return err
 		}
 	}
 	for _, hook := range m.config.MountedHooks {
@@ -141,6 +145,39 @@ func (m *Module) Init(ctx context.Context, profile lakta.Optional[config.Profile
 	}
 	m.addrPort = addrPort
 	m.handler = handler
+
+	return nil
+}
+
+// withoutEmptyServices drops paths of services that declare no RPCs: the probe
+// only fires when a handler for an RPC is built, so such a service looks
+// unchained although it has nothing the slots could protect.
+func withoutEmptyServices(unchained []string, mounted []MountedService) []string {
+	return slices.DeleteFunc(unchained, func(path string) bool {
+		return slices.ContainsFunc(mounted, func(s MountedService) bool {
+			return s.Path == path && s.Descriptor.Methods().Len() == 0
+		})
+	})
+}
+
+// checkChained fails for anything mounted outside the slot chain that was not
+// declared so with WithUnprotectedHandler.
+func (m *Module) checkChained(handlers, unresolved, unchained []string) error {
+	for _, path := range handlers {
+		if !m.config.unprotected[path] {
+			return oops.With("path", path).Errorf(
+				"handler %s is mounted outside the required interceptor slots: use WithUnprotectedHandler if that is intended", path)
+		}
+	}
+	for _, path := range unresolved {
+		if !m.config.unprotected[path] {
+			return oops.With("path", path).Errorf("mounted path %s is not a protobuf service, so the required interceptor slots never see it", path)
+		}
+	}
+	if len(unchained) > 0 {
+		return oops.With("path", unchained[0]).Errorf(
+			"service %s was built without the handler options its registrar received, so the required interceptor slots never run for it", unchained[0])
+	}
 
 	return nil
 }
@@ -191,14 +228,11 @@ func (m *Module) Start(ctx context.Context) error {
 	// Handlers see the runtime ctx values (injector, logger) but not its
 	// cancellation, which would abort in-flight requests before the drain.
 	baseCtx := context.WithoutCancel(ctx)
-	server := &http.Server{
-		Handler:           m.handler,
-		ReadHeaderTimeout: m.config.ReadHeaderTimeout,
-		MaxHeaderBytes:    m.config.MaxHeaderBytes,
-		TLSConfig:         tlsConfig,
-		BaseContext:       func(net.Listener) context.Context { return baseCtx },
-		ErrorLog:          newHandshakeLogger(baseCtx),
-	}
+	server := m.config.HTTPServer()
+	server.Handler = m.handler
+	server.TLSConfig = tlsConfig
+	server.BaseContext = func(net.Listener) context.Context { return baseCtx }
+	server.ErrorLog = newHandshakeLogger(baseCtx)
 	if m.config.H2C && tlsConfig == nil {
 		protocols := new(http.Protocols)
 		protocols.SetHTTP1(true)

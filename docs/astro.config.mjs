@@ -74,6 +74,7 @@ export default defineConfig({
 						{ label: 'Dependency Injection', slug: 'core-concepts/dependency-injection' },
 						{ label: 'Configuration', slug: 'core-concepts/configuration' },
 						{ label: 'Multi-instance Modules', slug: 'core-concepts/multi-instance' },
+						{ label: 'Request Pipeline', slug: 'core-concepts/pipeline' },
 					],
 				},
 				{

@@ -1,8 +1,9 @@
-package grpc_test
+package resgrpc_test
 
 import (
 	"context"
 	"net"
+	"reflect"
 	"sync/atomic"
 	"testing"
 
@@ -17,7 +18,14 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 	grpchealth "google.golang.org/grpc/health/grpc_health_v1"
 	"google.golang.org/grpc/status"
+	"google.golang.org/grpc/tap"
 	"google.golang.org/grpc/test/bufconn"
+)
+
+const (
+	policyAPI      = "api"
+	policyUpstream = "upstream"
+	policyMissing  = "missing"
 )
 
 type flakyHealthServer struct {
@@ -44,9 +52,26 @@ func newRegistry(t *testing.T, options ...policy.Option) *policy.Registry {
 	return reg
 }
 
+// build calls a constructor returned by this package the way a module does.
+func build[T any](t *testing.T, constructor any) (T, error) { //nolint:ireturn // generic helper
+	t.Helper()
+
+	var zero T
+
+	values, err := lakta.ConstructorFor[T]("test", constructor).Call(t.Context())
+	if err != nil {
+		return zero, err //nolint:wrapcheck // the test asserts on it
+	}
+
+	built, ok := lakta.As[T](values[0])
+	testza.AssertTrue(t, ok)
+
+	return built, nil
+}
+
 func TestNewUnaryClientInterceptor_RetriesFailedCalls(t *testing.T) {
 	t.Parallel()
-	reg := newRegistry(t, policy.WithPolicy("upstream",
+	reg := newRegistry(t, policy.WithPolicy(policyUpstream,
 		retrypolicy.NewBuilder[any]().WithMaxAttempts(2).Build(),
 	))
 
@@ -57,7 +82,7 @@ func TestNewUnaryClientInterceptor_RetriesFailedCalls(t *testing.T) {
 	go func() { _ = server.Serve(lis) }()
 	t.Cleanup(server.Stop)
 
-	interceptor, err := resgrpc.NewUnaryClientInterceptor(reg, "upstream")
+	interceptor, err := build[grpc.UnaryClientInterceptor](t, resgrpc.NewUnaryClientInterceptor(policyUpstream, resgrpc.WithRegistry(reg)))
 	testza.AssertNoError(t, err)
 
 	conn, err := grpc.NewClient("passthrough:///bufnet",
@@ -75,26 +100,34 @@ func TestNewUnaryClientInterceptor_RetriesFailedCalls(t *testing.T) {
 	testza.AssertEqual(t, int32(2), srv.calls.Load())
 }
 
-func TestNewUnaryClientInterceptor_UnknownPolicyErrors(t *testing.T) {
+func TestConstructors_UnknownPolicyErrors(t *testing.T) {
 	t.Parallel()
-	reg := newRegistry(t)
+	reg := resgrpc.WithRegistry(newRegistry(t))
 
-	_, err := resgrpc.NewUnaryClientInterceptor(reg, "missing")
+	_, err := build[resgrpc.Interceptors](t, resgrpc.New(policyMissing, reg))
+	testza.AssertNotNil(t, err)
+	testza.AssertContains(t, err.Error(), policyMissing)
+
+	_, err = build[grpc.UnaryClientInterceptor](t, resgrpc.NewUnaryClientInterceptor(policyMissing, reg))
+	testza.AssertNotNil(t, err)
+
+	_, err = build[tap.ServerInHandle](t, resgrpc.NewServerInHandle(policyMissing, reg))
+	testza.AssertNotNil(t, err)
+
+	_, err = build[resgrpc.Interceptors](t, resgrpc.New(policyAPI, resgrpc.WithRegistry(nil)))
 	testza.AssertNotNil(t, err)
 }
 
-func TestNewUnaryServerInterceptor_UnknownPolicyErrors(t *testing.T) {
+func TestConstructors_DependOnTheRegistryUnlessGiven(t *testing.T) {
 	t.Parallel()
-	reg := newRegistry(t)
 
-	_, err := resgrpc.NewUnaryServerInterceptor(reg, "missing")
-	testza.AssertNotNil(t, err)
-}
+	registry := []reflect.Type{reflect.TypeFor[*policy.Registry]()}
 
-func TestNewServerInHandle_UnknownPolicyErrors(t *testing.T) {
-	t.Parallel()
-	reg := newRegistry(t)
+	testza.AssertEqual(t, registry, lakta.ConstructorFor[resgrpc.Interceptors]("test", resgrpc.New(policyAPI)).Dependencies())
+	testza.AssertEqual(t, registry,
+		lakta.ConstructorFor[grpc.UnaryClientInterceptor]("test", resgrpc.NewUnaryClientInterceptor(policyAPI)).Dependencies())
+	testza.AssertEqual(t, registry, lakta.ConstructorFor[tap.ServerInHandle]("test", resgrpc.NewServerInHandle(policyAPI)).Dependencies())
 
-	_, err := resgrpc.NewServerInHandle(reg, "missing")
-	testza.AssertNotNil(t, err)
+	given := resgrpc.New(policyAPI, resgrpc.WithRegistry(newRegistry(t)))
+	testza.AssertLen(t, lakta.ConstructorFor[resgrpc.Interceptors]("test", given).Dependencies(), 0)
 }

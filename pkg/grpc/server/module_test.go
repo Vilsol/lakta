@@ -170,3 +170,34 @@ func TestGRPCServerModule_PanicRecovery(t *testing.T) {
 	testza.AssertEqual(t, "internal error", st.Message())
 	testza.AssertNotContains(t, st.Message(), "handler boom")
 }
+
+func TestGRPCServerModule_PanicGuardHoldsWithoutTheRecoverySlot(t *testing.T) {
+	t.Parallel()
+
+	m := grpcserver.NewModule(
+		func(c *grpcserver.Config) {
+			c.Host = loopbackHost
+			c.Port = 0
+		},
+		grpcserver.ReplaceSlot(grpcserver.SlotRecovery),
+		grpcserver.WithService(&healthpb.Health_ServiceDesc, panicHealthServer{}),
+	)
+
+	testkit.NewRuntimeHarness(t, m)
+	addr := testkit.WaitForAddr(t, m)
+
+	conn, err := grpc.NewClient(addr.String(), grpc.WithTransportCredentials(insecure.NewCredentials()))
+	testza.AssertNil(t, err)
+	t.Cleanup(func() { _ = conn.Close() })
+
+	// With nothing in the recovery slot the panic reaches the module's own
+	// guard: the call fails, the server and the next call do not.
+	for range 2 {
+		_, err = healthpb.NewHealthClient(conn).Check(context.Background(), &healthpb.HealthCheckRequest{})
+
+		st, ok := status.FromError(err)
+		testza.AssertTrue(t, ok)
+		testza.AssertEqual(t, codes.Internal, st.Code())
+		testza.AssertNotContains(t, st.Message(), "handler boom")
+	}
+}

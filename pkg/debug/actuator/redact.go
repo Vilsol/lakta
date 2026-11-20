@@ -24,8 +24,9 @@ var (
 // Redactor walks koanf-produced structures redacting secrets. Constructed via
 // [Config.SecretRedactor]/[NewRedactor]. Stateless after construction; safe for
 // concurrent reads. Redaction is best-effort: value-level scrubbing is
-// regex-based and cannot guarantee every embedded secret is caught — the
-// wholesale redaction of passthrough (,remain) subtrees is the backstop.
+// regex-based and cannot guarantee every embedded secret is caught. A module's
+// native block gets no special treatment: its keys are the library's field
+// names, so a secret among them is masked by its name like any other key.
 type Redactor struct {
 	keyRe      *regexp.Regexp
 	showValues string
@@ -71,7 +72,7 @@ func (r *Redactor) masking(authorized bool) bool {
 
 // Redact returns a redacted deep copy of a koanf structure. Recurses nested
 // map[string]any AND []any elements, wholesale-redacts subtrees under matched
-// or passthrough keys, and scrubs value-level URI/DSN secrets in every string.
+// keys, and scrubs value-level URI/DSN secrets in every string.
 // When show_values disables masking, returns an unmodified deep copy.
 func (r *Redactor) Redact(in map[string]any, authorized bool) map[string]any {
 	if !r.masking(authorized) {
@@ -80,36 +81,34 @@ func (r *Redactor) Redact(in map[string]any, authorized bool) map[string]any {
 
 	out := make(map[string]any, len(in))
 	for k, v := range in {
-		out[k] = r.walk(v, r.keyRe.MatchString(k), isPassthroughKey(k))
+		out[k] = r.walk(v, r.keyRe.MatchString(k))
 	}
 	return out
 }
 
-// walk redacts a value node. When keyMatched or wholesale is set, the entire
-// subtree is masked; otherwise recursion continues and string leaves are
-// value-scrubbed.
-func (r *Redactor) walk(v any, keyMatched, wholesale bool) any {
+// walk redacts a value node. When keyMatched is set, the entire subtree is
+// masked; otherwise recursion continues and string leaves are value-scrubbed.
+func (r *Redactor) walk(v any, keyMatched bool) any {
 	switch val := v.(type) {
 	case map[string]any:
 		out := make(map[string]any, len(val))
 		for k, sub := range val {
-			childMatched := keyMatched || wholesale || r.keyRe.MatchString(k)
-			out[k] = r.walk(sub, childMatched, wholesale || isPassthroughKey(k))
+			out[k] = r.walk(sub, keyMatched || r.keyRe.MatchString(k))
 		}
 		return out
 	case []any:
 		out := make([]any, len(val))
 		for i, sub := range val {
-			out[i] = r.walk(sub, keyMatched, wholesale)
+			out[i] = r.walk(sub, keyMatched)
 		}
 		return out
 	case string:
-		if keyMatched || wholesale {
+		if keyMatched {
 			return redactMask
 		}
 		return r.redactValue(val)
 	default:
-		if keyMatched || wholesale {
+		if keyMatched {
 			return redactMask
 		}
 		return val
@@ -122,12 +121,6 @@ func (r *Redactor) redactValue(s string) string {
 	s = uriUserinfoPattern.ReplaceAllString(s, `${1}`+redactMask+`${3}`)
 	s = dsnParamPattern.ReplaceAllString(s, `${1}`+redactMask)
 	return s
-}
-
-// isPassthroughKey reports whether a key names a raw (,remain) subtree,
-// redacted wholesale because its shape is unknown.
-func isPassthroughKey(key string) bool {
-	return strings.EqualFold(key, "raw")
 }
 
 func deepCopyMap(in map[string]any) map[string]any {

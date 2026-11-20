@@ -1,4 +1,4 @@
-package fiber_test
+package resfiber_test
 
 import (
 	"context"

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/Vilsol/lakta/pkg/config"
 	"github.com/Vilsol/lakta/pkg/reflectcfg/testdata/shared"
 )
 
@@ -16,7 +17,7 @@ type Config struct {
 	Name string `koanf:"-"`
 
 	// Host is the bind address.
-	Host string `koanf:"host"`
+	Host string `koanf:"host" native:"Host"`
 
 	// Port is the listen port.
 	Port uint16 `koanf:"port" required:"true"`
@@ -47,6 +48,9 @@ type Config struct {
 
 	// Upstreams lists the servers to proxy to.
 	Upstreams []Upstream `koanf:"upstreams" required:"true"`
+
+	// Native sets the shared.Engine fields this Config has no key for.
+	Native config.Native[shared.Engine] `koanf:"native"`
 
 	// Hooks run after start.
 	Hooks []func() `code_only:"WithHook" koanf:"-"`
@@ -111,6 +115,7 @@ func NewDefaultConfig() Config {
 		Level:     "info",
 		Tags:      []string{"a", "b"},
 		Upstreams: []Upstream{{URL: "http://localhost:9000", Weight: 1}},
+		Native:    config.NewNative(shared.Engine{Workers: 4, Pool: &shared.EnginePool{Warm: true}}),
 	}
 }
 

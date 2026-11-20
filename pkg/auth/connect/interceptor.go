@@ -1,7 +1,7 @@
 // Package authconnect verifies bearer JWTs on Connect calls. New returns a
 // constructor for the connect module's SlotAuth:
 //
-//	connect.WithSlot(connect.SlotAuth, authconnect.New(authconnect.WithPublicProcedures(isPublic)))
+//	connect.WithSlot(connect.SlotAuth, authconnect.New(authconnect.WithPublic(isPublic)))
 //
 // or, with an authorizer that fills the authz slot too, WithAuthorizer.
 //
@@ -29,8 +29,9 @@ type options struct {
 // Option configures the interceptor.
 type Option func(*options)
 
-// WithPublicProcedures marks procedures that accept calls without a token.
-func WithPublicProcedures(fn func(procedure string) bool) Option {
+// WithPublic lets calls without a token through for the procedures fn accepts.
+// procedure is the full RPC procedure, "/pkg.Service/Method".
+func WithPublic(fn func(procedure string) bool) Option {
 	return func(o *options) { o.public = fn }
 }
 

@@ -1,4 +1,4 @@
-package grpc_test
+package resgrpc_test
 
 import (
 	"context"
@@ -19,15 +19,15 @@ import (
 	"google.golang.org/grpc/test/bufconn"
 )
 
-//nolint:ireturn // returns the generated gRPC client interface, which is the usable test handle
+//nolint:ireturn,unparam // the generated client interface is the usable test handle; name is a helper knob though callers all pass "api"
 func dialWithServerInterceptor(t *testing.T, reg *policy.Registry, name string) grpchealth.HealthClient {
 	t.Helper()
 
-	interceptor, err := resgrpc.NewUnaryServerInterceptor(reg, name)
+	pair, err := build[resgrpc.Interceptors](t, resgrpc.New(name, resgrpc.WithRegistry(reg)))
 	testza.AssertNoError(t, err)
 
 	lis := bufconn.Listen(1024 * 1024)
-	server := grpc.NewServer(grpc.UnaryInterceptor(interceptor))
+	server := grpc.NewServer(grpc.UnaryInterceptor(pair.Unary), grpc.StreamInterceptor(pair.Stream))
 	grpchealth.RegisterHealthServer(server, &okHealthServer{})
 	go func() { _ = server.Serve(lis) }()
 	t.Cleanup(server.Stop)
@@ -49,14 +49,50 @@ func (s *okHealthServer) Check(_ context.Context, _ *grpchealth.HealthCheckReque
 	return &grpchealth.HealthCheckResponse{Status: grpchealth.HealthCheckResponse_SERVING}, nil
 }
 
+func (s *okHealthServer) Watch(_ *grpchealth.HealthCheckRequest, stream grpchealth.Health_WatchServer) error {
+	return stream.Send(&grpchealth.HealthCheckResponse{Status: grpchealth.HealthCheckResponse_SERVING}) //nolint:wrapcheck // test double
+}
+
+// watch opens a Watch stream and returns the status of its first receive.
+func watch(t *testing.T, client grpchealth.HealthClient) codes.Code {
+	t.Helper()
+
+	stream, err := client.Watch(t.Context(), &grpchealth.HealthCheckRequest{})
+	testza.AssertNoError(t, err)
+	_, err = stream.Recv()
+
+	return status.Code(err)
+}
+
+func TestServerInterceptor_StreamsGoThroughThePolicy(t *testing.T) {
+	t.Parallel()
+
+	rl := ratelimiter.NewBursty[any](1, time.Minute)
+	reg := newRegistry(t, policy.WithPolicy(policyAPI, rl))
+	client := dialWithServerInterceptor(t, reg, policyAPI)
+
+	testza.AssertEqual(t, codes.OK, watch(t, client)) // the first stream consumes the only permit
+	testza.AssertEqual(t, codes.ResourceExhausted, watch(t, client))
+}
+
+func TestServerInterceptor_StreamBulkheadOverloadToUnavailable(t *testing.T) {
+	t.Parallel()
+
+	bh := bulkhead.NewBuilder[any](1).Build()
+	testza.AssertNoError(t, bh.AcquirePermit(context.Background())) // saturate
+
+	reg := newRegistry(t, policy.WithPolicy(policyAPI, bh))
+	testza.AssertEqual(t, codes.Unavailable, watch(t, dialWithServerInterceptor(t, reg, policyAPI)))
+}
+
 func TestServerInterceptor_BulkheadOverloadToUnavailable(t *testing.T) {
 	t.Parallel()
 
 	bh := bulkhead.NewBuilder[any](1).Build()
 	testza.AssertNoError(t, bh.AcquirePermit(context.Background())) // saturate
 
-	reg := newRegistry(t, policy.WithPolicy("api", bh))
-	client := dialWithServerInterceptor(t, reg, "api")
+	reg := newRegistry(t, policy.WithPolicy(policyAPI, bh))
+	client := dialWithServerInterceptor(t, reg, policyAPI)
 
 	_, err := client.Check(t.Context(), &grpchealth.HealthCheckRequest{})
 	testza.AssertEqual(t, codes.Unavailable, status.Code(err))
@@ -66,8 +102,8 @@ func TestServerInterceptor_RateLimitToResourceExhausted(t *testing.T) {
 	t.Parallel()
 
 	rl := ratelimiter.NewBursty[any](1, time.Minute)
-	reg := newRegistry(t, policy.WithPolicy("api", rl))
-	client := dialWithServerInterceptor(t, reg, "api")
+	reg := newRegistry(t, policy.WithPolicy(policyAPI, rl))
+	client := dialWithServerInterceptor(t, reg, policyAPI)
 
 	_, err := client.Check(t.Context(), &grpchealth.HealthCheckRequest{})
 	testza.AssertNoError(t, err) // first call consumes the only permit
@@ -80,13 +116,13 @@ func TestServerInterceptor_OrdinaryErrorUnchanged(t *testing.T) {
 	t.Parallel()
 
 	rl := ratelimiter.NewBursty[any](100, time.Minute)
-	reg := newRegistry(t, policy.WithPolicy("api", rl))
+	reg := newRegistry(t, policy.WithPolicy(policyAPI, rl))
 
-	interceptor, err := resgrpc.NewUnaryServerInterceptor(reg, "api")
+	pair, err := build[resgrpc.Interceptors](t, resgrpc.New(policyAPI, resgrpc.WithRegistry(reg)))
 	testza.AssertNoError(t, err)
 
 	lis := bufconn.Listen(1024 * 1024)
-	server := grpc.NewServer(grpc.UnaryInterceptor(interceptor))
+	server := grpc.NewServer(grpc.UnaryInterceptor(pair.Unary))
 	grpchealth.RegisterHealthServer(server, &failHealthServer{})
 	go func() { _ = server.Serve(lis) }()
 	t.Cleanup(server.Stop)

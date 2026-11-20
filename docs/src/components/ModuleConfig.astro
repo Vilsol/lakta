@@ -64,7 +64,7 @@ const reloadableTitle = 'Reloadable: applied on a config reload, without a resta
 
 	{rows.length > 0 && (
 		<div class="field-list">
-			{rows.map(({ group, path, field: f }) => (group ? (
+			{rows.map(({ group, path, field: f, native }) => (group ? (
 				<div class="field-group">
 					<code>{path}</code>
 					<code class:list={['field-type', typeClass(f.type)]}>{f.type}</code>
@@ -90,6 +90,11 @@ const reloadableTitle = 'Reloadable: applied on a config reload, without a resta
 							{f.default != null && (
 								<span class="field-default">
 									default: <code class:list={[defaultClass(f.default, f.type)]}>{f.default}</code>
+								</span>
+							)}
+							{f.default == null && native && (
+								<span class="field-default" title="lakta sets no default for this key; the library applies its own when it is unset">
+									default: the library's own
 								</span>
 							)}
 						</span>

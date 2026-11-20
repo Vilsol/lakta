@@ -175,13 +175,13 @@ func TestSlots_ConstructorMissingDependencyFailsValidate(t *testing.T) {
 	testza.AssertContains(t, err.Error(), "salutation")
 }
 
-// The last WithSlot wins, so a replaced constructor's dependencies are not required.
+// A replaced constructor's dependencies are not required.
 func TestSlots_ReplacedConstructorDependenciesAreDropped(t *testing.T) {
 	t.Parallel()
 
 	m := connectmod.NewModule(
 		connectmod.WithSlot(connectmod.SlotAuth, func(*salutation) rejectAll { return rejectAll{} }),
-		connectmod.WithSlot(connectmod.SlotAuth, rejectAllSlot()),
+		connectmod.ReplaceSlot(connectmod.SlotAuth, rejectAllSlot()),
 	)
 	testza.AssertNil(t, lakta.NewRuntime(m).Validate())
 }
@@ -198,7 +198,7 @@ func TestRequiredSlots_NilFactoryFailsInit(t *testing.T) {
 
 			err := runInit(t,
 				connectmod.WithRequiredSlots(connectmod.SlotValidate),
-				connectmod.WithSlot(connectmod.SlotValidate, factory),
+				connectmod.ReplaceSlot(connectmod.SlotValidate, factory),
 				connectmod.WithService(echoService),
 			)
 			testza.AssertNotNil(t, err)
@@ -211,11 +211,11 @@ func TestWithSlot_RejectsOtherShapes(t *testing.T) {
 	t.Parallel()
 
 	for name, factory := range map[string]any{
-		"not a function": rejectAll{},
-		"variadic":       func(...string) connect.Interceptor { return rejectAll{} },
-		"wrong result":   newSalutation,
-		"no result":      func() {},
-		"extra result":   func() (connect.Interceptor, string, error) { return rejectAll{}, "", nil },
+		"not an interceptor": 42,
+		"bare wrapper":       func(next connect.UnaryFunc) connect.UnaryFunc { return next },
+		"variadic":           func(...string) connect.Interceptor { return rejectAll{} },
+		"wrong result":       newSalutation,
+		"no result":          func() {},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

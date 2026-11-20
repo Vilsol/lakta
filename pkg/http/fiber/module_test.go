@@ -97,7 +97,7 @@ func TestFiberModule_ServesRoute(t *testing.T) {
 func TestFiberModule_HealthPath(t *testing.T) {
 	t.Parallel()
 
-	healthM := health.NewModule(func(c *health.Config) { c.ComponentName = "test" })
+	healthM := health.NewModule(func(c *health.Config) { c.ComponentName = healthComponent })
 	fiberM := fiberserver.NewModule(
 		func(c *fiberserver.Config) {
 			c.Host = loopbackHost
@@ -106,8 +106,8 @@ func TestFiberModule_HealthPath(t *testing.T) {
 		},
 	)
 
-	// health must init before fiber so *health.Health is in DI when fiber.Start runs
-	testkit.NewRuntimeHarness(t, healthM, fiberM)
+	// Listed after fiber: the optional *health.Health dependency orders them.
+	testkit.NewRuntimeHarness(t, fiberM, healthM)
 
 	addr := testkit.WaitForAddr(t, fiberM)
 
@@ -118,7 +118,7 @@ func TestFiberModule_HealthPath(t *testing.T) {
 	testza.AssertEqual(t, http.StatusOK, resp.StatusCode)
 }
 
-func TestFiberModule_HealthPathWithoutHealthFailsStart(t *testing.T) {
+func TestFiberModule_HealthPathWithoutHealthFailsInit(t *testing.T) {
 	t.Parallel()
 
 	m := fiberserver.NewModule(

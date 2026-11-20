@@ -34,7 +34,7 @@ type Config struct {
 	Name string `koanf:"-"`
 
 	// Host specifies the address for the server to bind to.
-	Host string `koanf:"host"`
+	Host string `koanf:"host" native:"Addr"`
 
 	// Port represents the port number on which the server listens.
 	Port uint16 `koanf:"port"`
@@ -46,14 +46,14 @@ type Config struct {
 	// ReadTimeout bounds reading the entire request incl. body for unary
 	// procedures only (a per-request read deadline). Zero means no limit.
 	// Streams are never bounded by it.
-	ReadTimeout time.Duration `koanf:"read_timeout"`
+	ReadTimeout time.Duration `koanf:"read_timeout" native:"ReadTimeout"`
 
 	// ReadMaxBytes caps each request message (connect ResourceExhausted beyond
 	// it) and the whole body of unary procedures. Zero means no cap.
 	ReadMaxBytes int `koanf:"read_max_bytes"`
 
 	// MaxHeaderBytes caps request header size (http.Server.MaxHeaderBytes).
-	MaxHeaderBytes int `koanf:"max_header_bytes"`
+	MaxHeaderBytes int `koanf:"max_header_bytes" native:"MaxHeaderBytes"`
 
 	// DefaultDeadline is applied to unary calls whose client sent none. Zero
 	// leaves them without a deadline.
@@ -83,13 +83,19 @@ type Config struct {
 
 	// ReadHeaderTimeout bounds reading request headers (maps to
 	// http.Server.ReadHeaderTimeout), as a slowloris guard. Zero means no limit.
-	ReadHeaderTimeout time.Duration `koanf:"read_header_timeout"`
+	ReadHeaderTimeout time.Duration `koanf:"read_header_timeout" native:"ReadHeaderTimeout"`
 
 	// TLS configures file-path based transport security. When unset the server
 	// listens in plaintext (h2c if H2C is true).
-	TLS config.TLS `koanf:"tls"`
+	TLS config.TLS `koanf:"tls" native:"TLSConfig"`
 
-	// Handlers holds directly-registered (path, handler) pairs from WithHandler.
+	// Native sets the net/http Server fields this Config has no key of its own
+	// for, by the snake_case name of the field. A key left unset keeps
+	// net/http's default.
+	Native config.Native[http.Server] `koanf:"native"`
+
+	// Handlers holds directly-registered (path, handler) pairs from WithHandler
+	// and WithUnprotectedHandler.
 	Handlers map[string]http.Handler `code_only:"WithHandler" koanf:"-"`
 
 	// ServiceRegistrars holds deferred DI-resolved registrars from WithService.
@@ -100,14 +106,16 @@ type Config struct {
 	handlerConstructors map[string]lakta.Constructor
 	serviceConstructors []lakta.Constructor
 
-	// ExtraInterceptors holds extra connect interceptors appended after every
-	// slot (the innermost position). Named ExtraInterceptors to avoid clashing
-	// with the Interceptors() domain method.
-	ExtraInterceptors []connect.Interceptor `code_only:"WithInterceptors" koanf:"-"`
+	// unprotected holds the handler paths mounted with WithUnprotectedHandler.
+	unprotected map[string]bool
 
-	// Slots overrides or fills interceptor slots (see Slot); each constructor
-	// is built from DI at Init.
-	Slots map[Slot]lakta.Constructor `code_only:"WithSlot" koanf:"-"`
+	// Slots is the interceptor chain (see Slot): the built-ins plus what
+	// WithSlot and ReplaceSlot put there; each constructor is built from DI at Init.
+	Slots lakta.Slots `code_only:"WithSlot" koanf:"-"`
+
+	// chainRequired is set by WithRequiredSlots: nothing may then be mounted
+	// outside the slot chain unacknowledged.
+	chainRequired bool
 
 	// HTTPMiddlewares wrap the whole handler, first registered outermost. They
 	// run before connect reads the request body.
@@ -115,9 +123,6 @@ type Config struct {
 
 	// MountedHooks receive the mounted services at the end of Init.
 	MountedHooks []MountedHook `code_only:"WithMountedHook" koanf:"-"`
-
-	// RequiredSlots must each hold an interceptor (see WithRequiredSlots).
-	RequiredSlots []Slot `code_only:"WithRequiredSlots" koanf:"-"`
 }
 
 // NewDefaultConfig returns default configuration.
@@ -130,6 +135,7 @@ func NewDefaultConfig() Config {
 		MaxHeaderBytes:    http.DefaultMaxHeaderBytes,
 		ReadHeaderTimeout: defaultReadHeaderTimeout,
 		Handlers:          make(map[string]http.Handler),
+		Slots:             defaultSlots(),
 
 		handlerConstructors: make(map[string]lakta.Constructor),
 	}
@@ -137,6 +143,16 @@ func NewDefaultConfig() Config {
 
 // NewConfig returns configuration with provided options based on defaults.
 func NewConfig(options ...Option) Config { return config.Apply(NewDefaultConfig(), options...) }
+
+// HTTPServer returns the http.Server the configuration describes: the native
+// block and this Config's own keys. The module adds the handler, TLS and the
+// request context.
+func (c *Config) HTTPServer() *http.Server {
+	server := &http.Server{ReadHeaderTimeout: c.ReadHeaderTimeout, MaxHeaderBytes: c.MaxHeaderBytes}
+	c.Native.Apply(server)
+
+	return server
+}
 
 // AddrPort returns the parsed address and port for the server (copied from grpc/server).
 func (c *Config) AddrPort() (netip.AddrPort, error) {
@@ -184,7 +200,9 @@ func WithName(name string) Option {
 // CAVEAT: the shared interceptor chain is NOT injected here — the handler is
 // registered as-is, so the caller owns any options it was built with. Prefer
 // WithService (which receives the assembled chain) unless the handler is already
-// fully configured.
+// fully configured. Because nothing says the handler is meant to be outside the
+// chain, WithRequiredSlots refuses it; WithUnprotectedHandler mounts the same
+// way and says so.
 func WithHandler(path string, handler any) Option {
 	if h, ok := handler.(http.Handler); ok {
 		return func(m *Config) {
@@ -192,6 +210,7 @@ func WithHandler(path string, handler any) Option {
 				m.Handlers = make(map[string]http.Handler)
 			}
 			delete(m.handlerConstructors, path)
+			delete(m.unprotected, path)
 			m.Handlers[path] = h
 		}
 	}
@@ -203,7 +222,25 @@ func WithHandler(path string, handler any) Option {
 			m.handlerConstructors = make(map[string]lakta.Constructor)
 		}
 		delete(m.Handlers, path)
+		delete(m.unprotected, path)
 		m.handlerConstructors[path] = constructor
+	}
+}
+
+// WithUnprotectedHandler mounts handler (a value or a constructor, as for
+// WithHandler) and declares that it is meant to sit outside the interceptor
+// chain: no authentication, authorization, limits or error rendering apply to
+// it. It is the way to serve a non-RPC endpoint (a webhook, a static file)
+// next to WithRequiredSlots, which refuses a plain WithHandler.
+func WithUnprotectedHandler(path string, handler any) Option {
+	mount := WithHandler(path, handler)
+
+	return func(m *Config) {
+		mount(m)
+		if m.unprotected == nil {
+			m.unprotected = make(map[string]bool)
+		}
+		m.unprotected[path] = true
 	}
 }
 
@@ -238,19 +275,10 @@ func WithTLSProvider(fn func(ctx context.Context) (*tls.Config, error)) Option {
 	return func(m *Config) { m.TLSProvider = fn }
 }
 
-// WithHTTPMiddleware wraps the server handler; the first registered runs outermost.
+// WithHTTPMiddleware wraps the whole server handler, outside the RPC
+// interceptor chain and around every mounted path; the first registered runs
+// outermost. It is the place for middleware that is not about RPCs (CORS,
+// compression); anything per-RPC belongs in a slot.
 func WithHTTPMiddleware(mw func(http.Handler) http.Handler) Option {
 	return func(m *Config) { m.HTTPMiddlewares = append(m.HTTPMiddlewares, mw) }
-}
-
-// WithRequiredSlots makes Init fail when a listed slot has no interceptor, and
-// when any handler is mounted outside the slot chain: a WithHandler entry, or a
-// registrar whose path is not a protobuf service.
-func WithRequiredSlots(slots ...Slot) Option {
-	return func(m *Config) { m.RequiredSlots = append(m.RequiredSlots, slots...) }
-}
-
-// WithInterceptors appends extra connect interceptors after every slot.
-func WithInterceptors(interceptors ...connect.Interceptor) Option {
-	return func(m *Config) { m.ExtraInterceptors = append(m.ExtraInterceptors, interceptors...) }
 }

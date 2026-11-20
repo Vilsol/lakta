@@ -1,12 +1,13 @@
-// Package fiber adapts go-playground/validator/v10 into a fiber v3
+// Package valfiber adapts go-playground/validator/v10 into a fiber v3
 // StructValidator that fails as a lakta *errors.AppError{Code: VALIDATION}.
-// Import it aliased (e.g. valfiber) to avoid clashing with gofiber/fiber.
 //
-// ctx.Bind().Body(&dto) auto-invokes Validate; a struct-tag failure becomes an
-// AppError the Phase 5 fiber ErrorHandler renders as application/problem+json
-// with invalid_params. Field paths are normalized to json-tag dotted/bracketed
-// form (user.email, items[0].qty) so they match the grpc transport byte-for-byte.
-package fiber
+// The fiber server module installs New() by default in its validate slot, so
+// ctx.Bind().Body(&dto) validates struct tags and a failure renders as
+// application/problem+json with invalid_params. Pass a configured one with
+// fiberserver.WithStructValidator(valfiber.New(...)). Field paths are
+// normalized to json-tag dotted/bracketed form (user.email, items[0].qty) so
+// they match the grpc transport byte-for-byte.
+package valfiber
 
 import (
 	stderrors "errors"

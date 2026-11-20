@@ -1,6 +1,7 @@
 package management
 
 import (
+	"net/http"
 	"net/netip"
 	"time"
 
@@ -19,14 +20,19 @@ type Config struct {
 	Name string `koanf:"-"`
 
 	// Host specifies the address for the server to bind to.
-	Host string `koanf:"host"`
+	Host string `koanf:"host" native:"Addr"`
 
 	// Port represents the port number on which the server listens.
 	Port uint16 `koanf:"port"`
 
 	// ReadHeaderTimeout bounds reading request headers, as a slowloris guard.
 	// Zero means no limit.
-	ReadHeaderTimeout time.Duration `koanf:"read_header_timeout"`
+	ReadHeaderTimeout time.Duration `koanf:"read_header_timeout" native:"ReadHeaderTimeout"`
+
+	// Native sets the net/http Server fields this Config has no key of its own
+	// for, by the snake_case name of the field. A key left unset keeps
+	// net/http's default. The server is plaintext, so TLS is not among them.
+	Native config.Native[http.Server] `koanf:"native" native:"TLSConfig"`
 }
 
 // NewDefaultConfig returns default configuration.
@@ -41,6 +47,15 @@ func NewDefaultConfig() Config {
 
 // NewConfig returns configuration with provided options based on defaults.
 func NewConfig(options ...Option) Config { return config.Apply(NewDefaultConfig(), options...) }
+
+// HTTPServer returns the http.Server the configuration describes: the native
+// block and this Config's own keys. The module adds the handler.
+func (c *Config) HTTPServer() *http.Server {
+	server := &http.Server{ReadHeaderTimeout: c.ReadHeaderTimeout}
+	c.Native.Apply(server)
+
+	return server
+}
 
 // AddrPort returns the parsed address and port for the server.
 func (c *Config) AddrPort() (netip.AddrPort, error) {

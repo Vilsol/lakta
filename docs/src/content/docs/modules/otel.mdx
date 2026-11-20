@@ -95,6 +95,8 @@ The value sets and ranges are checked at startup, and a violation is a configura
 
 With `enabled: false` the module is still initialized and registers no-op providers; its config is validated all the same.
 
+The module has no [`native` block](/lakta/core-concepts/configuration/#the-native-block): the OpenTelemetry SDK is configured through functional options, not a struct, so every setting is a key the module declares.
+
 ## Configuration Reference
 
 <ModuleConfig category="otel" type="otel" />

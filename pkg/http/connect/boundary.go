@@ -15,16 +15,29 @@ import (
 )
 
 // errorBoundaryInterceptor is the single place a failed call is rendered,
-// logged and recorded. Everything inner (recovery, deadline, auth, authz,
-// validation, handler) returns plain errors; the boundary maps them to the
-// wire via apperrors.FromError so no oops context, stack or cause leaks.
-type errorBoundaryInterceptor struct{}
+// logged and recorded. Everything inner (recovery, limits, deadline, auth,
+// authz, validation, handler) returns plain errors; the boundary maps them to
+// the wire as AppErrors so no oops context, stack or cause leaks.
+type errorBoundaryInterceptor struct {
+	mappers *apperrors.Mappers
+}
 
-func (errorBoundaryInterceptor) WrapUnary(next connect.UnaryFunc) connect.UnaryFunc {
+// NewErrorBoundary is the built-in of SlotErrorBoundary with the mappers of
+// your choice instead of the *apperrors.Mappers from DI; nil means none. A
+// *connect.Error passes through with its own code and message, an AppError is
+// rendered with its code, reason and field violations, and any other error is
+// offered to the mappers before it becomes an opaque INTERNAL.
+//
+//	connect.ReplaceSlot(connect.SlotErrorBoundary, connect.NewErrorBoundary(mappers))
+func NewErrorBoundary(mappers *apperrors.Mappers) connect.Interceptor { //nolint:ireturn // connect.Interceptor is the library's composition unit
+	return errorBoundaryInterceptor{mappers: mappers}
+}
+
+func (b errorBoundaryInterceptor) WrapUnary(next connect.UnaryFunc) connect.UnaryFunc {
 	return func(ctx context.Context, req connect.AnyRequest) (connect.AnyResponse, error) {
 		resp, err := next(ctx, req)
 		if err != nil {
-			return nil, renderError(ctx, req.Spec().Procedure, err)
+			return nil, b.render(ctx, req.Spec().Procedure, err)
 		}
 		return resp, nil
 	}
@@ -34,19 +47,19 @@ func (errorBoundaryInterceptor) WrapStreamingClient(next connect.StreamingClient
 	return next
 }
 
-func (errorBoundaryInterceptor) WrapStreamingHandler(next connect.StreamingHandlerFunc) connect.StreamingHandlerFunc {
+func (b errorBoundaryInterceptor) WrapStreamingHandler(next connect.StreamingHandlerFunc) connect.StreamingHandlerFunc {
 	return func(ctx context.Context, conn connect.StreamingHandlerConn) error {
 		if err := next(ctx, conn); err != nil {
-			return renderError(ctx, conn.Spec().Procedure, err)
+			return b.render(ctx, conn.Spec().Procedure, err)
 		}
 		return nil
 	}
 }
 
-func renderError(ctx context.Context, procedure string, err error) error {
-	app := classify(err)
+func (b errorBoundaryInterceptor) render(ctx context.Context, procedure string, err error) error {
+	app := b.classify(err)
 	if app == nil {
-		// A handler-built *connect.Error is already wire-shaped: pass it through.
+		// A *connect.Error from a handler or an inner slot is already wire-shaped: pass it through.
 		var cerr *connect.Error
 		stderrors.As(err, &cerr)
 		logFailure(ctx, procedure, err, cerr.Code().String(), "", serverClass(cerr.Code()))
@@ -61,7 +74,7 @@ func renderError(ctx context.Context, procedure string, err error) error {
 
 // classify maps err to an AppError, or returns nil for a bare *connect.Error
 // that carries no oops/AppError underneath.
-func classify(err error) *apperrors.AppError {
+func (b errorBoundaryInterceptor) classify(err error) *apperrors.AppError {
 	switch {
 	case stderrors.Is(err, context.DeadlineExceeded):
 		return apperrors.New(apperrors.CodeDeadlineExceeded, "deadline exceeded").WithCause(err)
@@ -77,7 +90,7 @@ func classify(err error) *apperrors.AppError {
 		}
 	}
 
-	return apperrors.FromError(err)
+	return b.mappers.FromError(err)
 }
 
 func logFailure(ctx context.Context, procedure string, err error, code, domain string, server bool) {

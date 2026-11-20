@@ -106,6 +106,65 @@
             "info"
           ]
         },
+        "native": {
+          "type": "object",
+          "description": "Sets the shared.Engine fields this Config has no key for",
+          "properties": {
+            "idle_timeout": {
+              "type": "string",
+              "description": "Stops workers that have been idle this long",
+              "pattern": "^([0-9]+(ns|us|µs|ms|s|m|h))+$"
+            },
+            "labels": {
+              "type": "object",
+              "description": "Attached to every job",
+              "additionalProperties": {
+                "type": "string"
+              }
+            },
+            "max_jobs": {
+              "type": "integer",
+              "description": "Caps the queue length"
+            },
+            "mode": {
+              "type": "integer",
+              "description": "Selects the scheduling mode"
+            },
+            "pool": {
+              "type": "object",
+              "description": "Tunes the worker pool",
+              "properties": {
+                "min_idle": {
+                  "type": "integer",
+                  "description": "The number of workers kept warm"
+                },
+                "warm": {
+                  "type": "boolean",
+                  "description": "Starts the workers before the first job",
+                  "default": true
+                }
+              },
+              "additionalProperties": false
+            },
+            "queues": {
+              "type": "array",
+              "description": "Lists the queues to drain",
+              "items": {
+                "type": "string"
+              }
+            },
+            "verbose": {
+              "type": "boolean",
+              "description": "Turns debug output on"
+            },
+            "workers": {
+              "type": "integer",
+              "description": "The number of goroutines",
+              "default": 4
+            }
+          },
+          "additionalProperties": false
+        },
         "port": {
           "type": "integer",
           "description": "The listen port",

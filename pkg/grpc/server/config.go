@@ -2,7 +2,6 @@ package grpcserver
 
 import (
 	"errors"
-	"fmt"
 	"net/netip"
 	"reflect"
 	"time"
@@ -13,6 +12,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/keepalive"
+	"google.golang.org/grpc/tap"
 )
 
 const (
@@ -41,6 +41,13 @@ type Config struct {
 	// HealthCheck determines whether gRPC health checking is enabled or disabled.
 	HealthCheck bool `koanf:"health_check"`
 
+	// DefaultDeadline is applied to unary calls whose client sent none. Zero
+	// leaves them without a deadline.
+	DefaultDeadline time.Duration `koanf:"default_deadline"`
+
+	// MaxDeadline caps unary client deadlines. Zero means no cap.
+	MaxDeadline time.Duration `koanf:"max_deadline"`
+
 	// Keepalive configures HTTP/2 keepalive pings and idle-connection handling.
 	Keepalive Keepalive `koanf:"keepalive"`
 
@@ -60,13 +67,21 @@ type Config struct {
 	// Takes precedence over TLS when set.
 	Credentials credentials.TransportCredentials `code_only:"WithCredentials" koanf:"-"`
 
-	// UnaryInterceptors are appended after the built-in
-	// contextInjector/logging/recovery trio, in registration order (code-only).
-	UnaryInterceptors []lakta.Constructor `code_only:"WithUnaryInterceptor" koanf:"-"`
+	// Slots is the interceptor pipeline: the built-in defaults plus whatever
+	// WithSlot, ReplaceSlot, WithUnaryInterceptor and WithStreamInterceptor put
+	// there (code-only).
+	Slots lakta.Slots `code_only:"WithSlot" koanf:"-"`
 
-	// StreamInterceptors are appended after the built-in trio, in registration
-	// order (code-only).
-	StreamInterceptors []lakta.Constructor `code_only:"WithStreamInterceptor" koanf:"-"`
+	// TapHandles run before a request's message is read, in registration order
+	// (code-only).
+	TapHandles []lakta.Constructor `code_only:"WithTapHandle" koanf:"-"`
+
+	// ServerOptions are passed to grpc.NewServer after the module's own (code-only).
+	ServerOptions []grpc.ServerOption `code_only:"WithServerOptions" koanf:"-"`
+
+	// requiredSlots repeats what Slots.Require was given: Slots only checks that
+	// a slot is filled, the module also checks that both RPC kinds are covered.
+	requiredSlots []Slot
 }
 
 // Keepalive holds the server's keepalive parameters and the policy it
@@ -126,6 +141,7 @@ func NewDefaultConfig() Config {
 			PermitWithoutStream: true,
 		},
 		Services: make(map[*grpc.ServiceDesc]any),
+		Slots:    defaultSlots(),
 
 		serviceConstructors: make(map[*grpc.ServiceDesc]lakta.Constructor),
 	}
@@ -178,42 +194,46 @@ func WithCredentials(creds credentials.TransportCredentials) Option {
 	return func(m *Config) { m.Credentials = creds }
 }
 
-// WithUnaryInterceptor appends a unary interceptor, applied after the built-in
-// contextInjector/logging/recovery trio (code-only). interceptor is either a
-// grpc.UnaryServerInterceptor or a constructor returning one, whose parameters
-// are resolved from DI:
-//
-//	grpcserver.WithUnaryInterceptor(func(reg *verifier.Registry) (grpc.UnaryServerInterceptor, error) {
-//		return authgrpc.NewUnaryServerInterceptor(reg, "default")
-//	})
+// WithUnaryInterceptor appends a unary interceptor to SlotUser, the innermost
+// slot (code-only): shorthand for dropping in a third-party interceptor.
+// interceptor is either a grpc.UnaryServerInterceptor or a constructor
+// returning one, whose parameters are resolved from DI. Streaming RPCs do not
+// pass through it; a concern that must cover both kinds belongs in WithSlot.
 func WithUnaryInterceptor(interceptor any) Option {
-	constructor := interceptorConstructor[grpc.UnaryServerInterceptor]("WithUnaryInterceptor", interceptor)
-	return func(m *Config) { m.UnaryInterceptors = append(m.UnaryInterceptors, constructor) }
+	constructor := lakta.ConstructorFor[grpc.UnaryServerInterceptor]("grpcserver.WithUnaryInterceptor", interceptor)
+	return func(m *Config) { m.Slots.Append(SlotUser, constructor) }
 }
 
-// WithStreamInterceptor appends a stream interceptor, applied after the built-in
-// trio (code-only). Like WithUnaryInterceptor it also accepts a constructor.
+// WithStreamInterceptor appends a stream interceptor to SlotUser (code-only).
+// Like WithUnaryInterceptor it also accepts a constructor.
 func WithStreamInterceptor(interceptor any) Option {
-	constructor := interceptorConstructor[grpc.StreamServerInterceptor]("WithStreamInterceptor", interceptor)
-	return func(m *Config) { m.StreamInterceptors = append(m.StreamInterceptors, constructor) }
+	constructor := lakta.ConstructorFor[grpc.StreamServerInterceptor]("grpcserver.WithStreamInterceptor", interceptor)
+	return func(m *Config) { m.Slots.Append(SlotUser, constructor) }
 }
 
-// interceptorConstructor turns a ready interceptor or a constructor of one into
-// a constructor, so both kinds keep their registration order in one list.
-func interceptorConstructor[T any](option string, interceptor any) lakta.Constructor {
-	want := reflect.TypeFor[T]()
+// WithTapHandle adds a tap handle (code-only): it sees every request before
+// its message is read, which makes it the cheapest place to shed load. handle
+// is either a tap.ServerInHandle or a constructor returning one, whose
+// parameters are resolved from DI:
+//
+//	grpcserver.WithTapHandle(resgrpc.NewServerInHandle("api"))
+//
+// Several handles run in the order given. A tap handle runs outside the slot
+// pipeline: its rejection is not logged or rendered by any slot, so it must
+// return a gRPC status error. grpc-go accepts one tap handle per server, so do
+// not also pass grpc.InTapHandle to WithServerOptions.
+func WithTapHandle(handle any) Option {
+	constructor := lakta.ConstructorFor[tap.ServerInHandle]("grpcserver.WithTapHandle", handle)
+	return func(m *Config) { m.TapHandles = append(m.TapHandles, constructor) }
+}
 
-	if v := reflect.ValueOf(interceptor); v.IsValid() && v.Type().ConvertibleTo(want) {
-		ready, _ := v.Convert(want).Interface().(T)
-		return lakta.NewConstructor(func() T { return ready })
-	}
-
-	constructor := lakta.NewConstructor(interceptor)
-	if provides := constructor.Provides(); len(provides) == 0 || !provides[0].ConvertibleTo(want) {
-		panic(fmt.Sprintf("grpcserver.%s: %T is neither a %v nor a constructor returning one", option, interceptor, want))
-	}
-
-	return constructor
+// WithServerOptions passes options straight to grpc.NewServer, after the
+// module's own (code-only). It is the escape hatch for what the module does
+// not model, such as message size limits. Interceptors belong in slots: one
+// installed here with grpc.UnaryInterceptor runs before the request context
+// is joined with the runtime's.
+func WithServerOptions(opts ...grpc.ServerOption) Option {
+	return func(m *Config) { m.ServerOptions = append(m.ServerOptions, opts...) }
 }
 
 // ServerCredentials resolves the transport credentials for the server:

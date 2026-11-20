@@ -86,7 +86,7 @@ func WithName(name string) Option {
 
 The parts:
 
-- **Fields and tags.** Every setting is an exported field with a `koanf` tag naming its config key. Loading is strict: a key in the module's block without a matching field fails startup, so a field is the only way to accept a setting. Fields that cannot come from config (functions, interfaces, the instance name) are tagged `koanf:"-"`.
+- **Fields and tags.** Every setting is an exported field with a `koanf` tag naming its config key. Loading is strict: a key in the module's block without a matching field fails startup, so a field is the only way to accept a setting, apart from the fields of a wrapped library's config struct (see [Exposing a library's config struct](#exposing-a-librarys-config-struct)). Fields that cannot come from config (functions, interfaces, the instance name) are tagged `koanf:"-"`.
 - **`NewDefaultConfig`** is the single source of defaults. Do not replace a zero with a fallback later, in `Init` or in a domain method: the generated documentation shows what `NewDefaultConfig` returns, and a user who writes `0` means zero. If zero is not usable, reject it in `Validate`.
 - **`required:"true"`** rejects a field left at its zero value. **`enum:"a,b"`** rejects a string outside the list; an empty string passes unless the field is also `required`. A loaded value that matches a listed one in a different case is rewritten to the listed spelling, so the module only ever sees `http` or `https`, never `HTTP`.
 - **`Validate() error`** is for everything else: ranges, combinations of fields, "required when enabled". Name the key in the error; the module's config path is prefixed for you. A nested config struct, including the element type of a map or list of blocks, can have its own `Validate`; it is found and called the same way.
@@ -295,6 +295,74 @@ func (m *Module) Shutdown(context.Context) error { return nil }
 - **`reload:"true"`** marks a field that `OnReload` applies. On a block, map or slice it covers every key under it. The tag does not make anything reload by itself. The runtime uses it to log, on each reload, which changed keys were applied and which only take effect after a restart, and the generated reference, the JSON Schema and describe mode mark the key as reloadable; see [Reloadable settings](/lakta/core-concepts/configuration/#reloadable-settings). Tag exactly the fields `OnReload` handles: a change to an untagged field is reported as needing a restart.
 
 In a test, call `m.OnReload(k)` directly with a new `*koanf.Koanf`; [Hot-reload testing](/lakta/guides/testing/#hot-reload-testing) shows how to build one.
+
+## Exposing a library's config struct
+
+A module that wraps a library configured through a struct does not need a key for every field of it. Declare a [`native` block](/lakta/core-concepts/configuration/#the-native-block) typed as the library struct, and every plain-data field of that struct can be set from configuration by the snake_case name of the Go field:
+
+```go compile=decl imports="time,github.com/Vilsol/lakta/pkg/config,github.com/gofiber/fiber/v3"
+type Config struct {
+    Name string `koanf:"-"`
+
+    // ReadTimeout bounds reading a full request including its body.
+    ReadTimeout time.Duration `koanf:"read_timeout" native:"ReadTimeout"`
+
+    // Native sets the fiber.Config fields this Config has no key of its own
+    // for, by the snake_case name of the field.
+    Native config.Native[fiber.Config] `koanf:"native"`
+}
+
+func NewDefaultConfig() Config {
+    return Config{
+        Name:        config.DefaultInstanceName,
+        ReadTimeout: 30 * time.Second,
+        Native:      config.NewNative(fiber.Config{ServerHeader: "mymodule"}),
+    }
+}
+
+// ToFiberConfig builds the library struct: the native block first, then the
+// module's own keys on top.
+func (c *Config) ToFiberConfig() fiber.Config {
+    cfg := fiber.Config{}
+    c.Native.Apply(&cfg)
+
+    cfg.ReadTimeout = c.ReadTimeout
+
+    return cfg
+}
+```
+
+- **`Native config.Native[T]`** must have the key `native` and sit directly in the config struct. Under any other key, or nested in a block, map or list, loading fails. Functions, interfaces and channels of `T` are never keys, so they need no handling.
+- **`config.NewNative(T{...})`** in `NewDefaultConfig` sets the module's defaults for the library: the non-zero plain-data fields of the literal. Configuration is loaded over them key by key. A field left out has no default, and the generated reference shows "the library's own" for it.
+- **The `native:"GoField"` tag** goes on a key of the module that owns a library field. It takes the field out of the block, so the setting has one place: `native.read_timeout` is rejected with an error naming `read_timeout`. The tag names the Go field, a path for a nested one (`native:"ConnConfig.Host"`), and several separated by commas. Put the same tag on the `Native` field itself for library fields the module sets in code, as the management server does with `native:"TLSConfig"`.
+- **`Apply(&cfg)`** sets the fields that have a key set and leaves every other field as it is. The entries of a map are added to those the struct already has. Call it before assigning the module's own keys, so that those win.
+- **Secrets.** A native key cannot carry a `secret` tag, so describe mode prints its value. Reserve a library field that holds a secret for a key of the module tagged `secret:"true"`.
+
+A module that builds several library structs declares a struct under `native` instead, with one keyed `config.Native` per part. A reserving tag then starts with the part's key:
+
+```go compile=decl imports="github.com/Vilsol/lakta/pkg/config,go.temporal.io/sdk/client,go.temporal.io/sdk/worker"
+type Config struct {
+    Target string       `koanf:"target" native:"client.HostPort"`
+    Native NativeConfig `koanf:"native"`
+}
+
+type NativeConfig struct {
+    Client config.Native[client.Options] `koanf:"client"`
+    Worker config.Native[worker.Options] `koanf:"worker"`
+}
+```
+
+Add a test that calls `config.CheckNative` with the default config:
+
+```go compile=skip
+func TestNativeTags(t *testing.T) {
+    testza.AssertNil(t, config.CheckNative(NewDefaultConfig()))
+}
+```
+
+It fails when a `native` tag names a field the library struct does not have, when `NewNative` sets a default for a reserved field, and when a block is declared outside the `native` key. A library upgrade that renames or removes a reserved field then breaks this test instead of silently reopening the field in the block.
+
+The block needs nothing else. `config.Base` loads and checks it with the rest of the config, the [generated documentation](/lakta/guides/config-docgen/) lists its keys with the library's doc comments, and its keys are never reported as reloadable. A struct bound with `config.Bind` can declare one the same way.
 
 ## Supporting several instances
 

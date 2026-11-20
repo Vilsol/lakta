@@ -29,6 +29,7 @@ use (
 	./pkg/logging/tint
 	./pkg/otel
 	./pkg/reflectcfg
+	./pkg/resilience/connect
 	./pkg/resilience/fiber
 	./pkg/resilience/grpc
 	./pkg/resilience/policy

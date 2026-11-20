@@ -17,6 +17,7 @@ A pass over every switch worth flipping before a Lakta service takes real traffi
 
 - [ ] **HTTP timeouts and body limit fit your traffic** — the Fiber module defaults to 30s read, 60s write and 120s idle timeouts and a 4 MiB body limit; adjust `read_timeout`, `write_timeout`, `idle_timeout` and `body_limit` in config ([HTTP module](/lakta/modules/http/#server-settings))
 - [ ] **gRPC keepalive matches your clients** — the server's `keepalive.min_time` must not exceed the clients' ping interval ([gRPC server](/lakta/modules/grpc-server/#keepalive))
+- [ ] **Public servers shed load** — a rate limit or bulkhead policy in `SlotLimits` (and, on gRPC, a tap handle) rejects overload before auth and handlers run ([resilience](/lakta/modules/resilience/#limiting-a-server))
 - [ ] **Readiness gates on real dependencies** — register a health check per hard dependency (database ping, downstream API) so the pod leaves rotation when they fail ([health](/lakta/modules/health/))
 
 ## Observability
@@ -33,7 +34,9 @@ A pass over every switch worth flipping before a Lakta service takes real traffi
 ## Attack surface
 
 - [ ] **Debug/actuator endpoints are disabled, authed, or absent** — pprof and config dumps do not belong on the public internet
-- [ ] **Auth middleware covers every non-public route** — verify the deny-by-default posture rather than opting individual routes in
+- [ ] **Every server module requires its auth slot** — `WithRequiredSlots(SlotAuth)` on each fiber, gRPC and Connect module (plus `SlotAuthz` where an authorizer is used) makes startup fail when the slot ends up empty, instead of serving unauthenticated ([request pipeline](/lakta/core-concepts/pipeline/#required-slots))
+- [ ] **Public procedures are an explicit list** — the auth slot denies by default; review what `WithPublic` lets through on each transport rather than opting individual routes in ([auth](/lakta/modules/auth/#public-procedures))
+- [ ] **Nothing is mounted outside the pipeline by accident** — on Connect, required slots refuse a plain `WithHandler`; anything meant to be outside is declared with `WithUnprotectedHandler` ([Connect](/lakta/modules/connect/#required-slots))
 
 ## Last
 

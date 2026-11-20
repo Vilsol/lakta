@@ -52,6 +52,20 @@ type Config struct {
 	// ClientRegistrars contains a list of functions to register typed gRPC clients with a client connection during setup.
 	ClientRegistrars []ClientRegistrar `code_only:"WithClient" koanf:"-"`
 
+	// UnaryInterceptors wrap every unary call, the first one outermost (code-only).
+	UnaryInterceptors []lakta.Constructor `code_only:"WithUnaryInterceptor" koanf:"-"`
+
+	// StreamInterceptors wrap every streaming call, the first one outermost (code-only).
+	StreamInterceptors []lakta.Constructor `code_only:"WithStreamInterceptor" koanf:"-"`
+
+	// PropagateRequestID sends the ID of the request being served
+	// (lakta.RequestID) on every outgoing call as x-request-id metadata. On by
+	// default (code-only).
+	PropagateRequestID bool `code_only:"WithRequestIDPropagation" koanf:"-"`
+
+	// ExtraDialOptions are passed to grpc.NewClient after the module's own (code-only).
+	ExtraDialOptions []grpc.DialOption `code_only:"WithDialOptions" koanf:"-"`
+
 	// clientTypes are the client types WithClient registers, for Provides().
 	clientTypes []reflect.Type
 }
@@ -94,7 +108,8 @@ func NewDefaultConfig() Config {
 			Time:    defaultKeepaliveTime,
 			Timeout: defaultKeepaliveTimeout,
 		},
-		ClientRegistrars: make([]ClientRegistrar, 0),
+		ClientRegistrars:   make([]ClientRegistrar, 0),
+		PropagateRequestID: true,
 	}
 }
 
@@ -135,6 +150,8 @@ func (c *Config) KeepaliveParams() keepalive.ClientParameters {
 }
 
 // DialOptions returns grpc.DialOption slice for creating a client connection.
+// The interceptors and the WithDialOptions extras are not among them: the
+// module builds the former from DI at Init and appends the latter last.
 func (c *Config) DialOptions() ([]grpc.DialOption, error) {
 	opts := []grpc.DialOption{
 		grpc.WithStatsHandler(otelgrpc.NewClientHandler()),
@@ -174,4 +191,40 @@ func WithClient[T any](constructor func(grpc.ClientConnInterface) T) Option {
 			lakta.ProvideValue(ctx, constructor(conn))
 		})
 	}
+}
+
+// WithUnaryInterceptor appends a unary client interceptor (code-only);
+// interceptors run in the order given, the first one outermost. interceptor is
+// either a grpc.UnaryClientInterceptor or a constructor returning one
+// (optionally with an error), whose parameters are resolved from DI at Init:
+//
+//	grpcclient.WithUnaryInterceptor(resgrpc.NewUnaryClientInterceptor("upstream"))
+func WithUnaryInterceptor(interceptor any) Option {
+	constructor := lakta.ConstructorFor[grpc.UnaryClientInterceptor]("grpcclient.WithUnaryInterceptor", interceptor)
+	return func(m *Config) { m.UnaryInterceptors = append(m.UnaryInterceptors, constructor) }
+}
+
+// WithStreamInterceptor appends a stream client interceptor (code-only). Like
+// WithUnaryInterceptor it also accepts a constructor.
+func WithStreamInterceptor(interceptor any) Option {
+	constructor := lakta.ConstructorFor[grpc.StreamClientInterceptor]("grpcclient.WithStreamInterceptor", interceptor)
+	return func(m *Config) { m.StreamInterceptors = append(m.StreamInterceptors, constructor) }
+}
+
+// WithRequestIDPropagation turns forwarding of the current request ID on or
+// off (code-only). It is on by default: a call made while serving a request
+// carries that request's ID as x-request-id metadata, replacing one the caller
+// put there, so a lakta server downstream logs the same ID. Turn it off for a
+// service outside your control that should not see internal IDs:
+//
+//	grpcclient.WithRequestIDPropagation(false)
+func WithRequestIDPropagation(enabled bool) Option {
+	return func(m *Config) { m.PropagateRequestID = enabled }
+}
+
+// WithDialOptions passes options straight to grpc.NewClient, after the
+// module's own (code-only): the escape hatch for what the module does not
+// model, such as a service config or default call options.
+func WithDialOptions(opts ...grpc.DialOption) Option {
+	return func(m *Config) { m.ExtraDialOptions = append(m.ExtraDialOptions, opts...) }
 }

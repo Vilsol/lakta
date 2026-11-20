@@ -1,4 +1,4 @@
-package grpc_test
+package valgrpc_test
 
 import (
 	validate "buf.build/gen/go/bufbuild/protovalidate/protocolbuffers/go/buf/validate"

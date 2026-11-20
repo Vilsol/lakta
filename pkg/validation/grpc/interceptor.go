@@ -1,15 +1,21 @@
-// Package grpc runs buf.build/go/protovalidate over request messages and fails
-// as a lakta *errors.AppError{Code: VALIDATION}. Import it aliased (e.g. valgrpc)
-// to avoid clashing with google.golang.org/grpc.
+// Package valgrpc runs buf.build/go/protovalidate over request messages and fails
+// as a lakta *errors.AppError{Code: VALIDATION}. The gRPC server module installs
+// it in SlotValidate by default; New returns the constructor to put it there
+// yourself, for example with a shared validator:
+//
+//	grpcserver.ReplaceSlot(grpcserver.SlotValidate, valgrpc.New(valgrpc.WithValidator(v)))
+//
+// UnaryServerInterceptor and StreamServerInterceptor are the same check for a
+// plain grpc.Server.
 //
 // This is a thin, own interceptor (NOT go-grpc-middleware's stock protovalidate
 // one): a CEL violation becomes an AppError carrying one FieldViolation per
-// violation, which the Phase 5 grpc renderer converts to codes.InvalidArgument +
+// violation, which the error boundary converts to codes.InvalidArgument +
 // errdetails.BadRequest. Routing through the single AppError path keeps the grpc
 // violation shape byte-identical to fiber's invalid_params. Field paths and
 // reasons are normalized to match the fiber transport (dotted path; reason = the
 // rule id's final segment, e.g. "string.email" -> "email").
-package grpc
+package valgrpc
 
 import (
 	"context"
@@ -22,6 +28,46 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/protobuf/proto"
 )
+
+// Interceptors is the unary and stream halves of the check. It is the same
+// type as grpcserver.Interceptors, spelled out here so this package does not
+// import the server module that imports it.
+type Interceptors = struct {
+	Unary  grpc.UnaryServerInterceptor
+	Stream grpc.StreamServerInterceptor
+}
+
+type options struct {
+	validator *Validator
+}
+
+// Option configures New.
+type Option func(*options)
+
+// WithValidator uses v instead of compiling a new validator.
+func WithValidator(v *Validator) Option {
+	return func(o *options) { o.validator = v }
+}
+
+// New returns a constructor for grpcserver.WithSlot.
+func New(opts ...Option) any {
+	var o options
+	for _, opt := range opts {
+		opt(&o)
+	}
+
+	return func() (Interceptors, error) {
+		v := o.validator
+		if v == nil {
+			var err error
+			if v, err = NewValidator(); err != nil {
+				return Interceptors{}, err
+			}
+		}
+
+		return Interceptors{Unary: UnaryServerInterceptor(v), Stream: StreamServerInterceptor(v)}, nil
+	}
+}
 
 // Validator wraps a compiled protovalidate.Validator (built once, reused per RPC).
 type Validator struct {
@@ -80,7 +126,7 @@ func StreamServerInterceptor(v *Validator) grpc.StreamServerInterceptor {
 }
 
 // validatingStream validates every received message, surfacing an AppError from
-// RecvMsg so the Phase 5 renderer maps it to InvalidArgument.
+// RecvMsg so the error boundary maps it to InvalidArgument.
 type validatingStream struct {
 	grpc.ServerStream
 

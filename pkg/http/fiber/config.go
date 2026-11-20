@@ -44,65 +44,73 @@ type Config struct {
 	HealthPath string `koanf:"health_path"`
 
 	// AppName is the application name fiber reports.
-	AppName string `koanf:"app_name"`
+	AppName string `koanf:"app_name" native:"AppName"`
 
 	// ReadTimeout bounds reading a full request including its body. Zero means
 	// no limit.
-	ReadTimeout time.Duration `koanf:"read_timeout"`
+	ReadTimeout time.Duration `koanf:"read_timeout" native:"ReadTimeout"`
 
 	// WriteTimeout bounds writing a response. Zero means no limit; streaming or
 	// long-lived endpoints may need that or a larger value.
-	WriteTimeout time.Duration `koanf:"write_timeout"`
+	WriteTimeout time.Duration `koanf:"write_timeout" native:"WriteTimeout"`
 
 	// IdleTimeout bounds the wait for the next request on a keep-alive
 	// connection. Zero uses ReadTimeout.
-	IdleTimeout time.Duration `koanf:"idle_timeout"`
+	IdleTimeout time.Duration `koanf:"idle_timeout" native:"IdleTimeout"`
+
+	// DefaultDeadline bounds how long a request may be handled, as a deadline
+	// on the request context: a handler that returns the context's error once
+	// it has passed is answered 504. Zero means no deadline. The health route
+	// is exempt. HTTP clients send no deadline of their own, so unlike the RPC
+	// transports there is no max_deadline to cap one.
+	DefaultDeadline time.Duration `koanf:"default_deadline"`
 
 	// BodyLimit is the largest request body accepted, in bytes.
-	BodyLimit int `koanf:"body_limit"`
+	BodyLimit int `koanf:"body_limit" native:"BodyLimit"`
 
 	// ReadBufferSize is the per-connection read buffer in bytes, which also
 	// caps the request line plus headers.
-	ReadBufferSize int `koanf:"read_buffer_size"`
+	ReadBufferSize int `koanf:"read_buffer_size" native:"ReadBufferSize"`
 
 	// WriteBufferSize is the per-connection write buffer in bytes.
-	WriteBufferSize int `koanf:"write_buffer_size"`
+	WriteBufferSize int `koanf:"write_buffer_size" native:"WriteBufferSize"`
 
 	// ProxyHeader names the header c.IP() reads the client address from, e.g.
 	// X-Forwarded-For. Empty uses the TCP peer address.
-	ProxyHeader string `koanf:"proxy_header"`
+	ProxyHeader string `koanf:"proxy_header" native:"ProxyHeader"`
 
 	// TrustProxy makes ProxyHeader and the X-Forwarded-* headers count only
 	// when the request comes from a proxy allowed by TrustProxyConfig.
-	TrustProxy bool `koanf:"trust_proxy"`
+	TrustProxy bool `koanf:"trust_proxy" native:"TrustProxy"`
 
 	// TrustProxyConfig lists the proxies trusted when TrustProxy is set.
-	TrustProxyConfig TrustProxyConfig `koanf:"trust_proxy_config"`
+	TrustProxyConfig TrustProxyConfig `koanf:"trust_proxy_config" native:"TrustProxyConfig"`
 
 	// EnableIPValidation makes c.IP() and c.IPs() skip values that are not IP
 	// addresses, at some cost per request.
-	EnableIPValidation bool `koanf:"enable_ip_validation"`
+	EnableIPValidation bool `koanf:"enable_ip_validation" native:"EnableIPValidation"`
 
 	// TLS configures file-path based transport security. When unset the server
 	// listens in plaintext.
 	TLS config.TLS `koanf:"tls"`
 
+	// Native sets the fiber.Config fields this Config has no key of its own
+	// for, by the snake_case name of the field. A key left unset keeps fiber's
+	// default.
+	Native config.Native[fiber.Config] `koanf:"native"`
+
 	// Defaults is the base fiber.Config for every setting this Config has no
-	// field for; the fields above always win over it.
+	// field for; the native block and the fields above win over it, and so do the
+	// error handler and struct validator of the slots unless those slots are emptied.
 	Defaults *fiber.Config `code_only:"WithDefaults" koanf:"-"`
 
 	// TLSConfig overrides TLS with an explicit *tls.Config, e.g. a SPIFFE/SPIRE
 	// source via tlsconfig.MTLSServerConfig(...). Takes precedence over TLS.
 	TLSConfig *tls.Config `code_only:"WithTLSConfig" koanf:"-"`
 
-	// ErrorHandler sets the fiber.Config-level error handler (code-only). Wire an
-	// errfiber.ErrorHandler here to render handler errors as problem+json.
-	ErrorHandler *fiber.ErrorHandler `code_only:"WithErrorHandler" koanf:"-"`
-
-	// StructValidator sets the fiber.Config-level struct validator (code-only).
-	// Wire a valfiber.New() here; ctx.Bind().Body(&dto) then auto-invokes it and a
-	// failure renders as problem+json via the ErrorHandler.
-	StructValidator fiber.StructValidator `code_only:"WithStructValidator" koanf:"-"`
+	// Slots is the request pipeline (see Slot): the built-ins plus what
+	// WithSlot and ReplaceSlot put there. It is applied before any router.
+	Slots lakta.Slots `code_only:"WithSlot" koanf:"-"`
 
 	// Routers are the router functions that register routes on the Fiber
 	// application, invoked during Init in registration order.
@@ -155,6 +163,7 @@ func NewDefaultConfig() Config {
 		BodyLimit:       fiber.DefaultBodyLimit,
 		ReadBufferSize:  fiber.DefaultReadBufferSize,
 		WriteBufferSize: fiber.DefaultWriteBufferSize,
+		Slots:           defaultSlots(),
 		Routers:         make([]lakta.Constructor, 0),
 	}
 }
@@ -198,12 +207,16 @@ func (c *Config) Validate() error {
 	return errors.Join(problems...)
 }
 
-// ToFiberConfig returns Defaults with this Config's own fields applied on top.
+// ToFiberConfig returns Defaults with the native block and then this Config's
+// own fields applied on top. The error handler and struct validator come from
+// the slots and are set by the module at Init.
 func (c *Config) ToFiberConfig() fiber.Config {
 	cfg := fiber.Config{}
 	if c.Defaults != nil {
 		cfg = *c.Defaults
 	}
+
+	c.Native.Apply(&cfg)
 
 	cfg.AppName = c.AppName
 	cfg.ReadTimeout = c.ReadTimeout
@@ -223,13 +236,6 @@ func (c *Config) ToFiberConfig() fiber.Config {
 	}
 	cfg.EnableIPValidation = c.EnableIPValidation
 
-	if c.ErrorHandler != nil {
-		cfg.ErrorHandler = *c.ErrorHandler
-	}
-	if c.StructValidator != nil {
-		cfg.StructValidator = c.StructValidator
-	}
-
 	return cfg
 }
 
@@ -242,7 +248,8 @@ func WithName(name string) Option {
 }
 
 // WithDefaults sets the base fiber.Config (code-only). Settings Config has no
-// field for are used as given. A setting that is also a Config field becomes
+// field for are used as given unless the native block of the configuration
+// sets them. A setting that is also a Config field becomes
 // that field's code default when it is set here, so configuration can still
 // override it like any other default.
 func WithDefaults(cfg fiber.Config) Option {
@@ -280,7 +287,8 @@ func seed[T comparable](dst *T, v T) {
 }
 
 // WithRouter adds a router function, invoked during Init in registration order
-// (code-only). The router takes the *fiber.App, optionally a context.Context,
+// (code-only), after the slot pipeline is in place: middleware a router adds
+// with app.Use or on a group runs inside it. The router takes the *fiber.App, optionally a context.Context,
 // and any further parameters are resolved from DI; it may return an error:
 //
 //	func(app *fiber.App)
@@ -304,17 +312,6 @@ func WithRouter(router any) Option {
 // for in-process sources such as SPIFFE/SPIRE (code-only).
 func WithTLSConfig(cfg *tls.Config) Option {
 	return func(m *Config) { m.TLSConfig = cfg }
-}
-
-// WithErrorHandler sets the fiber.Config-level error handler (code-only).
-func WithErrorHandler(h fiber.ErrorHandler) Option {
-	return func(m *Config) { m.ErrorHandler = &h }
-}
-
-// WithStructValidator sets the fiber.Config-level struct validator (code-only).
-// ctx.Bind().Body(&dto) then auto-invokes it.
-func WithStructValidator(v fiber.StructValidator) Option {
-	return func(m *Config) { m.StructValidator = v }
 }
 
 // ResolveTLS returns the effective *tls.Config: explicit TLSConfig wins,

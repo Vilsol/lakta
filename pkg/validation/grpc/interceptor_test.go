@@ -1,4 +1,4 @@
-package grpc_test
+package valgrpc_test
 
 import (
 	"context"
@@ -9,6 +9,7 @@ import (
 	"github.com/MarvinJWendt/testza"
 	pkgerrors "github.com/Vilsol/lakta/pkg/errors"
 	errgrpc "github.com/Vilsol/lakta/pkg/errors/grpc"
+	"github.com/Vilsol/lakta/pkg/lakta"
 	valgrpc "github.com/Vilsol/lakta/pkg/validation/grpc"
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc"
@@ -17,7 +18,10 @@ import (
 	"google.golang.org/protobuf/reflect/protoreflect"
 )
 
-const testMethod = "/test.Svc/Do"
+const (
+	testMethod   = "/test.Svc/Do"
+	invalidEmail = "not-an-email"
+)
 
 func newValidator(t *testing.T) *valgrpc.Validator {
 	t.Helper()
@@ -64,7 +68,7 @@ func badRequestViolations(t *testing.T, err error) map[string]string {
 func TestUnaryInvalidRendersInvalidArgument(t *testing.T) {
 	t.Parallel()
 
-	err := runUnary(t, newUser("not-an-email"))
+	err := runUnary(t, newUser(invalidEmail))
 	viols := badRequestViolations(t, err)
 	testza.AssertEqual(t, "email", viols["email"])
 }
@@ -122,7 +126,7 @@ func TestStreamInvalidReturnsAppError(t *testing.T) {
 
 	interceptor := valgrpc.StreamServerInterceptor(newValidator(t))
 	info := &grpc.StreamServerInfo{FullMethod: "/test.Svc/Stream"}
-	stream := &recvStream{email: "not-an-email"}
+	stream := &recvStream{email: invalidEmail}
 
 	handler := func(_ any, ss grpc.ServerStream) error {
 		return ss.RecvMsg(newUser(""))
@@ -153,4 +157,34 @@ func TestStreamValidReachesHandler(t *testing.T) {
 	err := interceptor(nil, stream, info, handler)
 	testza.AssertNoError(t, err)
 	testza.AssertTrue(t, reached)
+}
+
+func TestNewBuildsBothHalves(t *testing.T) {
+	t.Parallel()
+
+	for name, constructor := range map[string]any{
+		"default validator": valgrpc.New(),
+		"given validator":   valgrpc.New(valgrpc.WithValidator(newValidator(t))),
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			values, err := lakta.ConstructorFor[valgrpc.Interceptors]("test", constructor).Call(t.Context())
+			testza.AssertNoError(t, err)
+
+			pair, ok := lakta.As[valgrpc.Interceptors](values[0])
+			testza.AssertTrue(t, ok)
+
+			handler := func(_ context.Context, r any) (any, error) { return r, nil }
+			_, err = pair.Unary(t.Context(), newUser(invalidEmail), &grpc.UnaryServerInfo{FullMethod: testMethod}, handler)
+
+			var appErr *pkgerrors.AppError
+			testza.AssertTrue(t, stderrors.As(err, &appErr))
+			testza.AssertEqual(t, pkgerrors.CodeValidation, appErr.Code)
+
+			err = pair.Stream(nil, &recvStream{email: invalidEmail}, &grpc.StreamServerInfo{FullMethod: testMethod},
+				func(_ any, ss grpc.ServerStream) error { return ss.RecvMsg(newUser("")) })
+			testza.AssertTrue(t, stderrors.As(err, &appErr))
+		})
+	}
 }

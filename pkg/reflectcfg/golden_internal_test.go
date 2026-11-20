@@ -91,6 +91,8 @@ func TestFixtureSchemaEnforcesLoaderRules(t *testing.T) {
 		with(`"retry": {"attempts": 3, "backoff": "1s"}`),
 		with(`"caches": {"users": {"max_size": 10, "ttl": "5m"}}`),
 		instance(`"port": 2, "upstreams": [{"url": "http://b", "weight": 2, "tls": {"insecure": true}}]`),
+		with(`"native": {"workers": 8, "idle_timeout": "30s", "mode": 1, "queues": ["a"], "labels": {"k": "v"}, "verbose": true}`),
+		with(`"native": {"max_jobs": 10, "pool": {"min_idle": 2, "warm": false}}`),
 		`{"app": {"limits": {"max_items": 5, "burst": {"attempts": 1}}}}`,
 		// the root and the path to a bound struct stay open
 		`{"app": {"other": true}, "service": {"name": "x"}}`,
@@ -116,6 +118,12 @@ func TestFixtureSchemaEnforcesLoaderRules(t *testing.T) {
 		instance(`"port": 5, "upstreams": {"url": "http://d"}`),                    // a slice is an array
 		instance(`"port": 6, "upstreams": [{"url": "http://e", "tls": {"x": 1}}]`), // unknown key deep in a slice item
 		`{"app": {"limits": {"max_itmes": 5}}}`,                                    // unknown key in a bound struct
+		with(`"native": {"wokers": 8}`),                                            // unknown key in a native block
+		with(`"native": {"on_error": "x"}`),                                        // a function field is not a key
+		with(`"native": {"host": "x"}`),                                            // set through the config's own key
+		with(`"native": {"workers": "many"}`),                                      // wrong type in a native block
+		with(`"native": {"mode": "fast"}`),                                         // a named int is an integer
+		with(`"native": {"pool": {"dial": "x"}}`),                                  // unknown key in a nested library struct
 	}
 	for _, doc := range invalid {
 		testza.AssertNotNil(t, schema.Validate(mustJSON(t, doc)), doc)

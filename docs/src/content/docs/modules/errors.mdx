@@ -1,9 +1,9 @@
 ---
 title: Error Handling
-description: Transport-agnostic AppError substrate that renders to problem+json and gRPC status + errdetails.
+description: Transport-agnostic AppError that every transport's error boundary renders as problem+json or a status with errdetails.
 ---
 
-`pkg/errors` is a transport-agnostic error substrate. You return a single `*AppError` from a handler and it renders identically over HTTP (RFC 9457 `application/problem+json`) and gRPC (`status` + `errdetails`). The renderers live in `pkg/errors/fiber` and `pkg/errors/grpc`; import them aliased (e.g. `errfiber`, `errgrpc`) to avoid clashing with the `fiber` and `grpc` packages.
+`pkg/errors` is a transport-agnostic error substrate. You return a single `*AppError` from a handler and it renders identically over HTTP (RFC 9457 `application/problem+json`), gRPC and Connect (`status` + `errdetails`). Rendering is built in: every server module installs an error boundary in its `SlotErrorBoundary` [slot](/lakta/core-concepts/pipeline/#how-errors-are-rendered), so there is nothing to wire. The fiber and gRPC renderers live in `pkg/errors/fiber` (package `errfiber`) and `pkg/errors/grpc` (package `errgrpc`); the Connect one is part of `pkg/http/connect`.
 
 ## Returning rich errors
 
@@ -39,34 +39,100 @@ Each constructor seeds a canonical `Code` and its fixed HTTP + gRPC statuses:
 
 Builders: `WithField(field, desc)` appends a field violation (rendered as `invalid_params` / `errdetails.BadRequest`), `WithMeta(k, v)` attaches metadata (rendered as `errdetails.ErrorInfo.Metadata`), and `WithCause(err)` wraps an origin error surfaced via `Unwrap` but never sent over the wire.
 
-Any non-`AppError` returned from a handler is normalized by `FromError`: an existing `*AppError` passes through, an [oops](https://github.com/samber/oops) error maps its code (falling back to `INTERNAL`) and lifts its context into `Meta`, and anything else becomes an opaque `INTERNAL`.
+Any non-`AppError` returned from a handler is normalized by the boundary: an existing `*AppError` passes through, an error in the transport's native form (a `*fiber.Error`, a gRPC `status` error, a `*connect.Error`) keeps its status, an error a [mapper](#mapping-foreign-errors) recognises becomes the `AppError` it names, an [oops](https://github.com/samber/oops) error is classified by its `Class*` tag or its code (falling back to `INTERNAL`), and anything else becomes an opaque `INTERNAL`.
+
+## Mapping foreign errors
+
+A `Mapper` recognises an error that did not originate in the application (a driver's sentinel, a library's error type) and says which `AppError` it stands for. `NewMappers` collects them into a `*Mappers`; provide it through DI and the built-in boundary of every transport consults it before falling back to `INTERNAL`:
+
+```go compile=decl
+import (
+    "database/sql"
+    "errors"
+
+    apperrors "github.com/Vilsol/lakta/pkg/errors"
+    "github.com/Vilsol/lakta/pkg/lakta"
+)
+
+func newMappers() *apperrors.Mappers {
+    return apperrors.NewMappers(func(err error) (*apperrors.AppError, bool) {
+        if errors.Is(err, sql.ErrNoRows) {
+            return apperrors.NotFound("not found"), true
+        }
+        return nil, false
+    })
+}
+
+func run() error {
+    return lakta.NewRuntime(
+        lakta.Provide(newMappers),
+        // config, logging, the server modules...
+    ).Run()
+}
+```
+
+- Mappers are asked in the order given; the first that returns `true` wins.
+- An error that already is an `*AppError` never reaches them.
+- The mapped error keeps the original as its cause unless the mapper set one, so the log still shows where it came from.
+- The server modules take the `*Mappers` as an optional dependency: without one, nothing changes.
 
 ## HTTP rendering
 
-Wire `errfiber.ErrorHandler` into the fiber module. Every handler error then renders as `application/problem+json` (never `text/html`):
+The fiber module's default error handler renders every error as `application/problem+json` (never `text/html`):
 
-```go compile=skip
-import errfiber "github.com/Vilsol/lakta/pkg/errors/fiber"
+- an `*AppError` renders with its own code, status and message;
+- a `*fiber.Error` (a framework 404 or 405, a limiter's 429, anything from `fiber.NewError`) keeps its status and message, with the canonical code for that status;
+- anything else goes through the mappers, then becomes `INTERNAL`.
 
-fiberserver.NewModule(
-    fiberserver.WithErrorHandler(errfiber.ErrorHandler()),
+The body carries `type` (`urn:lakta:error:{code}`), `title`, `status`, `detail`, `code`, and `invalid_params`. An `INTERNAL` error renders the opaque detail `"internal error"`; the message and cause are never leaked. The `title` field is `http.StatusText` of the status.
+
+To install the handler yourself, `errfiber.New(opts...)` returns a constructor for the slot and `errfiber.WithMappers(m)` binds a `*Mappers` instead of the one from DI:
+
+```go compile=decl
+import (
+    apperrors "github.com/Vilsol/lakta/pkg/errors"
+    errfiber "github.com/Vilsol/lakta/pkg/errors/fiber"
+    fiberserver "github.com/Vilsol/lakta/pkg/http/fiber"
 )
+
+func newHTTPServer(mappers *apperrors.Mappers) *fiberserver.Module {
+    return fiberserver.NewModule(
+        fiberserver.ReplaceSlot(fiberserver.SlotErrorBoundary, errfiber.New(errfiber.WithMappers(mappers))),
+    )
+}
 ```
 
-The body carries `type` (`urn:lakta:error:{code}`), `title`, `status`, `detail`, `code`, and `invalid_params`. Raw framework errors (a `*fiber.Error` 404/405) are mapped to the equivalent `AppError` so they render identically. An `INTERNAL` error renders the opaque detail `"internal error"` — the message and cause are never leaked. The `title` field defaults to `http.StatusText`. `ErrorHandler` accepts variadic `Option` values for future customization.
+`fiberserver.WithErrorHandler(h)` replaces the slot with any ready `fiber.ErrorHandler`, and `fiberserver.ReplaceSlot(fiberserver.SlotErrorBoundary)` with no values falls back to fiber's default error handler. `errfiber.ErrorHandler(opts...)` is the plain `fiber.ErrorHandler` for an app that builds its own `fiber.Config` outside the module.
 
 ## gRPC rendering
 
-Add the interceptors to the gRPC server module. They convert a returned error into a `*status.Status` with `errdetails` attached:
+The gRPC server module's default boundary converts a returned error into a `*status.Status` with `errdetails` attached:
 
-```go compile=skip
-import errgrpc "github.com/Vilsol/lakta/pkg/errors/grpc"
+- an `*AppError` renders with its mapped gRPC code and message, plus an `errdetails.ErrorInfo` (`Reason` = the string code, `Metadata` = `Meta`). When the error has field violations, an `errdetails.BadRequest` is attached as well;
+- an error that already is a gRPC status (`status.Error`, a limiter's `ResourceExhausted`) is returned unchanged. A status wrapped in an oops error is the failure of a downstream call, not this service's answer, and is classified like any other oops error;
+- a context deadline becomes `DeadlineExceeded` and a cancellation `Canceled`;
+- anything else goes through the mappers, then becomes `INTERNAL`.
 
-grpcserver.NewModule(
-    grpcserver.WithUnaryInterceptor(errgrpc.UnaryServerInterceptor()),
-    grpcserver.WithStreamInterceptor(errgrpc.StreamServerInterceptor()),
-    grpcserver.WithService(&v1.MyService_ServiceDesc, NewServer()),
+As with HTTP, an `INTERNAL` error renders the opaque message `"internal error"`. The boundary logs each failed call once with the full error, at `ERROR` for server-class codes and `WARN` otherwise.
+
+`errgrpc.New(opts...)` returns the constructor for the slot, with `errgrpc.WithMappers(m)` to bind a `*Mappers`:
+
+```go compile=decl
+import (
+    apperrors "github.com/Vilsol/lakta/pkg/errors"
+    errgrpc "github.com/Vilsol/lakta/pkg/errors/grpc"
+    grpcserver "github.com/Vilsol/lakta/pkg/grpc/server"
 )
+
+func newGRPCServer(mappers *apperrors.Mappers) *grpcserver.Module {
+    return grpcserver.NewModule(
+        grpcserver.ReplaceSlot(grpcserver.SlotErrorBoundary, errgrpc.New(errgrpc.WithMappers(mappers))),
+    )
+}
 ```
 
-The status carries the mapped gRPC code and message, plus an `errdetails.ErrorInfo` (`Reason` = the string code, `Metadata` = `Meta`). When the error has field violations, an `errdetails.BadRequest` is attached as well. As with HTTP, an `INTERNAL` error renders the opaque message `"internal error"`.
+`errgrpc.UnaryServerInterceptor(opts...)` and `errgrpc.StreamServerInterceptor(opts...)` are the same boundary for a plain `grpc.Server` built outside the module.
+
+## Connect rendering
+
+The connect module's boundary renders the same `AppError` as a Connect error with the same `errdetails`, and passes a `*connect.Error` through with its own code and message. See [Connect: error boundary](/lakta/modules/connect/#error-boundary).

@@ -42,10 +42,10 @@ type Config struct {
 	// Anything it leaves out, which is everything when it is empty, comes from
 	// the standard PG* environment variables (PGHOST, PGUSER, PGDATABASE, ...)
 	// and then from pgx's own defaults.
-	DSN string `koanf:"dsn" secret:"true"`
+	DSN string `koanf:"dsn" native:"ConnConfig.Host,ConnConfig.Port,ConnConfig.Database,ConnConfig.User,ConnConfig.Password,ConnConfig.TLSConfig" secret:"true"`
 
 	// MaxOpenConns specifies the maximum number of open connections to the database; at least 1.
-	MaxOpenConns int32 `koanf:"max_open_conns"`
+	MaxOpenConns int32 `koanf:"max_open_conns" native:"MaxConns"`
 
 	// LogLevel is the most verbose level of pgx's own events (queries, connects)
 	// that is logged; "none" silences them and "warning" is the same as "warn".
@@ -55,22 +55,27 @@ type Config struct {
 	HealthCheck bool `koanf:"health_check"`
 
 	// MinConns is the minimum number of idle connections kept in the pool.
-	MinConns int32 `koanf:"min_conns"`
+	MinConns int32 `koanf:"min_conns" native:"MinConns"`
 
 	// MaxConnLifetime is the maximum age of a connection before it is closed.
-	MaxConnLifetime time.Duration `koanf:"max_conn_lifetime"`
+	MaxConnLifetime time.Duration `koanf:"max_conn_lifetime" native:"MaxConnLifetime"`
 
 	// MaxConnIdleTime is the maximum idle time before a connection is closed.
-	MaxConnIdleTime time.Duration `koanf:"max_conn_idle_time"`
+	MaxConnIdleTime time.Duration `koanf:"max_conn_idle_time" native:"MaxConnIdleTime"`
 
 	// HealthCheckPeriod is how often the pool checks idle connection health.
-	HealthCheckPeriod time.Duration `koanf:"health_check_period"`
+	HealthCheckPeriod time.Duration `koanf:"health_check_period" native:"HealthCheckPeriod"`
 
 	// StatementTimeout sets the per-statement timeout (Postgres statement_timeout). Zero disables it.
 	StatementTimeout time.Duration `koanf:"statement_timeout"`
 
 	// Migrations configures goose-driven schema migrations for this instance.
 	Migrations MigrationsConfig `koanf:"migrations"`
+
+	// Native sets the pgxpool.Config fields this Config has no key of its own
+	// for, by the snake_case name of the field, on top of what pgx parsed from
+	// the DSN. A key left unset keeps what the DSN or pgx decided.
+	Native config.Native[pgxpool.Config] `koanf:"native"`
 
 	// logLevelParsed stores the parsed representation of the LogLevel field.
 	logLevelParsed tracelog.LogLevel `koanf:"-"`
@@ -214,6 +219,8 @@ func (c *Config) NewPoolConfig() (*pgxpool.Config, error) {
 	if err != nil {
 		return nil, err
 	}
+
+	c.Native.Apply(poolConfig)
 
 	poolConfig.MaxConns = c.MaxOpenConns
 	poolConfig.MinConns = c.MinConns

@@ -82,10 +82,8 @@ func (m *Module) Start(ctx context.Context) error {
 		return oops.Wrapf(err, "failed to listen on %s", m.addrPort)
 	}
 
-	server := &http.Server{
-		Handler:           m.handler,
-		ReadHeaderTimeout: m.config.ReadHeaderTimeout,
-	}
+	server := m.config.HTTPServer()
+	server.Handler = m.handler
 
 	m.mu.Lock()
 	m.listener = listener

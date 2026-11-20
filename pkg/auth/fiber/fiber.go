@@ -1,17 +1,21 @@
-// Package fiber adapts the auth verifier into fiber v3 guard middleware. Import
-// it aliased (e.g. authfiber) to avoid clashing with gofiber/fiber. Every
-// failure returns a Phase 5 AppError that the fiber ErrorHandler renders as an
-// opaque RFC 9457 problem+json 401/403.
-package fiber
+// Package authfiber verifies bearer JWTs on fiber requests. New returns a
+// constructor for the fiber server module's auth slot:
+//
+//	fiberserver.WithSlot(fiberserver.SlotAuth, authfiber.New(authfiber.WithPublic(isPublic)))
+//
+// Every failure returns an AppError that the module's error boundary renders
+// as an opaque RFC 9457 problem+json 401/403. RequireScope and its siblings
+// are per-route guards for the authenticated principal.
+package authfiber
 
 import (
 	"slices"
 	"strings"
+	"sync/atomic"
 
 	"github.com/Vilsol/lakta/pkg/auth/verifier"
 	errpkg "github.com/Vilsol/lakta/pkg/errors"
 	"github.com/gofiber/fiber/v3"
-	"github.com/samber/oops"
 )
 
 const (
@@ -24,46 +28,146 @@ const (
 	forbiddenMessage = "permission denied"
 )
 
-// New extracts the bearer token, verifies it via reg, stashes the *Principal in
-// the request context and calls Next. On any failure it returns an opaque 401.
-// The instance argument is accepted for call-site symmetry; reg already binds a
-// single verifier instance. Returns an error only if reg is nil.
-func New(reg *verifier.Registry, _ string) (fiber.Handler, error) {
-	if reg == nil {
-		return nil, oops.Errorf("auth: registry must not be nil")
+type options struct {
+	registry *verifier.Registry
+	public   func(procedure string) bool
+	optional bool
+}
+
+// Option configures the middleware.
+type Option func(*options)
+
+// WithRegistry uses reg instead of the *verifier.Registry from DI.
+func WithRegistry(reg *verifier.Registry) Option {
+	return func(o *options) { o.registry = reg }
+}
+
+// WithPublic marks procedures that accept requests without a token. On fiber
+// the procedure is the method and the route pattern as registered, group
+// prefixes included: "GET /users/:id". fn is asked once per route, not per
+// request. A request that matches no route is never public, and a token that
+// is present but invalid is rejected on public routes too.
+func WithPublic(fn func(procedure string) bool) Option {
+	return func(o *options) { o.public = fn }
+}
+
+// WithOptional lets every request through: a valid token still stashes its
+// Principal, a missing or invalid one leaves the request anonymous. Guard the
+// routes that need a caller with RequireScope and its siblings.
+func WithOptional() Option {
+	return func(o *options) { o.optional = true }
+}
+
+// New returns a constructor for fiberserver.WithSlot(fiberserver.SlotAuth, ...).
+// The middleware it builds extracts the bearer token, verifies it and stashes
+// the *verifier.Principal in the request context; a missing or invalid token
+// is an opaque 401. Its *verifier.Registry parameter makes the fiber module
+// depend on the verifier, wherever the two are listed; with WithRegistry the
+// constructor takes no parameters.
+func New(opts ...Option) any {
+	var o options
+	for _, opt := range opts {
+		opt(&o)
 	}
+
+	if o.registry != nil {
+		return func() fiber.Handler { return o.middleware(o.registry) }
+	}
+
+	//nolint:gocritic // not o.middleware: dependency errors name the constructor after its function, and the closure is named after New
+	return func(reg *verifier.Registry) fiber.Handler { return o.middleware(reg) }
+}
+
+func (o options) middleware(reg *verifier.Registry) fiber.Handler {
+	routes := &publicRoutes{public: o.public}
+
 	return func(c fiber.Ctx) error {
 		token, ok := bearerToken(c)
 		if !ok {
+			if o.optional || routes.match(c) {
+				return c.Next()
+			}
 			return errpkg.Unauthenticated(unauthenticatedMessage)
 		}
+
 		p, err := reg.Verify(c.Context(), token)
 		if err != nil {
+			if o.optional {
+				return c.Next()
+			}
 			return err //nolint:wrapcheck // verifier returns a renderable AppError; must pass through unwrapped
 		}
+
 		c.SetContext(verifier.ContextWithPrincipal(c.Context(), p))
+
 		return c.Next()
-	}, nil
+	}
 }
 
-// Optional behaves like New but allows anonymous requests: a missing or invalid
-// token stashes no Principal and still calls Next; a valid token stashes it.
-func Optional(reg *verifier.Registry, _ string) (fiber.Handler, error) {
-	if reg == nil {
-		return nil, oops.Errorf("auth: registry must not be nil")
+// publicRoutes answers whether the route a request will reach is public. The
+// middleware runs before routing, so it finds that route itself: the first
+// one registered for the method whose pattern matches the path.
+type publicRoutes struct {
+	public func(procedure string) bool
+	table  atomic.Pointer[routeTable]
+}
+
+type routeTable struct {
+	handlers uint32
+	config   fiber.Config
+	byMethod map[string][]routeEntry
+}
+
+type routeEntry struct {
+	pattern string
+	public  bool
+}
+
+func (r *publicRoutes) match(c fiber.Ctx) bool {
+	if r.public == nil {
+		return false
 	}
-	return func(c fiber.Ctx) error {
-		if token, ok := bearerToken(c); ok {
-			if p, err := reg.Verify(c.Context(), token); err == nil {
-				c.SetContext(verifier.ContextWithPrincipal(c.Context(), p))
-			}
+
+	app := c.App()
+
+	// Rebuilt when routes were registered since: the handler count only grows.
+	table := r.table.Load()
+	if table == nil || table.handlers != app.HandlersCount() {
+		table = r.build(app)
+		r.table.Store(table)
+	}
+
+	for _, route := range table.byMethod[c.Method()] {
+		if fiber.RoutePatternMatch(c.Path(), route.pattern, table.config) {
+			return route.public
 		}
-		return c.Next()
-	}, nil
+	}
+
+	return false
+}
+
+func (r *publicRoutes) build(app *fiber.App) *routeTable {
+	table := &routeTable{handlers: app.HandlersCount(), config: app.Config(), byMethod: make(map[string][]routeEntry)}
+
+	anyPublic := make(map[string]bool)
+	for _, route := range app.GetRoutes(true) {
+		entry := routeEntry{pattern: route.Path, public: r.public(route.Method + " " + route.Path)}
+		table.byMethod[route.Method] = append(table.byMethod[route.Method], entry)
+		anyPublic[route.Method] = anyPublic[route.Method] || entry.public
+	}
+
+	// A method without public routes needs no matching at all.
+	for method := range table.byMethod {
+		if !anyPublic[method] {
+			delete(table.byMethod, method)
+		}
+	}
+
+	return table
 }
 
 // RequireScope guards a route: 403 when the ctx Principal lacks scope, 401 when
-// there is no Principal. Compose after New in the handler chain.
+// there is no Principal. It relies on the auth slot (New) having run first.
 func RequireScope(scope string) fiber.Handler {
 	return requirePrincipal(func(p *verifier.Principal) bool { return p.HasScope(scope) })
 }

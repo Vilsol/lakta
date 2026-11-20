@@ -1,12 +1,12 @@
 ---
 title: gRPC Server
-description: gRPC server module with middleware, health checks, and reflection support.
+description: gRPC server module with a slot-based interceptor pipeline and health checks.
 ---
 
 import ModuleConfig from '../../../components/ModuleConfig.astro';
 import ModuleCodeOnly from '../../../components/ModuleCodeOnly.astro';
 
-`pkg/grpc/server` runs a gRPC server as a `SyncModule`, pre-wired with grpc-ecosystem middleware for logging, recovery, and tracing.
+`pkg/grpc/server` runs a gRPC server as a `SyncModule`. Tracing, request IDs, access logging, error rendering, panic recovery, deadlines and request validation are built in as [pipeline slots](#interceptor-pipeline).
 
 ## Setup
 
@@ -64,17 +64,123 @@ Embed `Unimplemented*Server` to satisfy the interface for any methods you haven'
 
 Handlers receive the real request context: incoming metadata, the client's deadline, peer information and cancellation when the client goes away. It is extended with the runtime context, so the logger and DI are available from it, and it is also cancelled when the runtime context is. `lakta.Invoke[T](ctx)` works for ad-hoc lookups; prefer constructor parameters for anything a handler always needs.
 
-## Middleware
+## Interceptor pipeline
 
-The following middleware is applied automatically:
+Interceptors run in slots, the model shared by every server transport: see [Request Pipeline](/lakta/core-concepts/pipeline/) for the slots, the three options and the add-ons. This section covers what is specific to gRPC.
 
-- **Recovery** — converts panics to gRPC `INTERNAL` errors
-- **Logging** — structured request/response logging via slox
-- **OpenTelemetry** — trace propagation (when otel is enabled)
+```go compile imports="github.com/Vilsol/lakta/pkg/auth/grpc,github.com/Vilsol/lakta/pkg/grpc/server,github.com/Vilsol/lakta/pkg/resilience/grpc"
+grpcserver.NewModule(
+    grpcserver.WithSlot(grpcserver.SlotLimits, resgrpc.New("api")),
+    grpcserver.WithSlot(grpcserver.SlotAuth, authgrpc.New()),
+    grpcserver.WithRequiredSlots(grpcserver.SlotAuth),
+)
+```
+
+Built-in defaults:
+
+| Slot | Default |
+|---|---|
+| `SlotTelemetry` | the otelgrpc server stats handler |
+| `SlotRequestID` | takes the request ID from the `x-request-id` metadata when it is a UUID or ULID, otherwise generates a ULID |
+| `SlotAccessLog` | one log line per finished call with `procedure`, `code` and `duration_ms`, through the context logger |
+| `SlotErrorBoundary` | `errgrpc`: renders errors from further in as a gRPC status with `errdetails` ([errors](/lakta/modules/errors/#grpc-rendering)) |
+| `SlotRecovery` | turns a panic into an opaque `INTERNAL` error and logs the panic value |
+| `SlotDeadline` | applies `default_deadline` and `max_deadline` to unary calls; both are off by default |
+| `SlotValidate` | `valgrpc`: protovalidate over request messages ([validation](/lakta/modules/validation/#grpc)) |
+
+The request context is joined with the runtime context before the first slot, so every interceptor can log and resolve DI from it. The module also recovers a panic that escapes `SlotRecovery` (one raised in an outer slot, or after the slot was emptied) and answers with an error status, so a panic never takes the process down.
+
+### Request ID
+
+Handlers read the ID with `lakta.RequestID(ctx)`, and every line logged through the context logger carries it as `request_id`. The client gets it back as `x-request-id` in the response headers, on failed calls too. The key is exported as `grpcserver.RequestIDMetadataKey`. An inbound value that is not a UUID or ULID is replaced, so nothing a caller sends ends up in the logs unchecked.
+
+### Deadlines
+
+```yaml
+modules:
+  grpc:
+    server:
+      default:
+        default_deadline: 30s # for unary calls whose client sent no deadline; 0 leaves them without one
+        max_deadline: 2m      # caps a longer client deadline on unary calls; 0 means no cap
+```
+
+Both default to `0`. Streams are left alone: they are long-lived by design and bounded by the client. The handler's context ends at the deadline, and a handler that returns the context's error reaches the client as `DEADLINE_EXCEEDED`.
+
+### Entries are unary and stream pairs
+
+A gRPC server has separate interceptor chains for unary and streaming RPCs. A slot entry is the pair for one concern, `grpcserver.Interceptors`, so neither kind of RPC is left out by accident:
+
+```go compile=decl
+import (
+    "context"
+
+    "google.golang.org/grpc"
+
+    grpcserver "github.com/Vilsol/lakta/pkg/grpc/server"
+)
+
+type Rules struct{}
+
+func (r *Rules) Unary(ctx context.Context, req any, info *grpc.UnaryServerInfo, next grpc.UnaryHandler) (any, error) {
+    // decide on info.FullMethod
+    return next(ctx, req)
+}
+
+func (r *Rules) Stream(srv any, ss grpc.ServerStream, info *grpc.StreamServerInfo, next grpc.StreamHandler) error {
+    // decide on info.FullMethod
+    return next(srv, ss)
+}
+
+func newServer() *grpcserver.Module {
+    return grpcserver.NewModule(
+        grpcserver.WithSlot(grpcserver.SlotAuthz, func(rules *Rules) grpcserver.Interceptors {
+            return grpcserver.Interceptors{Unary: rules.Unary, Stream: rules.Stream}
+        }),
+    )
+}
+```
+
+`WithSlot` and `ReplaceSlot` accept:
+
+- a `grpcserver.Interceptors` pair. Any struct with the same two fields converts, so an add-on does not have to import this package;
+- a `grpc.UnaryServerInterceptor` or a `grpc.StreamServerInterceptor` alone. The other kind of RPC is then untouched by the entry;
+- for `SlotTelemetry`, a `stats.Handler`;
+- a constructor returning one of those, with its parameters resolved from DI.
+
+An entry in `SlotAuth` or `SlotAuthz` that covers only one kind of RPC fails `Init`, because the other kind would reach the handler unchecked. Give it both halves as a pair.
+
+`WithUnaryInterceptor` and `WithStreamInterceptor` append to `SlotUser`, the innermost slot. They are shorthand for dropping in a third-party interceptor. Both accept a constructor too.
+
+### Telemetry is a stats handler
+
+OpenTelemetry instruments gRPC through a `stats.Handler`, not an interceptor. It observes the whole RPC from the transport, outside every interceptor. `SlotTelemetry` is the only slot that accepts one. `grpcserver.ReplaceSlot(grpcserver.SlotTelemetry)` turns the instrumentation off; with a value it installs your own handler.
+
+### Required slots
+
+`WithRequiredSlots` fails `Init` unless each listed slot covers both unary and streaming RPCs. A slot that holds only a unary interceptor does not count as filled.
+
+### Server options and tap handle
+
+`WithServerOptions` passes `grpc.ServerOption` values to `grpc.NewServer` after the module's own. It is the escape hatch for what the module does not model, such as message size limits. The module has no [`native` block](/lakta/core-concepts/configuration/#the-native-block): grpc-go is configured through `grpc.ServerOption` functions, not a struct, so there are no fields for configuration to name. Interceptors belong in slots: one installed here with `grpc.UnaryInterceptor` runs before the request context is joined with the runtime context.
+
+`WithTapHandle` adds a `tap.ServerInHandle`, or a constructor of one. A tap handle sees every request before its message is read, which makes it the cheapest place to shed load.
+
+```go compile imports="github.com/Vilsol/lakta/pkg/grpc/server,github.com/Vilsol/lakta/pkg/resilience/grpc,google.golang.org/grpc"
+grpcserver.NewModule(
+    grpcserver.WithTapHandle(resgrpc.NewServerInHandle("api")),
+    grpcserver.WithServerOptions(grpc.MaxRecvMsgSize(8<<20)),
+)
+```
+
+- Several tap handles run in the order given. grpc-go accepts one per server and the module chains them, so do not also pass `grpc.InTapHandle` to `WithServerOptions`.
+- A tap handle runs outside the slot pipeline. Its rejection is not logged or rendered by any slot, so it must return a gRPC status error.
 
 ## Health service
 
 With `health_check` enabled the server registers the standard `grpc.health.v1.Health` service. The module takes `*health.Health` as an optional dependency at `Init`: `Check` reports `SERVING` while that registry's checks pass. Without a health module in the runtime it reports `NOT_SERVING`.
+
+Calls to this built-in health service bypass the limits, deadline, auth and authz slots, so a probe is never shed, timed out or asked for credentials. The default access log leaves them out as well, because probes arrive every few seconds; telemetry still records them. A health service the application registers itself with `WithService` gets no such exemption.
 
 ## Keepalive
 

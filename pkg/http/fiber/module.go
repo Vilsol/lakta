@@ -6,15 +6,14 @@ import (
 	"log/slog"
 	"net"
 	"net/netip"
+	"runtime/debug"
 	"sync"
 
 	"github.com/Vilsol/lakta/pkg/config"
 	"github.com/Vilsol/lakta/pkg/lakta"
 	"github.com/Vilsol/slox"
-	otelfiber "github.com/gofiber/contrib/v3/otel"
 	"github.com/gofiber/fiber/v3"
 	"github.com/gofiber/fiber/v3/middleware/adaptor"
-	"github.com/gofiber/fiber/v3/middleware/recover"
 	"github.com/hellofresh/health-go/v5"
 	"github.com/samber/oops"
 	"golang.org/x/sync/errgroup"
@@ -30,7 +29,6 @@ type Module struct {
 	server   *fiber.App
 	addrPort netip.AddrPort
 	routes   *RoutesRegistry
-	health   *health.Health
 
 	mu       sync.Mutex
 	listener net.Listener
@@ -44,37 +42,66 @@ func NewModule(options ...Option) *Module {
 	return m
 }
 
-// Constructors returns the routers, whose parameters the runtime resolves
-// before Init.
-func (m *Module) Constructors() []lakta.Constructor { return m.config.Routers }
+// Constructors returns the slot constructors and the routers, whose parameters
+// the runtime resolves before Init.
+func (m *Module) Constructors() []lakta.Constructor {
+	return append(m.config.Slots.Constructors(), m.config.Routers...)
+}
 
-// Init creates the Fiber app and registers middleware and routes. The first
-// fiber instance to init provides the shared *RoutesRegistry; later instances
-// return nil and join it.
+// Init creates the Fiber app, applies the slot pipeline and then lets the
+// routers register routes. The first fiber instance to init provides the
+// shared *RoutesRegistry; later instances return nil and join it.
 func (m *Module) Init(ctx context.Context, h lakta.Optional[*health.Health]) (*RoutesRegistry, error) {
-	app := fiber.New(m.config.ToFiberConfig())
+	pipe, err := m.config.buildPipeline(ctx)
+	if err != nil {
+		return nil, oops.Wrapf(err, "failed to build request pipeline")
+	}
+
+	fiberConfig := m.config.ToFiberConfig()
+	if pipe.errorHandler != nil {
+		fiberConfig.ErrorHandler = pipe.errorHandler
+	}
+	if pipe.structValidator != nil {
+		fiberConfig.StructValidator = pipe.structValidator
+	}
+	fiberConfig.ErrorHandler = atBoundary(fiberConfig.ErrorHandler)
+
+	app := fiber.New(fiberConfig)
 
 	app.Hooks().OnPreStartupMessage(func(msgData *fiber.PreStartupMessageData) error {
 		msgData.PreventDefault = true
 		return nil
 	})
 
-	app.Use(recover.New(recover.Config{
-		EnableStackTrace: true,
-	}))
-
-	app.Use(otelfiber.Middleware())
-
+	// Not a slot: every slot and handler relies on the joined context.
 	app.Use(m.joinRuntimeContext)
 
+	for _, handler := range pipe.outer {
+		app.Use(handler)
+	}
+
+	// Registered ahead of the limits, deadline and auth slots and of every
+	// router, so a probe is never shed, timed out, asked for credentials or
+	// shadowed by a catch-all route.
+	if m.config.HealthPath != "" {
+		instance, ok := h.Get()
+		if !ok {
+			return nil, oops.Errorf("failed to get health instance: health_path is set but no *health.Health is provided")
+		}
+		app.Get(m.config.HealthPath, unlogged(adaptor.HTTPHandlerFunc(instance.HandlerFunc)))
+	}
+
+	for _, handler := range pipe.inner {
+		app.Use(handler)
+	}
+
 	for _, router := range m.config.Routers {
-		if _, err := router.Call(ctx, app); err != nil {
+		if _, err = router.Call(ctx, app); err != nil {
 			return nil, oops.Wrapf(err, "failed to register routes")
 		}
 	}
 
 	m.server = app
-	m.health, _ = h.Get()
 
 	addrPort, err := m.config.AddrPort()
 	if err != nil {
@@ -95,9 +122,11 @@ func (m *Module) Init(ctx context.Context, h lakta.Optional[*health.Health]) (*R
 }
 
 // joinRuntimeContext extends the request context with the runtime one, so DI
-// and the logger resolve from c.Context() without dropping request-scoped
-// values set by earlier middleware.
-func (m *Module) joinRuntimeContext(c fiber.Ctx) error {
+// and the logger resolve from c.Context() in every slot and handler. It is
+// also the last line of defence against a panic: SlotRecovery sits inside the
+// outer slots and can be replaced, and fasthttp does not recover, so a panic
+// that escapes it would take the whole process down.
+func (m *Module) joinRuntimeContext(c fiber.Ctx) (err error) {
 	ctx, release := lakta.JoinContext(m.RuntimeCtx(), c.Context())
 	c.SetContext(ctx)
 
@@ -107,6 +136,12 @@ func (m *Module) joinRuntimeContext(c fiber.Ctx) error {
 	defer func() {
 		c.SetContext(context.WithoutCancel(ctx))
 		release()
+
+		if p := recover(); p != nil {
+			slox.Error(ctx, "recovered from panic outside the recovery slot",
+				slog.Any("panic", p), slog.String("stack", string(debug.Stack())))
+			err = fiber.ErrInternalServerError
+		}
 	}()
 
 	return c.Next() //nolint:wrapcheck // handler errors must reach fiber's error handler unchanged
@@ -114,13 +149,6 @@ func (m *Module) joinRuntimeContext(c fiber.Ctx) error {
 
 // Start begins listening and serving HTTP requests.
 func (m *Module) Start(ctx context.Context) error {
-	if m.config.HealthPath != "" {
-		if m.health == nil {
-			return oops.Errorf("failed to get health instance: health_path is set but no *health.Health is provided")
-		}
-		m.server.Get(m.config.HealthPath, adaptor.HTTPHandlerFunc(m.health.HandlerFunc))
-	}
-
 	// Routes are fully registered by now; publish this instance's snapshot to
 	// the shared registry so consumers can aggregate across all fiber instances.
 	if m.routes != nil {

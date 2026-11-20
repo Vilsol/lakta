@@ -1,4 +1,4 @@
-package fiber_test
+package valfiber_test
 
 import (
 	stderrors "errors"

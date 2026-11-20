@@ -213,6 +213,89 @@ config sections no module reads: modules.grpc.servre (this service reads: server
 
 The check covers the levels above each path something in the service reads. With a server at `modules.grpc.server.default` those are the other keys under `modules`, under `modules.grpc` and under `modules.grpc.server`. Top-level keys are never reported, so a block of your own next to `modules` is left alone.
 
+## The native block
+
+A module that wraps a library configured through a struct has one more block in its configuration, always named `native`. Its keys are the fields of the library's own config struct, so a library setting the module declares no key for can be set from a config file or an environment variable, without Go code:
+
+```yaml
+modules:
+  http:
+    fiber:
+      default:
+        port: 8080                  # the module's own keys
+        read_timeout: 30s
+        native:                     # fiber.Config
+          stream_request_body: true
+          case_sensitive: true
+```
+
+```
+LAKTA_MODULES__HTTP__FIBER__DEFAULT__NATIVE__STREAM_REQUEST_BODY=true
+```
+
+### Keys
+
+A key is the snake_case form of an exported Go field name of the library struct: `StreamRequestBody` is `stream_request_body`, and an acronym is one word, so `HTTP2` is `http2` and `SSLNegotiation` is `ssl_negotiation`. A nested struct is a nested block, as in `native.http2.max_concurrent_streams` on the Connect server. The fields of an embedded struct are keys of the struct that embeds it.
+
+Only plain data is a key: booleans, numbers, strings and durations, lists and string-keyed maps of those, and nested structs made of them. Functions, interfaces and channels have no key and are still set in code, through the module's options.
+
+The generated reference on each module page lists the keys of the block with the library's own field documentation.
+
+### Checks
+
+The block is loaded as strictly as the module's own keys. A key the library struct has no plain-data field for is an [unknown key](#unknown-keys):
+
+```
+unknown config key modules.http.fiber.default.native.stream_request_bdy (did you mean "stream_request_body"?)
+```
+
+A value is converted to the field's type the way any other key is (`30s`, or `"true"` and `"8080"` from an environment variable). One that cannot be converted is an error naming the full key:
+
+```
+key modules.http.fiber.default.native.concurrency must be of type int, got "many"
+```
+
+Every setting has one place. A library field the module has a key of its own for (fiber's `ReadTimeout`, set by `read_timeout`) is not a key of the block, and setting it there is an error that names the key to use:
+
+```
+key modules.http.fiber.default.native.read_timeout cannot be set in the native block: use modules.http.fiber.default.read_timeout
+```
+
+A field the module sets itself in code is rejected the same way:
+
+```
+key modules.http.management.default.native.tls_config cannot be set: the module sets that field itself
+```
+
+### Precedence and defaults
+
+Within a module, lowest first:
+
+```
+the library's defaults and code escape hatches  <  the native block  <  the module's own keys
+```
+
+A code escape hatch is an option that hands the module a ready library struct, such as `fiberserver.WithDefaults`. A native key that is not set changes nothing: the field keeps what the escape hatch set, or the library's default.
+
+Most native keys have no default of lakta's, because the library decides. The generated reference shows "default: the library's own" for those, and a value where the module does choose one (tint's `add_source`). [Describe mode](#describe-mode) lists only the native keys that are set.
+
+Nothing under `native` is [reloadable](#reloadable-settings): a change takes effect after a restart.
+
+### Modules with a native block
+
+| Module | Block | Library struct |
+|--------|-------|----------------|
+| [Fiber HTTP](/lakta/modules/http/#native-settings) | `native` | `fiber.Config` |
+| [Connect](/lakta/modules/connect/#native-settings) | `native` | `http.Server` |
+| [Management server](/lakta/modules/management/#native-settings) | `native` | `http.Server` |
+| [pgx](/lakta/modules/database/#native-settings) | `native` | `pgxpool.Config` |
+| [Temporal](/lakta/modules/temporal/#native-settings) | `native.client`, `native.worker` | `client.Options`, `worker.Options` |
+| [tint](/lakta/modules/logging/#native-settings) | `native` | `tint.Options` |
+
+A module that builds several library structs names each part, as Temporal does.
+
+The gRPC server, the gRPC client and OpenTelemetry have no `native` block. Their libraries are configured through functional options, which have no fields to name, so lakta declares their settings as keys of its own and the rest is passed in code (`grpcserver.WithServerOptions`, `grpcclient.WithDialOptions`). The scheduler has none for the same reason. The memory cache has none either: a cache is described by the module's own per-cache keys.
+
 ## Binding structs with config.Bind
 
 `config.Bind[T]` is the high-level API for wiring config into typed structs with automatic hot-reload. Add it as a module in the runtime:
@@ -432,6 +515,7 @@ h.Notifier().FireReload(newK)
 | Read bound value | `config.Get[T](ctx)` |
 | React to reload | `config.GetBinding[T](ctx).OnChange(fn)` |
 | Validate on load | `required` / `enum` tags, `Validate() error` on the struct |
+| Set a library field the module has no key for | The module's [`native` block](#the-native-block) |
 | Fail on sections nothing reads | `config.WithStrict()` |
 | Generate module path | `config.ModulePath(category, type, instance)` |
 | Raw koanf access | Take `*koanf.Koanf` as a constructor parameter, or `lakta.Invoke[*koanf.Koanf](ctx)` |

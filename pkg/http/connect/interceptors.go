@@ -5,12 +5,10 @@ import (
 	stderrors "errors"
 	"log/slog"
 	"strings"
-	"sync"
 	"time"
 
 	"buf.build/go/protovalidate"
 	"connectrpc.com/connect"
-	"connectrpc.com/otelconnect"
 	apperrors "github.com/Vilsol/lakta/pkg/errors"
 	"github.com/Vilsol/slox"
 	"github.com/samber/oops"
@@ -19,18 +17,6 @@ import (
 )
 
 const internalMessage = "internal error"
-
-// otelInterceptor builds the otelconnect tracing/metrics interceptor. Remote
-// span contexts are trusted: callers are authenticated peers, so their traces
-// continue rather than start new roots. It only errors on invalid options; a
-// nil result degrades gracefully.
-func otelInterceptor() connect.Interceptor { //nolint:ireturn // connect.Interceptor is the library's composition unit
-	oi, err := otelconnect.NewInterceptor(otelconnect.WithTrustRemote())
-	if err != nil {
-		return nil
-	}
-	return oi
-}
 
 // handlerInterceptor adapts a pair of server-side wrappers to connect.Interceptor;
 // client streams pass through untouched (server chain only).
@@ -118,28 +104,18 @@ func (recoveryInterceptor) WrapStreamingHandler(next connect.StreamingHandlerFun
 	}
 }
 
-// newValidationInterceptor runs protovalidate over every request message, unary
-// and streamed, mirroring pkg/validation/grpc: a CEL violation becomes an
-// AppError{VALIDATION} with one FieldViolation per violation, which the error
-// boundary renders to CodeInvalidArgument + errdetails.BadRequest.
-func newValidationInterceptor() connect.Interceptor { //nolint:ireturn // connect.Interceptor is the library's composition unit
-	var (
-		once      sync.Once
-		validator protovalidate.Validator
-		buildErr  error
-	)
-	get := func() (protovalidate.Validator, error) {
-		once.Do(func() {
-			validator, buildErr = protovalidate.New()
-			buildErr = oops.Wrapf(buildErr, "failed to compile protovalidate validator")
-		})
-		return validator, buildErr
-	}
-
+// NewValidation is the built-in of SlotValidate with the validator of your
+// choice: it runs validator over every request message, unary and streamed,
+// mirroring pkg/validation/grpc. A violation becomes an AppError{VALIDATION}
+// with one FieldViolation per violation, which the error boundary renders to
+// CodeInvalidArgument + errdetails.BadRequest.
+//
+//	connect.ReplaceSlot(connect.SlotValidate, connect.NewValidation(validator))
+func NewValidation(validator protovalidate.Validator) connect.Interceptor { //nolint:ireturn // connect.Interceptor is the library's composition unit
 	return handlerInterceptor{
 		unary: func(next connect.UnaryFunc) connect.UnaryFunc {
 			return func(ctx context.Context, req connect.AnyRequest) (connect.AnyResponse, error) {
-				if err := validateMessage(get, req.Any()); err != nil {
+				if err := validateMessage(validator, req.Any()); err != nil {
 					return nil, err
 				}
 				return next(ctx, req)
@@ -147,7 +123,7 @@ func newValidationInterceptor() connect.Interceptor { //nolint:ireturn // connec
 		},
 		stream: func(next connect.StreamingHandlerFunc) connect.StreamingHandlerFunc {
 			return func(ctx context.Context, conn connect.StreamingHandlerConn) error {
-				return next(ctx, &validatingConn{StreamingHandlerConn: conn, get: get})
+				return next(ctx, &validatingConn{StreamingHandlerConn: conn, validator: validator})
 			}
 		},
 	}
@@ -157,28 +133,23 @@ func newValidationInterceptor() connect.Interceptor { //nolint:ireturn // connec
 type validatingConn struct {
 	connect.StreamingHandlerConn
 
-	get func() (protovalidate.Validator, error)
+	validator protovalidate.Validator
 }
 
 func (c *validatingConn) Receive(msg any) error {
 	if err := c.StreamingHandlerConn.Receive(msg); err != nil {
 		return err //nolint:wrapcheck // io.EOF must reach the handler unwrapped
 	}
-	return validateMessage(c.get, msg)
+	return validateMessage(c.validator, msg)
 }
 
 // validateMessage runs protovalidate over a request message. A non-proto request
 // is skipped; a *protovalidate.ValidationError becomes an AppError{VALIDATION};
-// any other error (runtime/compilation) becomes errors.Internal.
-func validateMessage(get func() (protovalidate.Validator, error), msg any) error {
+// any other error (a rule that fails at runtime) becomes errors.Internal.
+func validateMessage(v protovalidate.Validator, msg any) error {
 	pm, ok := msg.(proto.Message)
 	if !ok {
 		return nil
-	}
-
-	v, err := get()
-	if err != nil {
-		return apperrors.Internal("validation error").WithCause(err)
 	}
 
 	verr := v.Validate(pm)

@@ -56,13 +56,17 @@ func (behaviorServer) Echo(ctx context.Context, req *connect.Request[testv1.Echo
 	switch req.Msg.GetMessage() {
 	case "panic":
 		panic("secret-panic-value")
+	case "native":
+		return nil, connect.NewError(connect.CodeFailedPrecondition, stderrors.New("not ready yet"))
+	case "foreign":
+		return nil, foreignError{}
 	case "notfound":
 		return nil, oops.In("note").Code("NOTE_NOT_FOUND").Tags(apperrors.ClassNotFound).
 			With("email", "jane@example.com").Public("note not found").Errorf("lookup jane@example.com")
 	case "injector":
 		return connect.NewResponse(&testv1.EchoResponse{Message: strconv.FormatBool(lakta.HasInjector(ctx))}), nil
 	case "reqid":
-		return connect.NewResponse(&testv1.EchoResponse{Message: connectmod.RequestID(ctx)}), nil
+		return connect.NewResponse(&testv1.EchoResponse{Message: lakta.RequestID(ctx)}), nil
 	case "deadline":
 		deadline, ok := ctx.Deadline()
 		if !ok {
@@ -213,7 +217,9 @@ func TestSlots_FactoryErrorFailsInit(t *testing.T) {
 			return nil, stderrors.New("no rules")
 		}),
 	)
-	testza.AssertNotNil(t, lakta.NewRuntime(m).RunContext(t.Context()))
+	err := lakta.NewRuntime(m).RunContext(t.Context())
+	testza.AssertNotNil(t, err)
+	testza.AssertContains(t, err.Error(), "failed to build authz slot")
 }
 
 func rejectAllSlot() connectmod.InterceptorFactory {
@@ -238,7 +244,7 @@ func TestRequiredSlots_EmptySlotFailsInit(t *testing.T) {
 
 	err := runInit(t, connectmod.WithRequiredSlots(connectmod.SlotAuthz), connectmod.WithService(echoService))
 	testza.AssertNotNil(t, err)
-	testza.AssertContains(t, err.Error(), "required")
+	testza.AssertContains(t, err.Error(), "required pipeline slots are empty: authz")
 }
 
 func TestRequiredSlots_NilInterceptorFailsInit(t *testing.T) {
@@ -440,7 +446,7 @@ func TestBoundary_RecordsErrorOnSpan(t *testing.T) {
 
 	recorder := tracetest.NewSpanRecorder()
 	tp := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(recorder))
-	base, _ := startBehavior(t, connectmod.WithSlot(connectmod.SlotOtel, func(context.Context) (connect.Interceptor, error) {
+	base, _ := startBehavior(t, connectmod.ReplaceSlot(connectmod.SlotTelemetry, func(context.Context) (connect.Interceptor, error) {
 		return otelconnect.NewInterceptor(otelconnect.WithTracerProvider(tp))
 	}))
 

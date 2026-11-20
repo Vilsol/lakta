@@ -1,4 +1,4 @@
-package grpc_test
+package valgrpc_test
 
 import (
 	"context"
@@ -30,13 +30,13 @@ func asAppError(t *testing.T, err error) *pkgerrors.AppError {
 func TestCrossTransportConsistency(t *testing.T) {
 	t.Parallel()
 
-	fiberErr := valfiber.New().Validate(&emailDTO{Email: "not-an-email"})
+	fiberErr := valfiber.New().Validate(&emailDTO{Email: invalidEmail})
 	fiberApp := asAppError(t, fiberErr)
 
 	inner := valgrpc.UnaryServerInterceptor(newValidator(t))
 	info := &grpc.UnaryServerInfo{FullMethod: testMethod}
 	handler := func(_ context.Context, r any) (any, error) { return r, nil }
-	_, grpcErr := inner(context.Background(), newUser("not-an-email"), info, handler)
+	_, grpcErr := inner(context.Background(), newUser(invalidEmail), info, handler)
 	grpcApp := asAppError(t, grpcErr)
 
 	testza.AssertEqual(t, pkgerrors.CodeValidation, fiberApp.Code)

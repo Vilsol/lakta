@@ -128,6 +128,7 @@ The tree is nested the way the keys are written in YAML:
 - **Defaults** come from the value passed with the entry. A scalar always renders, zero included (`false`, `0`, `0s`), so "defaults to zero" is told apart from "has no default"; a required key at its zero value has none. Slices and maps of plain scalars render as JSON.
 - **Secrets** (`secret:"true"`) are marked `secret: true`.
 - **Reloadable settings** (`reload:"true"`) are marked `reloadable: true`. A tag on a block, map or slice covers every key under it. See [Reloadable settings](/lakta/core-concepts/configuration/#reloadable-settings).
+- **Native blocks** (a `config.Native[T]` field, see [Exposing a library's config struct](/lakta/guides/custom-module/#exposing-a-librarys-config-struct)) are marked `native: true`, with `type` naming the library struct. Their keys are the plain-data fields of that struct, without the ones the config reserves, described by the library's own doc comments. A key has a `default` only where `NewDefaultConfig` sets one; any other is left to the library. None is marked reloadable.
 - **Code-only options** are listed under `codeOnly` with the option name, what it takes, and its doc comment — and are excluded from the schema.
 
 An entry at a non-module path has no `category` or `type`:

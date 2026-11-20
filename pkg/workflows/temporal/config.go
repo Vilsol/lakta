@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"reflect"
+	"strings"
 	"time"
 
 	"github.com/Vilsol/lakta/pkg/config"
@@ -29,14 +30,14 @@ type Config struct {
 	Name string `koanf:"-"`
 
 	// Target specifies the Temporal server's target address for client connections.
-	Target string `koanf:"target"`
+	Target string `koanf:"target" native:"client.HostPort"`
 
 	// TaskQueue specifies the Temporal task queue name for workflow and activity
 	// execution. Needed only while the worker is enabled.
 	TaskQueue string `koanf:"task_queue"`
 
 	// Namespace defines the Temporal namespace to be used for client and worker operations.
-	Namespace string `koanf:"namespace"`
+	Namespace string `koanf:"namespace" native:"client.Namespace"`
 
 	// Insecure indicates whether transport credentials should be bypassed, enabling an insecure connection.
 	Insecure bool `koanf:"insecure"`
@@ -53,8 +54,24 @@ type Config struct {
 	// start, and it connects only if something uses it.
 	Enabled bool `koanf:"enabled"`
 
+	// Native sets the Temporal SDK settings this Config has no key of its own for.
+	Native NativeConfig `koanf:"native"`
+
 	healthInterval time.Duration
 	backoff        time.Duration
+}
+
+// NativeConfig holds one native block per Temporal SDK struct the module builds.
+type NativeConfig struct {
+	// Client sets the client.Options fields Config has no key of its own for,
+	// by the snake_case name of the field. A key left unset keeps the SDK's
+	// default.
+	Client config.Native[client.Options] `koanf:"client" type:"client.Options"`
+
+	// Worker sets the worker.Options fields Config has no key of its own for,
+	// by the snake_case name of the field. A key left unset keeps the SDK's
+	// default.
+	Worker config.Native[worker.Options] `koanf:"worker" type:"worker.Options"`
 }
 
 // NewDefaultConfig returns default configuration
@@ -81,7 +98,38 @@ func (c *Config) Validate() error {
 	if c.Enabled && c.TaskQueue == "" {
 		return oops.Errorf("task_queue is required while the worker is enabled")
 	}
+
+	// Both describe the connection's transport security; with both set, which
+	// one the SDK ends up using is not something a reader of the config can tell.
+	if (c.Insecure || c.Credentials != nil) && nativeSets(c.Native.Client.Values(), "connection_options", "tls") {
+		return oops.Errorf("insecure (or code-set credentials) and native.client.connection_options.tls both configure TLS: set only one")
+	}
+
 	return nil
+}
+
+// nativeSets reports whether the native values set anything at or under path,
+// whether they arrive nested or as dotted keys.
+func nativeSets(values map[string]any, path ...string) bool {
+	dotted := strings.Join(path, ".")
+	for key := range values {
+		if key == dotted || strings.HasPrefix(key, dotted+".") {
+			return true
+		}
+	}
+
+	var current any = values
+	for _, segment := range path {
+		next, ok := current.(map[string]any)
+		if !ok {
+			return false
+		}
+		if current, ok = next[segment]; !ok {
+			return false
+		}
+	}
+
+	return true
 }
 
 // GetCredentials returns the transport credentials, applying Insecure if set.
@@ -106,25 +154,31 @@ func (c *Config) DialOptions() []grpc.DialOption {
 	return opts
 }
 
-// ClientOptions returns temporal client.Options with config values applied.
+// ClientOptions returns temporal client.Options: the native client block with
+// this Config's own values applied on top.
 func (c *Config) ClientOptions(logger log.Logger, interceptors []interceptor.ClientInterceptor) client.Options {
-	return client.Options{
-		HostPort:     c.Target,
-		Namespace:    c.Namespace,
-		Logger:       logger,
-		Interceptors: interceptors,
-		ConnectionOptions: client.ConnectionOptions{
-			DialOptions: c.DialOptions(),
-		},
-	}
+	var opts client.Options
+	c.Native.Client.Apply(&opts)
+
+	opts.HostPort = c.Target
+	opts.Namespace = c.Namespace
+	opts.Logger = logger
+	opts.Interceptors = interceptors
+	opts.ConnectionOptions.DialOptions = c.DialOptions()
+
+	return opts
 }
 
-// WorkerOptions returns temporal worker.Options with config values applied.
+// WorkerOptions returns temporal worker.Options: the native worker block with
+// this Config's own values applied on top.
 func (c *Config) WorkerOptions(ctx context.Context, interceptors []interceptor.WorkerInterceptor) worker.Options {
-	return worker.Options{
-		BackgroundActivityContext: ctx,
-		Interceptors:              interceptors,
-	}
+	var opts worker.Options
+	c.Native.Worker.Apply(&opts)
+
+	opts.BackgroundActivityContext = ctx
+	opts.Interceptors = interceptors
+
+	return opts
 }
 
 // Option configures the Module.

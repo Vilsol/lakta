@@ -43,28 +43,37 @@ Here `connect` is `github.com/Vilsol/lakta/pkg/http/connect` and `connectrpc` is
 
 For a handler that already carries its own options, use `WithHandler(path, handler)`. `handler` is an `http.Handler`, or a constructor function whose parameters are resolved from DI and whose first result is the `http.Handler`. The shared interceptor chain is **not** applied to handlers registered this way — the handler is mounted as-is.
 
+`WithUnprotectedHandler(path, handler)` mounts a handler the same way and declares that it is meant to sit outside the interceptor chain: no authentication, authorization, limits or error rendering apply to it. Use it for a non-RPC endpoint (a webhook, a static file) in a module with [required slots](#required-slots), which refuses a plain `WithHandler`. `WithHTTPMiddleware` still wraps it.
+
 Handlers run with a request context derived from the runtime context, so the logger and DI are available from it.
 
 ## Interceptors
 
-The interceptor chain is a fixed sequence of named slots (outer to inner). Every slot wraps unary and streaming handlers:
+The interceptor chain runs in slots, the model shared by every server transport: see [Request Pipeline](/lakta/core-concepts/pipeline/) for the slots, the three options and the add-ons. This section covers what is specific to Connect.
+
+```go compile imports="github.com/Vilsol/lakta/pkg/auth/connect,github.com/Vilsol/lakta/pkg/http/connect,github.com/Vilsol/lakta/pkg/resilience/connect"
+connect.NewModule(
+    connect.WithSlot(connect.SlotLimits, resconnect.New("api")),
+    connect.WithSlot(connect.SlotAuth, authconnect.New()),
+    connect.WithRequiredSlots(connect.SlotAuth),
+)
+```
+
+Built-in defaults, each wrapping unary and streaming handlers:
 
 | Slot | Default |
 |---|---|
-| `SlotOtel` | otelconnect tracing and metrics; remote span contexts are trusted |
-| `SlotRequestID` | accepts an inbound `X-Request-Id` only if it is a UUID or ULID, otherwise generates a ULID; puts it in ctx (`RequestID(ctx)`), the ctx logger and the response |
+| `SlotTelemetry` | otelconnect tracing and metrics; remote span contexts are trusted |
+| `SlotRequestID` | accepts an inbound `X-Request-Id` only if it is a UUID or ULID, otherwise generates a ULID; puts it in ctx (`lakta.RequestID(ctx)`), the ctx logger and the response |
 | `SlotAccessLog` | one log line per finished call with procedure, code and duration |
-| `SlotErrorBoundary` | renders, logs and records every error from the slots below (see below) |
+| `SlotErrorBoundary` | renders, logs and records every error from the slots below (see [Error boundary](#error-boundary)) |
 | `SlotRecovery` | turns a handler panic into an error with the panic stack |
 | `SlotDeadline` | applies `default_deadline` to unary calls without one and caps them at `max_deadline` |
-| `SlotAuth`, `SlotAuthz` | empty; filled by auth modules or the application |
 | `SlotValidate` | protovalidate on every request message |
-| `SlotUser` | empty; `WithInterceptors(...)` appends after it |
 
-Replace or fill a slot with `WithSlot(slot, factory)`. `factory` is either:
+`SlotLimits`, `SlotAuth`, `SlotAuthz` and `SlotUser` are empty. `WithInterceptors(...)` appends to `SlotUser`.
 
-- a constructor function. It may take a `context.Context`; every other parameter is resolved from DI. It returns a `connectrpc.Interceptor`, optionally followed by an `error`. The parameter types become required dependencies of the module, so the module is initialized after their providers wherever it is listed, and a missing one fails startup before any module initializes.
-- a `connect.InterceptorFactory` (`func(ctx context.Context) (connectrpc.Interceptor, error)`), for interceptors with no dependencies.
+A slot entry is a `connectrpc.Interceptor` or a constructor returning one, optionally followed by an `error`. A constructor may take a `context.Context`; every other parameter is resolved from DI:
 
 ```go compile=skip
 connect.WithSlot(connect.SlotAuthz, func(rules *Rules) connectrpc.Interceptor {
@@ -72,15 +81,48 @@ connect.WithSlot(connect.SlotAuthz, func(rules *Rules) connectrpc.Interceptor {
 })
 ```
 
-Constructors run during `Init`. A nil factory or a nil interceptor leaves the slot empty, and an error fails `Init`. `WithSlot` panics at the call site if `factory` has any other shape. The last `WithSlot` for a slot wins. Security interceptors must implement `WrapStreamingHandler` as well as `WrapUnary`.
+`WithSlot` appends: the entry runs after the slot's built-in and anything appended before. Use `ReplaceSlot` to swap or remove a built-in.
 
-`WithRequiredSlots(SlotAuth, SlotAuthz)` makes `Init` fail when a listed slot holds no interceptor, and when a handler is mounted outside the slot chain: any `WithHandler` entry (pre-built or constructed), or a registrar whose path is not a protobuf service. Services built by a `WithService` constructor go through the slot chain like any other registrar. Use it so a service cannot start without its security interceptors.
+An entry in `SlotAuth` or `SlotAuthz` must wrap streaming handlers as well as unary ones. `Init` fails for one whose `WrapStreamingHandler` returns the handler untouched, such as a `connectrpc.UnaryInterceptorFunc`: streaming RPCs would bypass it.
+
+### Exported built-ins
+
+Two built-ins are exported so that `ReplaceSlot` can install them with your own collaborators:
+
+```go compile=decl
+import (
+    "buf.build/go/protovalidate"
+
+    apperrors "github.com/Vilsol/lakta/pkg/errors"
+    "github.com/Vilsol/lakta/pkg/http/connect"
+)
+
+func newServer(validator protovalidate.Validator, mappers *apperrors.Mappers) *connect.Module {
+    return connect.NewModule(
+        connect.ReplaceSlot(connect.SlotValidate, connect.NewValidation(validator)),
+        connect.ReplaceSlot(connect.SlotErrorBoundary, connect.NewErrorBoundary(mappers)),
+    )
+}
+```
+
+- `NewValidation(validator)` is the validation interceptor with a `protovalidate.Validator` of your choice, for example one shared with other servers.
+- `NewErrorBoundary(mappers)` is the error boundary with the given `*apperrors.Mappers` instead of the one from DI; `nil` means none.
+
+### Required slots
+
+`WithRequiredSlots(SlotAuth, SlotAuthz)` makes `Init` fail when a listed slot holds no interceptor. It also refuses anything mounted outside the slot chain without saying so:
+
+- a `WithHandler` entry, pre-built or constructed. Mount it with `WithUnprotectedHandler` when being outside the chain is intended;
+- a `WithService` registrar whose path is not a protobuf service;
+- a `WithService` registrar that built its handler without the handler options it received, so the chain never runs for that service. The error names the service.
+
+Use it so a service cannot start without its security interceptors.
 
 ### Error boundary
 
 Every failed call is handled once, at the boundary:
 
-- **Wire:** the error is mapped through `pkg/errors.FromError`. For oops errors, an `errors.Class*` tag selects the status, `Code()` becomes `ErrorInfo.Reason`, `In()` becomes `ErrorInfo.Domain`, and `Public()` is the only text the client sees. oops context, stack and cause never reach the wire.
+- **Wire:** a `*connectrpc.Error` returned by a handler or an inner slot passes through with its own code and message. Any other error is mapped to an `AppError`: by the [`apperrors.Mappers`](/lakta/core-concepts/pipeline/#mapping-foreign-errors) provided in DI, if any, then by `pkg/errors.FromError`. For oops errors, an `errors.Class*` tag selects the status, `Code()` becomes `ErrorInfo.Reason`, `In()` becomes `ErrorInfo.Domain`, and `Public()` is the only text the client sees. oops context, stack and cause never reach the wire. A context deadline renders as `DEADLINE_EXCEEDED` and a cancellation as `ABORTED`.
 - **Log:** one line with the full error (oops context and stack included), at `ERROR` for 5xx classes and `WARN` otherwise.
 - **Trace:** `span.RecordError` with `error.code` and `error.domain`; the span status is set to error for 5xx classes only.
 
@@ -91,6 +133,8 @@ var errNoteNotFound = oops.In("note").Code("NOTE_NOT_FOUND").Tags(errors.ClassNo
 ### Limits
 
 Before connect reads the request body, an HTTP middleware refuses `GET` to procedures unless `allow_get` is set, and for unary procedures caps the body at `read_max_bytes` and applies `read_timeout`. Streams are capped per message by `read_max_bytes` only. `WithHTTPMiddleware` adds your own middleware around the whole handler.
+
+These are transport limits. Admission control per RPC (rate limits, bulkheads, circuit breakers) belongs in `SlotLimits`: see [resilience](/lakta/modules/resilience/#limiting-a-server).
 
 Request headers are bounded by `max_header_bytes` (default 1 MiB) and `read_header_timeout` (default `10s`). `max_header_bytes` must be positive. For `read_timeout`, `read_max_bytes`, `read_header_timeout`, `default_deadline` and `max_deadline`, `0` means no limit. `host` must be an IP address.
 
@@ -156,6 +200,23 @@ connect.NewModule(
     connect.WithService(publicRegistrar),
 ),
 ```
+
+## Native settings
+
+The module serves through a `net/http` `http.Server`. Fields of it the module has no key for are set under `native`, by the snake_case name of the Go field:
+
+```yaml
+modules:
+  http:
+    connect:
+      default:
+        native:
+          idle_timeout: 90s
+          http2:
+            max_concurrent_streams: 250
+```
+
+`http.Server.ReadTimeout` is not reachable through `native`: it would also cut off streams, so the module's own `read_timeout` key, which bounds unary requests only, is the one to use, and `native.read_timeout` is rejected with an error naming it. The listen address, `max_header_bytes`, `read_header_timeout` and the TLS config stay keys of the module and are rejected inside `native` with an error naming the key to use. The keys are listed in the reference below and the rules are in [Configuration](/lakta/core-concepts/configuration/#the-native-block).
 
 ## Configuration Reference
 

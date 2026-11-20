@@ -28,6 +28,22 @@ lakta.NewRuntime(
 
 The listener binds `0.0.0.0:8081` by default. `read_header_timeout` (default `5s`) bounds reading request headers as a slowloris guard; `0` means no limit. `host` must be an IP address.
 
+## Native settings
+
+`http.Server` fields the module has no key for are set under `native`, by the snake_case name of the Go field:
+
+```yaml
+modules:
+  http:
+    management:
+      default:
+        native:
+          idle_timeout: 60s
+          max_header_bytes: 65536
+```
+
+The listen address and `read_header_timeout` stay keys of the module. The server is plaintext, so `native.tls_config` is rejected. The keys are listed in the reference below and the rules are in [Configuration](/lakta/core-concepts/configuration/#the-native-block).
+
 ## Configuration Reference
 
 <ModuleConfig category="http" type="management" />

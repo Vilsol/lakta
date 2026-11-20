@@ -12,7 +12,10 @@ or changing a module's `Config`.
 Replace `default` with any instance name when using multiple instances of a module.
 Nested blocks are shown as you write them: `<name>` is a map key you choose, and a
 `- ` item is one entry of a list. A commented-out key (`# dsn: <string>`) has no
-default; every other value shown is the real default.
+default; every other value shown is the real default. Under a module's
+[`native` block](/lakta/core-concepts/configuration/#the-native-block) the keys are the
+fields of the library's config struct, and a commented-out one is left to the library,
+which applies its own default.
 
 <ConfigSchema />
 
@@ -39,7 +42,8 @@ modules:
 Category (`grpc`) and type (`server`) keys are fixed to the shipped built-ins, so a
 misspelled one is flagged; instance names (`default`, or any `[A-Za-z0-9_-]+`) are
 open. Inside an instance every object is closed, required keys and enums match what
-the loader enforces, and unknown keys are flagged at any depth. Enum values are listed in
+the loader enforces, and unknown keys are flagged at any depth. That includes the keys of
+a `native` block, which are described by the library's own field documentation. Enum values are listed in
 their canonical spelling: the loader also accepts them in a different case (`INFO` for
 `info`), which the schema flags. The description of a
 [reloadable setting](/lakta/core-concepts/configuration/#reloadable-settings) ends with

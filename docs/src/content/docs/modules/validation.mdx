@@ -1,30 +1,42 @@
 ---
 title: Request Validation
-description: Struct and message validation for Fiber and gRPC that fails as a unified VALIDATION AppError.
+description: Built-in struct and message validation for fiber, gRPC and Connect that fails as a unified VALIDATION AppError.
 ---
 
-`pkg/validation/fiber` and `pkg/validation/grpc` add request validation to the HTTP and gRPC transports. Both fail as an `*errors.AppError{Code: VALIDATION}` carrying one field violation per failed field, so the Phase 5 error renderers produce byte-identical violation shapes across transports — `application/problem+json` with `invalid_params` for Fiber, `codes.InvalidArgument` + `errdetails.BadRequest` for gRPC.
+Request validation is on by default on every server transport. Each server module seeds its `SlotValidate` [slot](/lakta/core-concepts/pipeline/): struct-tag validation behind `c.Bind()` on fiber, protovalidate over request messages on gRPC and Connect. There is nothing to wire; this page covers what the built-ins do and how to replace or disable them.
 
-Each lives in its own module (import aliased to avoid clashing with `gofiber/fiber` and `google.golang.org/grpc`):
+All three fail as an `*errors.AppError{Code: VALIDATION}` carrying one field violation per failed field, so the error boundary produces the same violation shape on every transport: `application/problem+json` with `invalid_params` on fiber, `InvalidArgument` with `errdetails.BadRequest` on gRPC and Connect.
 
-```go compile=skip
-import (
-    valfiber "github.com/Vilsol/lakta/pkg/validation/fiber"
-    valgrpc "github.com/Vilsol/lakta/pkg/validation/grpc"
-)
-```
+| | Fiber | gRPC | Connect |
+|---|---|---|---|
+| Built-in | `valfiber.New()` | `valgrpc.New()` | `connect.NewValidation(validator)` |
+| Rules come from | `validate:"..."` struct tags | protovalidate constraints in `.proto` files | protovalidate constraints in `.proto` files |
+| Package | `pkg/validation/fiber` | `pkg/validation/grpc` | `pkg/http/connect` |
 
 ## Fiber
 
-`valfiber.New` builds a `fiber.StructValidator` backed by [`go-playground/validator/v10`](https://github.com/go-playground/validator). Register it on the Fiber module via `WithStructValidator`; `ctx.Bind().Body(&dto)` then auto-invokes it, and a `validate:` struct-tag failure becomes a `VALIDATION` AppError.
-
-```go compile=skip
-fiberserver.NewModule(
-    fiberserver.WithStructValidator(valfiber.New()),
-)
-```
+The built-in is a `fiber.StructValidator` backed by [`go-playground/validator/v10`](https://github.com/go-playground/validator). `ctx.Bind().Body(&dto)` invokes it, and a `validate:` struct-tag failure becomes a `VALIDATION` AppError.
 
 Field paths in the rendered error are normalized to their json-tag dotted/bracketed form (`user.email`, `items[0].qty`) so they match the gRPC transport exactly.
+
+To configure the validator, replace the slot with one built by `valfiber.New(opts...)`:
+
+```go compile=decl
+import (
+    "github.com/go-playground/validator/v10"
+
+    fiberserver "github.com/Vilsol/lakta/pkg/http/fiber"
+    valfiber "github.com/Vilsol/lakta/pkg/validation/fiber"
+)
+
+func newHTTPServer(v *validator.Validate) *fiberserver.Module {
+    return fiberserver.NewModule(
+        fiberserver.WithStructValidator(valfiber.New(valfiber.WithValidate(v))),
+    )
+}
+```
+
+`WithStructValidator(v)` is shorthand for `ReplaceSlot(SlotValidate, v)` and accepts any `fiber.StructValidator`. To turn validation off, empty the slot: `fiberserver.ReplaceSlot(fiberserver.SlotValidate)`. `c.Bind()` then binds without validating.
 
 ### Options
 
@@ -35,21 +47,45 @@ Field paths in the rendered error are normalized to their json-tag dotted/bracke
 
 ## gRPC
 
-`valgrpc.NewValidator` compiles a [`protovalidate`](https://buf.build/go/protovalidate) validator that runs CEL constraints declared in your `.proto` files. Wire the interceptors onto the gRPC server module:
+The built-in runs a [`protovalidate`](https://buf.build/go/protovalidate) validator over the CEL constraints declared in your `.proto` files. It validates each unary request before the handler runs and every message received on a stream. Non-proto requests are skipped.
 
-```go compile=skip
-v, err := valgrpc.NewValidator()
-if err != nil {
-    return err
-}
+Violation reasons are normalized to the final segment of the CEL rule id (`string.email` → `email`) so they line up with validator/v10's tag vocabulary on the fiber side.
 
-grpcserver.NewModule(
-    grpcserver.WithService(&v1.MyService_ServiceDesc, NewServer()),
-    grpcserver.WithUnaryInterceptor(valgrpc.UnaryServerInterceptor(v)),
-    grpcserver.WithStreamInterceptor(valgrpc.StreamServerInterceptor(v)),
+The module compiles its own validator. To share compiled constraints across servers, build one with `valgrpc.NewValidator` (pass it an existing `protovalidate.Validator` to wrap that) and replace the slot:
+
+```go compile=decl
+import (
+    grpcserver "github.com/Vilsol/lakta/pkg/grpc/server"
+    valgrpc "github.com/Vilsol/lakta/pkg/validation/grpc"
 )
+
+func newGRPCServer(v *valgrpc.Validator) *grpcserver.Module {
+    return grpcserver.NewModule(
+        grpcserver.ReplaceSlot(grpcserver.SlotValidate, valgrpc.New(valgrpc.WithValidator(v))),
+    )
+}
 ```
 
-The unary interceptor validates each request before the handler runs; the stream interceptor validates every message received on the stream. Non-proto requests are skipped. Pass an existing `protovalidate.Validator` to `NewValidator` to share compiled constraints across servers.
+To turn validation off, empty the slot: `grpcserver.ReplaceSlot(grpcserver.SlotValidate)`.
 
-Violation reasons are normalized to the final segment of the CEL rule id (`string.email` → `email`) so they line up with validator/v10's tag vocabulary on the Fiber side.
+`valgrpc.UnaryServerInterceptor(v)` and `valgrpc.StreamServerInterceptor(v)` are the same check for a plain `grpc.Server` built outside the module.
+
+## Connect
+
+The connect module's built-in is the same protovalidate check, with the same field paths and reasons. `connect.NewValidation(validator)` builds it around a `protovalidate.Validator` of your choice:
+
+```go compile=decl
+import (
+    "buf.build/go/protovalidate"
+
+    "github.com/Vilsol/lakta/pkg/http/connect"
+)
+
+func newConnectServer(validator protovalidate.Validator) *connect.Module {
+    return connect.NewModule(
+        connect.ReplaceSlot(connect.SlotValidate, connect.NewValidation(validator)),
+    )
+}
+```
+
+To turn validation off, empty the slot: `connect.ReplaceSlot(connect.SlotValidate)`.

@@ -73,12 +73,18 @@ type env struct {
 func start(t *testing.T, jwksUp bool) *env {
 	t.Helper()
 	return startWith(t, jwksUp, connectmod.WithSlot(connectmod.SlotAuth, authconnect.New(
-		authconnect.WithPublicProcedures(func(p string) bool { return p == publicRPC }),
+		authconnect.WithPublic(func(p string) bool { return p == publicRPC }),
 	)))
 }
 
 // startWith serves the test procedures with authOpts wiring authentication.
 func startWith(t *testing.T, jwksUp bool, authOpts ...connectmod.Option) *env {
+	t.Helper()
+	return startModules(t, jwksUp, nil, authOpts...)
+}
+
+// startModules is startWith with extra modules listed after the server.
+func startModules(t *testing.T, jwksUp bool, extra []lakta.Module, authOpts ...connectmod.Option) *env {
 	t.Helper()
 
 	jwks := testkit.NewJWKS(t)
@@ -105,7 +111,7 @@ func startWith(t *testing.T, jwksUp bool, authOpts ...connectmod.Option) *env {
 		}),
 	}, authOpts...)...)
 
-	testkit.NewRuntimeHarness(t,
+	testkit.NewRuntimeHarness(t, append([]lakta.Module{
 		config.NewModule(config.WithConfigDirs("/nonexistent"), config.WithProfile("test")),
 		logger,
 		// Listed before the verifier: the auth slot's *verifier.Registry parameter orders them.
@@ -118,7 +124,7 @@ func startWith(t *testing.T, jwksUp bool, authOpts ...connectmod.Option) *env {
 				TokenType:  "Bearer",
 			}}
 		}),
-	)
+	}, extra...)...)
 
 	return &env{base: "http://" + testkit.WaitForAddr(t, server).String(), jwks: jwks, logs: logs}
 }

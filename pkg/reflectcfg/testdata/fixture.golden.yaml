@@ -133,6 +133,53 @@ modules:
                     type: bool
                     default: "false"
                     description: Skips peer verification
+      - key: native
+        type: shared.Engine
+        native: true
+        description: Sets the shared.Engine fields this Config has no key for
+        fields:
+          - key: max_jobs
+            type: int
+            envVar: LAKTA_MODULES__DEMO__WIDGET__<NAME>__NATIVE__MAX_JOBS
+            description: Caps the queue length
+          - key: workers
+            type: int
+            default: "4"
+            envVar: LAKTA_MODULES__DEMO__WIDGET__<NAME>__NATIVE__WORKERS
+            description: The number of goroutines
+          - key: idle_timeout
+            type: time.Duration
+            envVar: LAKTA_MODULES__DEMO__WIDGET__<NAME>__NATIVE__IDLE_TIMEOUT
+            description: Stops workers that have been idle this long
+          - key: mode
+            type: int
+            envVar: LAKTA_MODULES__DEMO__WIDGET__<NAME>__NATIVE__MODE
+            description: Selects the scheduling mode
+          - key: queues
+            type: '[]string'
+            envVar: LAKTA_MODULES__DEMO__WIDGET__<NAME>__NATIVE__QUEUES
+            description: Lists the queues to drain
+          - key: labels
+            type: map[string]string
+            envVar: LAKTA_MODULES__DEMO__WIDGET__<NAME>__NATIVE__LABELS
+            description: Attached to every job
+          - key: verbose
+            type: '*bool'
+            envVar: LAKTA_MODULES__DEMO__WIDGET__<NAME>__NATIVE__VERBOSE
+            description: Turns debug output on
+          - key: pool
+            type: '*shared.EnginePool'
+            description: Tunes the worker pool
+            fields:
+              - key: min_idle
+                type: int
+                envVar: LAKTA_MODULES__DEMO__WIDGET__<NAME>__NATIVE__POOL__MIN_IDLE
+                description: The number of workers kept warm
+              - key: warm
+                type: bool
+                default: "true"
+                envVar: LAKTA_MODULES__DEMO__WIDGET__<NAME>__NATIVE__POOL__WARM
+                description: Starts the workers before the first job
     codeOnly:
       - option: WithHook
         type: func()

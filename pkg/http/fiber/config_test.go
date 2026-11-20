@@ -35,7 +35,7 @@ func TestConfig_SettingsLoadFromConfig(t *testing.T) {
 	}))
 
 	testkit.NewSlice(t, m).WithConfig(fiberData(map[string]any{
-		"host":               loopbackHost,
+		hostKey:              loopbackHost,
 		"port":               0,
 		"body_limit":         16,
 		"read_timeout":       "5s",

@@ -1,12 +1,12 @@
 ---
 title: Resilience
-description: Named failsafe policy chains with fiber middleware and gRPC interceptor adapters.
+description: Named failsafe policy chains with limits-slot add-ons for fiber, gRPC and Connect.
 ---
 
 import ModuleConfig from '../../../components/ModuleConfig.astro';
 import ModuleCodeOnly from '../../../components/ModuleCodeOnly.astro';
 
-`pkg/resilience/policy` builds named [failsafe-go](https://github.com/failsafe-go/failsafe-go) policy chains and provides a `*policy.Registry` via DI. `pkg/resilience/fiber` and `pkg/resilience/grpc` adapt those named policies into fiber v3 middleware and gRPC interceptors.
+`pkg/resilience/policy` builds named [failsafe-go](https://github.com/failsafe-go/failsafe-go) policy chains and provides a `*policy.Registry` via DI. The add-ons `pkg/resilience/fiber` (`resfiber`), `pkg/resilience/grpc` (`resgrpc`) and `pkg/resilience/connect` (`resconnect`) run a server's requests through a named policy from its limits [slot](/lakta/core-concepts/pipeline/).
 
 Each named policy composes primitives in a fixed order, outermost to innermost: hedge, retry, circuit breaker, rate limit, adaptive limiter, bulkhead, timeout. Policies are static after `Init` — config hot-reload is deliberately unsupported because circuit breakers hold runtime state a reload would silently reset.
 
@@ -78,51 +78,91 @@ user, err := policy.Get(ctx, reg, "upstream", func(ctx context.Context) (*User, 
 
 The context passed to the callback carries policy-driven cancellation, such as timeouts. Policy and handler errors pass through unwrapped, so callers can match sentinels like `circuitbreaker.ErrOpen`.
 
-## Fiber middleware
+## Limiting a server
 
-`resfiber.New` runs the handler chain through a named policy and maps rejections to HTTP status codes: rate limit to 429, bulkhead/adaptive-limiter overload to 503 with `Retry-After`, open circuit breaker to 503, timeout to 504. Import it aliased to avoid clashing with `gofiber/fiber`.
+Each add-on has a `New(policyName, opts...)` that returns a constructor for the server module's `SlotLimits`. The shape is the same on all three transports:
 
-```go compile=skip
-import resfiber "github.com/Vilsol/lakta/pkg/resilience/fiber"
-
+```go compile imports="github.com/Vilsol/lakta/pkg/grpc/server,github.com/Vilsol/lakta/pkg/http/connect,github.com/Vilsol/lakta/pkg/http/fiber,github.com/Vilsol/lakta/pkg/resilience/connect,github.com/Vilsol/lakta/pkg/resilience/fiber,github.com/Vilsol/lakta/pkg/resilience/grpc"
 fiberserver.NewModule(
-    fiberserver.WithRouter(func(app *fiber.App, reg *policy.Registry) error {
-        mw, err := resfiber.New(reg, "api")
-        if err != nil {
-            return err
-        }
-        app.Use(mw)
-        return nil
-    }),
+    fiberserver.WithSlot(fiberserver.SlotLimits, resfiber.New("api")),
+)
+
+grpcserver.NewModule(
+    grpcserver.WithSlot(grpcserver.SlotLimits, resgrpc.New("api")),
+)
+
+connect.NewModule(
+    connect.WithSlot(connect.SlotLimits, resconnect.New("api")),
 )
 ```
 
-Retry policies re-run the handler chain, which is rarely safe server-side; prefer `rate_limit`, `circuit_breaker`, and `timeout` policies in middleware.
+The constructor takes the `*policy.Registry` from DI, so the policy module may be listed anywhere in the runtime; `WithRegistry(reg)` binds a registry explicitly instead. A policy name the registry does not know fails the server module's `Init`.
 
-## gRPC interceptors
+`SlotLimits` sits inside the error boundary and outside auth, so a shed request costs no token verification and its rejection is rendered and logged like any other error. Several entries in the slot run in the order given.
 
-`resgrpc` adapts a named policy into unary interceptors and a tap handler, translating overload sentinels to gRPC status codes (`bulkhead.ErrFull`/`adaptivelimiter.ErrExceeded` to `Unavailable`, `ratelimiter.ErrExceeded` to `ResourceExhausted`). Import it aliased to avoid clashing with `google.golang.org/grpc`.
+A policy rejection is translated to the transport's own status, which the error boundary passes through unchanged:
 
-```go compile=skip
-import resgrpc "github.com/Vilsol/lakta/pkg/resilience/grpc"
+| Rejection | Fiber | gRPC | Connect |
+|---|---|---|---|
+| rate limit exceeded | 429 | `ResourceExhausted` | `ResourceExhausted` |
+| bulkhead full, adaptive limiter exceeded | 503 with `Retry-After` | `Unavailable` | `Unavailable` |
+| circuit breaker open | 503 | `Unavailable` | `Unavailable` |
+| timeout exceeded | 504 | `DeadlineExceeded` | `DeadlineExceeded` |
 
-// Client-side: retry/hedge outbound calls.
-interceptor, err := resgrpc.NewUnaryClientInterceptor(reg, "upstream")
+Other errors pass through untouched.
 
-// Server-side: guard handlers, or guard before message allocation.
-serverInterceptor, err := resgrpc.NewUnaryServerInterceptor(reg, "api")
-inHandle, err := resgrpc.NewServerInHandle(reg, "api")
+Retry and hedge policies re-run the handler, which is rarely safe server-side; prefer `rate_limit`, `bulkhead`, `circuit_breaker` and `timeout` policies on a server and keep retries on the client.
+
+### Fiber
+
+On fiber the module's [health route](/lakta/modules/http/#health-endpoint) is registered ahead of the limits slot, so a probe is never shed.
+
+`resfiber.Middleware(reg, policyName)` is the direct form, a `fiber.Handler` for a router that limits one route or group:
+
+```go compile=decl
+import (
+    "github.com/gofiber/fiber/v3"
+
+    resfiber "github.com/Vilsol/lakta/pkg/resilience/fiber"
+    "github.com/Vilsol/lakta/pkg/resilience/policy"
+)
+
+func registerRoutes(app *fiber.App, reg *policy.Registry) error {
+    exports, err := resfiber.Middleware(reg, "exports")
+    if err != nil {
+        return err
+    }
+
+    app.Get("/exports/:id", exports, func(c fiber.Ctx) error { return c.SendStatus(fiber.StatusOK) })
+
+    return nil
+}
 ```
 
-`reg` is the `*policy.Registry`. To build the server interceptor at startup, pass a constructor to the gRPC server:
+### gRPC
 
-```go compile=skip
-grpcserver.WithUnaryInterceptor(func(reg *policy.Registry) (grpc.UnaryServerInterceptor, error) {
-    return resgrpc.NewUnaryServerInterceptor(reg, "api")
-})
+`resgrpc.New` covers unary and streaming RPCs. A streaming RPC goes through the policy as a whole: it is admitted once, when it opens, and a bulkhead permit or a timeout spans its lifetime.
+
+Two more constructors cover the tap handle and the client:
+
+```go compile imports="github.com/Vilsol/lakta/pkg/grpc/client,github.com/Vilsol/lakta/pkg/grpc/server,github.com/Vilsol/lakta/pkg/resilience/grpc"
+// Server: reject overload before the request message is read.
+grpcserver.NewModule(
+    grpcserver.WithTapHandle(resgrpc.NewServerInHandle("api")),
+)
+
+// Client: retry or hedge outbound unary calls.
+grpcclient.NewModule(
+    grpcclient.WithName("data"),
+    grpcclient.WithUnaryInterceptor(resgrpc.NewUnaryClientInterceptor("upstream")),
+)
 ```
 
-Prefer `NewServerInHandle` over the server interceptor for load limiting — it rejects overloaded requests before gRPC allocates the request message.
+Prefer `NewServerInHandle` over `New` for pure load limiting: it rejects a request before gRPC allocates and decodes its message. A tap handle must not block, so use policies without a wait time, and it runs outside the slot pipeline, so its rejections are not logged by the error boundary (see [gRPC server](/lakta/modules/grpc-server/#server-options-and-tap-handle)).
+
+### Connect
+
+`resconnect.New` covers unary and streaming handlers. `resconnect.Interceptor(reg, policyName)` is the direct form, a `connectrpc.Interceptor` for one handler's own options.
 
 ## Code-only policies
 

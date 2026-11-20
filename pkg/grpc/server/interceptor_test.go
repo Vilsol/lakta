@@ -7,7 +7,6 @@ import (
 
 	"github.com/MarvinJWendt/testza"
 	apperrors "github.com/Vilsol/lakta/pkg/errors"
-	errgrpc "github.com/Vilsol/lakta/pkg/errors/grpc"
 	grpcserver "github.com/Vilsol/lakta/pkg/grpc/server"
 	"github.com/Vilsol/lakta/pkg/testkit"
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
@@ -18,8 +17,8 @@ import (
 	"google.golang.org/grpc/status"
 )
 
-// notFoundHealthServer returns a typed AppError so the errgrpc interceptor can
-// render it end-to-end.
+// notFoundHealthServer returns a typed AppError so the default error boundary
+// can render it end-to-end.
 type notFoundHealthServer struct {
 	healthpb.UnimplementedHealthServer
 }
@@ -46,7 +45,7 @@ func dialServer(t *testing.T, m *grpcserver.Module) healthpb.HealthClient { //no
 	return healthpb.NewHealthClient(conn)
 }
 
-func TestGRPCServer_ErrgrpcRendersAppError(t *testing.T) {
+func TestGRPCServer_RendersAppErrorByDefault(t *testing.T) {
 	t.Parallel()
 
 	m := grpcserver.NewModule(
@@ -55,7 +54,6 @@ func TestGRPCServer_ErrgrpcRendersAppError(t *testing.T) {
 			c.Port = 0
 		},
 		grpcserver.WithService(&healthpb.Health_ServiceDesc, notFoundHealthServer{}),
-		grpcserver.WithUnaryInterceptor(errgrpc.UnaryServerInterceptor()),
 	)
 	testkit.NewRuntimeHarness(t, m)
 

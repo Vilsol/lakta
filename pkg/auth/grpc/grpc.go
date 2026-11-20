@@ -1,15 +1,20 @@
-// Package grpc adapts the auth verifier into gRPC server interceptors and
-// in-handler guards. Import it aliased (e.g. authgrpc) to avoid clashing with
-// google.golang.org/grpc. Every failure returns a Phase 5 AppError that the
-// Phase 5 grpc renderer turns into an opaque Unauthenticated/PermissionDenied
-// status.
-package grpc
+// Package authgrpc verifies bearer JWTs on gRPC calls. New returns a
+// constructor for the gRPC server module's SlotAuth, covering unary and
+// streaming RPCs alike:
+//
+//	grpcserver.WithSlot(grpcserver.SlotAuth, authgrpc.New(authgrpc.WithPublic(isPublic)))
+//
+// A missing token passes only for public procedures; an invalid token is
+// always rejected. Every failure is an AppError that the error boundary
+// renders as an opaque Unauthenticated/PermissionDenied status.
+package authgrpc
 
 import (
 	"context"
 
 	"github.com/Vilsol/lakta/pkg/auth/verifier"
 	errpkg "github.com/Vilsol/lakta/pkg/errors"
+	middleware "github.com/grpc-ecosystem/go-grpc-middleware/v2"
 	"github.com/grpc-ecosystem/go-grpc-middleware/v2/interceptors/auth"
 	"github.com/samber/oops"
 	"google.golang.org/grpc"
@@ -25,24 +30,96 @@ const (
 	forbiddenMessage = "permission denied"
 )
 
-// NewUnaryServerInterceptor builds a unary interceptor whose AuthFunc extracts
-// the bearer token, verifies it via reg and stashes the *Principal in the
-// context (or returns an opaque Unauthenticated). Wrap it in
-// selector.UnaryServerInterceptor to exclude anonymous methods. The instance
-// argument is accepted for symmetry; reg already binds one instance.
-func NewUnaryServerInterceptor(reg *verifier.Registry, _ string) (grpc.UnaryServerInterceptor, error) {
-	if reg == nil {
-		return nil, oops.Errorf("auth: registry must not be nil")
-	}
-	return auth.UnaryServerInterceptor(authFunc(reg)), nil
+// Interceptors is the unary and stream halves of the check. It is the same
+// type as grpcserver.Interceptors, spelled out here so this package does not
+// depend on the server module.
+type Interceptors = struct {
+	Unary  grpc.UnaryServerInterceptor
+	Stream grpc.StreamServerInterceptor
 }
 
-// NewStreamServerInterceptor is the streaming equivalent.
-func NewStreamServerInterceptor(reg *verifier.Registry, _ string) (grpc.StreamServerInterceptor, error) {
-	if reg == nil {
-		return nil, oops.Errorf("auth: registry must not be nil")
+type options struct {
+	public      func(procedure string) bool
+	registry    *verifier.Registry
+	registrySet bool
+}
+
+// Option configures the interceptors.
+type Option func(*options)
+
+// WithRegistry uses r instead of the *verifier.Registry from DI.
+func WithRegistry(r *verifier.Registry) Option {
+	return func(o *options) {
+		o.registry = r
+		o.registrySet = true
 	}
-	return auth.StreamServerInterceptor(authFunc(reg)), nil
+}
+
+// WithPublic lets calls without a token through for the procedures fn
+// accepts. procedure is the full RPC method, "/pkg.Service/Method". A call
+// that does carry a token is verified even there.
+func WithPublic(fn func(procedure string) bool) Option {
+	return func(o *options) { o.public = fn }
+}
+
+// New returns a constructor for grpcserver.WithSlot. Its *verifier.Registry
+// parameter makes the server module depend on the verifier, wherever the two
+// are listed; with WithRegistry the constructor takes no parameters.
+func New(opts ...Option) any {
+	o := options{public: func(string) bool { return false }}
+	for _, opt := range opts {
+		opt(&o)
+	}
+
+	if o.registrySet {
+		return func() (Interceptors, error) { return newInterceptors(o.registry, o.public) }
+	}
+
+	return func(reg *verifier.Registry) (Interceptors, error) { return newInterceptors(reg, o.public) }
+}
+
+func newInterceptors(reg *verifier.Registry, public func(string) bool) (Interceptors, error) {
+	if reg == nil {
+		return Interceptors{}, oops.Errorf("auth: registry must not be nil")
+	}
+
+	authenticate := func(ctx context.Context, procedure string) (context.Context, error) {
+		token, err := auth.AuthFromMD(ctx, bearerScheme)
+		if err != nil {
+			if public(procedure) {
+				return ctx, nil
+			}
+			return ctx, errpkg.Unauthenticated(unauthenticatedMessage)
+		}
+
+		p, err := reg.Verify(ctx, token)
+		if err != nil {
+			return ctx, err //nolint:wrapcheck // verifier returns a renderable AppError; must pass through unwrapped
+		}
+
+		return verifier.ContextWithPrincipal(ctx, p), nil
+	}
+
+	return Interceptors{
+		Unary: func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
+			ctx, err := authenticate(ctx, info.FullMethod)
+			if err != nil {
+				return nil, err
+			}
+			return handler(ctx, req)
+		},
+		Stream: func(srv any, ss grpc.ServerStream, info *grpc.StreamServerInfo, handler grpc.StreamHandler) error {
+			ctx, err := authenticate(ss.Context(), info.FullMethod)
+			if err != nil {
+				return err
+			}
+
+			wrapped := middleware.WrapServerStream(ss)
+			wrapped.WrappedContext = ctx
+
+			return handler(srv, wrapped)
+		},
+	}, nil
 }
 
 // RequireScope is an in-handler guard: PermissionDenied when the ctx Principal
@@ -68,22 +145,6 @@ func RequireRole(ctx context.Context, role string) error {
 		return errpkg.PermissionDenied(forbiddenMessage)
 	}
 	return nil
-}
-
-// authFunc adapts reg.Verify to go-grpc-middleware's auth.AuthFunc, reading the
-// token via auth.AuthFromMD(ctx, "bearer").
-func authFunc(reg *verifier.Registry) auth.AuthFunc {
-	return func(ctx context.Context) (context.Context, error) {
-		token, err := auth.AuthFromMD(ctx, bearerScheme)
-		if err != nil {
-			return ctx, errpkg.Unauthenticated(unauthenticatedMessage)
-		}
-		p, verr := reg.Verify(ctx, token)
-		if verr != nil {
-			return ctx, verr //nolint:wrapcheck // verifier returns a renderable AppError; must pass through unwrapped
-		}
-		return verifier.ContextWithPrincipal(ctx, p), nil
-	}
 }
 
 // mTLS Subject-from-SAN interceptor: a future addition that derives

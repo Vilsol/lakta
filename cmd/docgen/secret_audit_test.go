@@ -5,6 +5,8 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+
+	"github.com/Vilsol/lakta/pkg/config"
 )
 
 var secretLikeKey = regexp.MustCompile(`secret|token|password|passwd|dsn|credential|passphrase|private`)
@@ -20,6 +22,36 @@ func TestSecretLikeFieldsAreTagged(t *testing.T) {
 			typ = typ.Elem()
 		}
 		auditSecrets(t, e.Path, typ)
+	}
+}
+
+// A native block has no secret tag to put on a library field, so describe mode
+// would print it: a field that looks secret must be reserved for a key of the
+// module's own (see config.Native).
+func TestNativeBlocksHoldNoSecretLikeKeys(t *testing.T) {
+	t.Parallel()
+
+	for _, e := range defaultEntries {
+		typ := reflect.TypeOf(e.Config)
+		if typ.Kind() == reflect.Pointer {
+			typ = typ.Elem()
+		}
+		for _, spec := range config.NativeSpecs(typ) {
+			auditNativeSecrets(t, e.Path+"."+spec.Key, spec.Fields)
+		}
+	}
+}
+
+func auditNativeSecrets(t *testing.T, path string, fields []config.NativeField) {
+	t.Helper()
+	for _, f := range fields {
+		if len(f.Fields) > 0 {
+			auditNativeSecrets(t, path+"."+f.Key, f.Fields)
+			continue
+		}
+		if f.Type.Kind() == reflect.String && secretLikeKey.MatchString(f.Key) {
+			t.Errorf("%s.%s looks secret: reserve it for a key tagged secret:\"true\"", path, f.Key)
+		}
 	}
 }
 

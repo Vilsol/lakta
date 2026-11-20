@@ -13,6 +13,7 @@ import (
 	"connectrpc.com/otelconnect"
 	apperrors "github.com/Vilsol/lakta/pkg/errors"
 	connectmod "github.com/Vilsol/lakta/pkg/http/connect"
+	"github.com/Vilsol/lakta/pkg/lakta"
 	"github.com/samber/oops"
 	"golang.org/x/oauth2"
 )
@@ -122,7 +123,7 @@ func (c *Client) setHeaders(ctx context.Context, h http.Header) error {
 	}
 	h.Set("Authorization", "Bearer "+token)
 
-	if id := connectmod.RequestID(ctx); id != "" {
+	if id := lakta.RequestID(ctx); id != "" {
 		h.Set(connectmod.RequestIDHeader, id)
 	}
 	if addr, ok := connectmod.ClientIP(ctx); ok {

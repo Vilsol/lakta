@@ -132,6 +132,28 @@ The client is lazy, so holding it does not require Temporal to be reachable at s
 - `enabled: false` turns the worker off; `Start` then only waits for shutdown. The lazy `client.Client` is still registered, so modules and constructors that take it start normally, and it connects only if something uses it.
 - On shutdown the worker stops (finishing in-flight tasks within the deadline) before the client closes.
 
+## Native settings
+
+Temporal SDK settings the module has no key for are set under `native`, in one block per SDK struct: `native.client` for `client.Options` and `native.worker` for `worker.Options`. A key is the snake_case name of the Go field:
+
+```yaml
+modules:
+  workflows:
+    temporal:
+      default:
+        task_queue: "MY_TASK_QUEUE"
+        native:
+          client:
+            identity: "orders-worker"
+          worker:
+            max_concurrent_activity_execution_size: 50
+            worker_stop_timeout: 10s
+```
+
+A key left unset keeps the SDK's default. `target` and `namespace` stay keys of the module, so `native.client.host_port` and `native.client.namespace` are rejected with an error naming the key to use. The keys are listed in the reference below and the rules are in [Configuration](/lakta/core-concepts/configuration/#the-native-block).
+
+TLS for the connection can be set from configuration through `native.client.connection_options.tls` (for example `server_name`). It cannot be combined with `insecure: true` or with credentials set in code: both describe the connection's transport security, so having both is a configuration error reported at startup.
+
 ## Configuration Reference
 
 <ModuleConfig category="workflows" type="temporal" />

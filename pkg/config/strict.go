@@ -1,6 +1,7 @@
 package config
 
 import (
+	"errors"
 	"fmt"
 	"reflect"
 	"slices"
@@ -22,6 +23,7 @@ func UnmarshalKoanf[C any](c *C, k *koanf.Koanf, path string) error {
 		DecodeHook: mapstructure.ComposeDecodeHookFunc(
 			mapstructure.StringToTimeDurationHookFunc(),
 			mapstructure.TextUnmarshallerHookFunc(),
+			keepNative,
 		),
 		Metadata:         &meta,
 		WeaklyTypedInput: true,
@@ -32,22 +34,35 @@ func UnmarshalKoanf[C any](c *C, k *koanf.Koanf, path string) error {
 
 	normalizeEnums(reflect.ValueOf(c).Elem())
 
-	if len(meta.Unused) == 0 {
-		return nil
-	}
-
 	// mapstructure writes map and slice elements as caches[users]; config
 	// keys are dotted.
 	dotted := strings.NewReplacer("[", ".", "]", "")
 
-	problems := make([]string, len(meta.Unused))
-	for i, key := range meta.Unused {
-		problems[i] = describeUnknownKey(reflect.TypeFor[C](), path, dotted.Replace(key))
+	nativeUnknown, nativeErr := loadNative(reflect.ValueOf(c).Elem(), k, path)
+
+	unknown := make([]string, 0, len(meta.Unused)+len(nativeUnknown))
+	for _, key := range meta.Unused {
+		unknown = append(unknown, dotted.Replace(key))
+	}
+	unknown = append(unknown, nativeUnknown...)
+
+	if len(unknown) == 0 {
+		return nativeErr
+	}
+
+	problems := make([]string, len(unknown))
+	for i, key := range unknown {
+		problems[i] = describeUnknownKey(reflect.TypeFor[C](), path, key)
 	}
 
 	slices.Sort(problems)
 
-	return oops.With("path", path).With("keys", meta.Unused).Errorf("unknown config %s", strings.Join(problems, "; "))
+	err = oops.With("path", path).With("keys", unknown).Errorf("unknown config %s", strings.Join(problems, "; "))
+	if nativeErr != nil {
+		return errors.Join(err, nativeErr)
+	}
+
+	return err
 }
 
 func describeUnknownKey(t reflect.Type, path, key string) string {
@@ -70,6 +85,10 @@ func describeUnknownKey(t reflect.Type, path, key string) string {
 // through pointers and treating one path segment as the name or index of a map
 // or slice element.
 func keysAt(t reflect.Type, path []string) []string {
+	if keys, inNative := nativeKeysAt(t, path); inNative {
+		return keys
+	}
+
 	for {
 		for t.Kind() == reflect.Pointer {
 			t = t.Elem()
