@@ -51,7 +51,7 @@ func (r *Runtime) describe(_ context.Context, mode string) error {
 		return oops.Errorf("describe mode needs Runtime.WithDescriber")
 	}
 
-	sorted, _, err := sortModules(r.modules)
+	sorted, _, err := sortModules(r.modules, nil)
 	if err != nil {
 		return err
 	}

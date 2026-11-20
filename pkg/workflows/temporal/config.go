@@ -2,9 +2,12 @@ package temporal
 
 import (
 	"context"
+	"fmt"
+	"reflect"
 	"time"
 
 	"github.com/Vilsol/lakta/pkg/config"
+	"github.com/Vilsol/lakta/pkg/lakta"
 	"github.com/knadh/koanf/v2"
 	"github.com/samber/oops"
 	"go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc"
@@ -21,7 +24,8 @@ const (
 	defaultTarget = "localhost:7233"
 )
 
-// Registrar registers workflows and activities on a Temporal worker.
+// Registrar is the plain registrar signature. WithRegistrar also accepts
+// functions that take DI dependencies after the worker.
 type Registrar func(ctx context.Context, worker worker.Worker) error
 
 // Config holds Temporal client and worker connection settings.
@@ -44,12 +48,13 @@ type Config struct {
 	// Credentials specifies the TransportCredentials for secure communication with Temporal services.
 	Credentials credentials.TransportCredentials `code_only:"true" koanf:"-"`
 
-	// Registrars holds a list of functions for registering workflows and activities on a Temporal worker.
-	Registrars []Registrar `code_only:"WithRegistrar" koanf:"-"`
+	// Registrars holds the functions registering workflows and activities on a
+	// Temporal worker, called in order with their dependencies resolved from DI.
+	Registrars []lakta.Constructor `code_only:"WithRegistrar" koanf:"-"`
 
-	// Enabled turns the client and worker on. When false, nothing connects and
-	// Start just waits for shutdown (tests, services that only start workflows
-	// elsewhere). Default true.
+	// Enabled turns the worker on. When false no worker runs and Start just
+	// waits for shutdown; the lazy client is still registered so dependents
+	// start, and it connects only if something uses it. Default true.
 	Enabled bool `koanf:"enabled"`
 
 	healthInterval time.Duration
@@ -61,7 +66,7 @@ func NewDefaultConfig() Config {
 	return Config{
 		Name:       config.DefaultInstanceName,
 		Target:     defaultTarget,
-		Registrars: make([]Registrar, 0),
+		Registrars: make([]lakta.Constructor, 0),
 		Namespace:  "default",
 		Enabled:    true,
 
@@ -151,7 +156,7 @@ func WithInsecure(insecure bool) Option {
 	return func(m *Config) { m.Insecure = insecure }
 }
 
-// WithEnabled turns the client and worker on or off.
+// WithEnabled turns the worker on or off; the lazy client is registered either way.
 func WithEnabled(enabled bool) Option {
 	return func(m *Config) { m.Enabled = enabled }
 }
@@ -164,7 +169,18 @@ func withBackoff(d time.Duration) Option {
 	return func(m *Config) { m.backoff = d }
 }
 
-// WithRegistrar adds a workflow/activity registrar (code-only).
-func WithRegistrar(registrar Registrar) Option {
-	return func(m *Config) { m.Registrars = append(m.Registrars, registrar) }
+// WithRegistrar adds a workflow/activity registrar (code-only). registrar is a
+// function taking the worker.Worker, optionally a context.Context, and any
+// number of dependencies resolved from DI; it may return an error:
+//
+//	temporal.WithRegistrar(func(w worker.Worker, a *Activities) { w.RegisterActivity(a) })
+//
+// It panics if registrar is not such a function.
+func WithRegistrar(registrar any) Option {
+	c := lakta.NewConstructor(registrar, reflect.TypeFor[worker.Worker]())
+	if len(c.Provides()) > 0 {
+		panic(fmt.Sprintf("temporal: registrar %s must return nothing or an error, got %T", c.Name(), registrar))
+	}
+
+	return func(m *Config) { m.Registrars = append(m.Registrars, c) }
 }

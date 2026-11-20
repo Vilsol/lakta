@@ -24,7 +24,6 @@ import (
 	"github.com/Vilsol/lakta/pkg/logging/tint"
 	"github.com/Vilsol/lakta/pkg/otel"
 	"github.com/Vilsol/slox"
-	"github.com/samber/do/v2"
 )
 
 //go:embed migrations/*.sql
@@ -41,7 +40,6 @@ func main() {
 	}
 
 	runtime := lakta.NewRuntime(
-		// Config module MUST be first
 		config.NewModule(
 			config.WithConfigDirs(".", "./config"),
 			config.WithArgs(os.Args[1:]),
@@ -54,7 +52,7 @@ func main() {
 		pgx.NewModule(pgx.WithName(pgxInstance), pgx.WithMigrations(migrationsFS)),
 		sql.NewModule(),
 		grpcserver.NewModule(
-			grpcserver.WithService(&v1.DataService_ServiceDesc, NewServer()),
+			grpcserver.WithService(&v1.DataService_ServiceDesc, NewServer),
 		),
 	)
 
@@ -68,7 +66,7 @@ func main() {
 // and applies the embedded migrations via the same code path as StartAsync,
 // then exits. This is the production/init-container migration entrypoint.
 func runMigrate() error {
-	ctx := lakta.WithInjector(context.Background(), do.New())
+	ctx := lakta.NewContext(context.Background())
 
 	cfgModule := config.NewModule(
 		config.WithConfigDirs(".", "./config"),

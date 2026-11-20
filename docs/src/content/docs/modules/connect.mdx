@@ -10,7 +10,7 @@ import ModuleCodeOnly from '../../../components/ModuleCodeOnly.astro';
 
 ## Setup
 
-Register services with `WithService`. The registrar runs during `Init` (when the injector is in context) and receives the shared interceptor chain to pass into the Connect constructor.
+Register services with `WithService`. It takes a constructor whose parameters are resolved from DI and which returns a `connect.ServiceRegistrar`. The registrar runs during `Init` and receives the shared interceptor chain to pass into the generated Connect constructor.
 
 ```go compile=skip
 lakta.NewRuntime(
@@ -21,19 +21,29 @@ lakta.NewRuntime(
     tint.NewModule(),
     slog.NewModule(),
     otel.NewModule(),
+    lakta.Provide(NewGreetServer),
     connect.NewModule(
-        connect.WithService(func(ctx context.Context, opts []connectrpc.HandlerOption) (string, http.Handler) {
-            return greetv1connect.NewGreetServiceHandler(NewServer(), opts...)
+        connect.WithService(func(svc *GreetServer) connect.ServiceRegistrar {
+            return func(_ context.Context, opts []connectrpc.HandlerOption) (string, http.Handler) {
+                return greetv1connect.NewGreetServiceHandler(svc, opts...)
+            }
         }),
     ),
 )
 ```
 
+Here `connect` is `github.com/Vilsol/lakta/pkg/http/connect` and `connectrpc` is `connectrpc.com/connect`.
+
 ## Registering services
 
-`WithService` is the recommended path: it defers handler construction to `Init` so you can resolve dependencies with `lakta.Invoke[T](ctx)`, and it injects the built-in interceptor chain into your handler.
+`WithService` is the recommended path: handler construction is deferred to `Init`, and the built-in interceptor chain is passed to your handler. It accepts either:
 
-For a pre-built handler that already carries its own options, use `WithHandler(path, handler)`. Note the shared interceptor chain is **not** applied to handlers registered this way — the handler is mounted as-is.
+- a constructor function, as above. Its parameters are resolved from DI and its first result must be a `connect.ServiceRegistrar`; it may also return an `error`. The parameter types become required dependencies of the module, so a missing one fails startup before any module initializes.
+- a `connect.ServiceRegistrar` (`func(ctx context.Context, opts []connectrpc.HandlerOption) (string, http.Handler)`) directly, for services with no dependencies.
+
+For a handler that already carries its own options, use `WithHandler(path, handler)`. `handler` is an `http.Handler`, or a constructor function whose parameters are resolved from DI and whose first result is the `http.Handler`. The shared interceptor chain is **not** applied to handlers registered this way — the handler is mounted as-is.
+
+Handlers run with a request context derived from the runtime context, so the logger and DI are available from it.
 
 ## Interceptors
 
@@ -53,7 +63,7 @@ The interceptor chain is a fixed sequence of named slots (outer to inner). Every
 
 Replace or fill a slot with `WithSlot(slot, factory)`. Factories run during `Init`, so they can resolve DI dependencies. Security interceptors must implement `WrapStreamingHandler` as well as `WrapUnary`.
 
-`WithRequiredSlots(SlotAuth, SlotAuthz)` makes `Init` fail when a listed slot holds no interceptor, and when a handler is mounted outside the slot chain: any `WithHandler` entry, or a registrar whose path is not a protobuf service. Use it so a service cannot start without its security interceptors.
+`WithRequiredSlots(SlotAuth, SlotAuthz)` makes `Init` fail when a listed slot holds no interceptor, and when a handler is mounted outside the slot chain: any `WithHandler` entry (pre-built or constructed), or a registrar whose path is not a protobuf service. Services built by a `WithService` constructor go through the slot chain like any other registrar. Use it so a service cannot start without its security interceptors.
 
 ### Error boundary
 
@@ -81,7 +91,7 @@ With `WithTLSProvider` (for example `spiffe.ServerTLS()`), the server requires c
 
 ## Outbound client
 
-`pkg/http/connect/client` (`connectclient`) builds clients for service-to-service calls. Pass `Client.HTTPClient()`, `Client.BaseURL()` and `Client.Options()` to a generated `NewXxxClient`.
+`pkg/http/connect/client` (`connectclient`) builds clients for service-to-service calls. The module registers a `*connectclient.Client` in DI during `Init` and declares it in `Provides()`, so a constructor can take it as a parameter. Pass `Client.HTTPClient()`, `Client.BaseURL()` and `Client.Options()` to a generated `NewXxxClient`. Every instance registers the same `*connectclient.Client` type, so a runtime can hold one instance.
 
 - **mTLS:** `WithTLSProvider(spiffe.ClientTLS("spiffe://td/ns/x/sa/dbsvc"))` accepts only the expected server.
 - **Credentials per call, fail-closed:** `AsUser(ctx)` forwards the inbound user token, `AsService(ctx)` uses OAuth2 client credentials (`token_url`, `client_id`, `client_secret_file`), `WithToken(ctx, raw)` uses an explicit token. A call without a choice fails before dialing.

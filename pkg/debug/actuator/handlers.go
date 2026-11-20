@@ -331,8 +331,8 @@ type DIResponse struct {
 }
 
 func (m *Module) handleDI(c fiber.Ctx) error {
-	if m.injector == nil {
-		return fiber.NewError(fiber.StatusNotImplemented, "injector unavailable")
+	if m.runtimeInfo == nil {
+		return fiber.NewError(fiber.StatusNotImplemented, "runtime info unavailable")
 	}
 
 	format := c.Query("format", "mermaid")
@@ -340,7 +340,7 @@ func (m *Module) handleDI(c fiber.Ctx) error {
 		format = "mermaid"
 	}
 
-	return writeJSON(c, DIResponse{Format: format, Graph: renderDIGraph(m.injector, format)})
+	return writeJSON(c, DIResponse{Format: format, Graph: renderDIGraph(m.runtimeInfo.Snapshot(), format)})
 }
 
 // --- POST /loggers (auth unconditional) ---

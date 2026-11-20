@@ -1,12 +1,15 @@
 package fiberserver
 
 import (
-	"context"
 	"crypto/tls"
+	"fmt"
 	"net/netip"
+	"reflect"
+	"slices"
 	"time"
 
 	"github.com/Vilsol/lakta/pkg/config"
+	"github.com/Vilsol/lakta/pkg/lakta"
 	"github.com/go-viper/mapstructure/v2"
 	"github.com/gofiber/fiber/v3"
 	"github.com/knadh/koanf/v2"
@@ -24,14 +27,9 @@ const (
 	defaultIdleTimeout  = 120 * time.Second
 )
 
-// Router registers routes on a fiber app.
+// Router registers routes on a fiber app. It is the simplest shape WithRouter
+// accepts; see WithRouter for routers that receive dependencies.
 type Router func(app *fiber.App)
-
-// RouterCtx registers routes on a fiber app with context access, so a router
-// closure can resolve DI-provided registries (auth, validation, resilience)
-// via lakta.Invoke at route-definition time. The ctx carries the injector and
-// is passed during the fiber module's Init.
-type RouterCtx func(ctx context.Context, app *fiber.App)
 
 // Config represents configuration for HTTP Fiber server [Module]
 type Config struct {
@@ -67,11 +65,9 @@ type Config struct {
 	// failure renders as problem+json via the ErrorHandler.
 	StructValidator fiber.StructValidator `code_only:"WithStructValidator" koanf:"-"`
 
-	// Routers defines a list of Router functions to configure routes for a Fiber application.
-	Routers []Router `code_only:"WithRouter" koanf:"-"`
-
-	// RoutersCtx defines context-aware routers, invoked during Init after Routers.
-	RoutersCtx []RouterCtx `code_only:"WithRouterCtx" koanf:"-"`
+	// Routers are the router functions that register routes on the Fiber
+	// application, invoked during Init in registration order.
+	Routers []lakta.Constructor `code_only:"WithRouter" koanf:"-"`
 
 	// Raw passthrough for fiber.Config fields (app_name, read_timeout, etc.)
 	Raw config.Passthrough[fiber.Config] `koanf:",remain"`
@@ -80,11 +76,10 @@ type Config struct {
 // NewDefaultConfig returns default configuration
 func NewDefaultConfig() Config {
 	return Config{
-		Name:       config.DefaultInstanceName,
-		Host:       defaultHost,
-		Port:       defaultPort,
-		Routers:    make([]Router, 0),
-		RoutersCtx: make([]RouterCtx, 0),
+		Name:    config.DefaultInstanceName,
+		Host:    defaultHost,
+		Port:    defaultPort,
+		Routers: make([]lakta.Constructor, 0),
 	}
 }
 
@@ -168,16 +163,25 @@ func WithDefaults(cfg fiber.Config) Option {
 	return func(m *Config) { m.Defaults = &cfg }
 }
 
-// WithRouter adds router to the list of routers to be invoked (code-only).
-func WithRouter(router Router) Option {
-	return func(m *Config) { m.Routers = append(m.Routers, router) }
-}
+// WithRouter adds a router function, invoked during Init in registration order
+// (code-only). The router takes the *fiber.App, optionally a context.Context,
+// and any further parameters are resolved from DI; it may return an error:
+//
+//	func(app *fiber.App)
+//	func(app *fiber.App, h *Handlers)
+//	func(ctx context.Context, app *fiber.App, reg *auth.Registry) error
+//
+// It panics on any other shape, at the call site rather than at startup.
+func WithRouter(router any) Option {
+	appType := reflect.TypeFor[*fiber.App]()
+	constructor := lakta.NewConstructor(router, appType)
 
-// WithRouterCtx adds a context-aware router (code-only). Its closure runs during
-// the fiber module's Init after plain Routers; declare the registry it consumes
-// as a dep (or ensure the provider module inits earlier) so Invoke resolves.
-func WithRouterCtx(router RouterCtx) Option {
-	return func(m *Config) { m.RoutersCtx = append(m.RoutersCtx, router) }
+	t := reflect.TypeOf(router)
+	if !slices.Contains(slices.Collect(t.Ins()), appType) || len(constructor.Provides()) > 0 {
+		panic(fmt.Sprintf("fiberserver: router %T must accept *fiber.App and return nothing or an error", router))
+	}
+
+	return func(m *Config) { m.Routers = append(m.Routers, constructor) }
 }
 
 // WithTLSConfig sets an explicit *tls.Config, overriding TLS file config. Use

@@ -172,3 +172,15 @@ func TestStart_FatalWorkerErrorMakesNotReadyAndRestarts(t *testing.T) {
 	testza.AssertNil(t, <-done)
 	testza.AssertNil(t, m.Shutdown(context.Background()))
 }
+
+func TestInit_DisabledStillRegistersClient(t *testing.T) {
+	t.Parallel()
+	h := testkit.NewHarness(t)
+	m := NewModule(WithEnabled(false))
+	testza.AssertNil(t, m.Init(h.Ctx()))
+	t.Cleanup(func() { _ = m.Shutdown(context.Background()) })
+
+	c, err := lakta.Invoke[client.Client](h.Ctx())
+	testza.AssertNil(t, err)
+	testza.AssertNotNil(t, c)
+}

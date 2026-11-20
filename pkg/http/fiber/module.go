@@ -19,7 +19,6 @@ import (
 	"github.com/hellofresh/health-go/v5"
 	"github.com/knadh/koanf/v2"
 	"github.com/samber/oops"
-	"go.opentelemetry.io/otel/trace"
 	"golang.org/x/sync/errgroup"
 )
 
@@ -79,26 +78,18 @@ func (m *Module) Init(ctx context.Context) error {
 
 	app.Use(otelfiber.Middleware())
 
-	// Inject context
-	app.Use(func(c fiber.Ctx) error {
-		span := trace.SpanFromContext(c.Context())
-		runtimeCtx := trace.ContextWithSpan(m.RuntimeCtx(), span)
-		c.SetContext(runtimeCtx)
-		return c.Next()
-	})
+	app.Use(m.joinRuntimeContext)
 
 	for _, router := range m.config.Routers {
-		router(app)
-	}
-
-	for _, router := range m.config.RoutersCtx {
-		router(ctx, app)
+		if _, err := router.Call(ctx, app); err != nil {
+			return oops.Wrapf(err, "failed to register routes")
+		}
 	}
 
 	m.server = app
 
-	// Provide-if-absent a single shared routes registry: do/v2 overrides
-	// same-type providers, so the first fiber instance to init seeds the one
+	// Provide-if-absent a single shared routes registry: a type can only be
+	// provided once, so the first fiber instance to init seeds the one
 	// registry and every instance appends its snapshot at Start. Guarded for
 	// bare test contexts that carry no injector.
 	if lakta.HasInjector(ctx) {
@@ -117,6 +108,24 @@ func (m *Module) Init(ctx context.Context) error {
 	m.addrPort = addrPort
 
 	return nil
+}
+
+// joinRuntimeContext extends the request context with the runtime one, so DI
+// and the logger resolve from c.Context() without dropping request-scoped
+// values set by earlier middleware.
+func (m *Module) joinRuntimeContext(c fiber.Ctx) error {
+	ctx, release := lakta.JoinContext(m.RuntimeCtx(), c.Context())
+	c.SetContext(ctx)
+
+	// The error handler runs after this middleware returns and reads
+	// c.Context() too: leave it the same values on a context that release
+	// does not cancel.
+	defer func() {
+		c.SetContext(context.WithoutCancel(ctx))
+		release()
+	}()
+
+	return c.Next() //nolint:wrapcheck // handler errors must reach fiber's error handler unchanged
 }
 
 // Start begins listening and serving HTTP requests.
@@ -182,9 +191,10 @@ func (m *Module) Start(ctx context.Context) error {
 	return nil
 }
 
-// Dependencies declares the optional types this module needs from DI before Init.
+// Dependencies declares what this module needs from DI before Init: whatever
+// its routers take as parameters, and optionally the config.
 func (m *Module) Dependencies() ([]reflect.Type, []reflect.Type) {
-	return nil, []reflect.Type{
+	return lakta.DependenciesOf(m.config.Routers...), []reflect.Type{
 		reflect.TypeFor[*koanf.Koanf](),
 	}
 }

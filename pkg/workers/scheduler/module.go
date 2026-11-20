@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"maps"
 	"reflect"
+	"slices"
 	"time"
 
 	"github.com/Vilsol/lakta/pkg/config"
@@ -13,7 +14,6 @@ import (
 	"github.com/go-co-op/gocron/v2" // verified v2.21.2
 	"github.com/knadh/koanf/v2"
 	"github.com/samber/oops"
-	otelmetric "go.opentelemetry.io/otel/metric"
 	oteltrace "go.opentelemetry.io/otel/trace"
 	nooptrace "go.opentelemetry.io/otel/trace/noop"
 )
@@ -78,6 +78,20 @@ func (m *Module) Init(ctx context.Context) error {
 		specs:  make(map[string]JobSpec),
 	}
 
+	for name, binder := range m.config.jobBinders {
+		run, err := binder.Bind(ctx)
+		if err != nil {
+			return oops.Wrapf(err, "failed to resolve dependencies of job %q", name)
+		}
+
+		spec := m.config.CodeJobs[name]
+		spec.Handler = func(ctx context.Context) error {
+			_, err := run(ctx)
+			return err
+		}
+		m.config.CodeJobs[name] = spec
+	}
+
 	for name, spec := range m.config.MergedJobs() {
 		if err := m.sched.Register(name, spec); err != nil {
 			return oops.Wrapf(err, "failed to register job %q", name)
@@ -103,14 +117,14 @@ func (m *Module) Provides() []reflect.Type {
 	}
 }
 
-// Dependencies declares the optional types this module needs from DI before Init.
-// The otel module always provides a MeterProvider (noop when disabled), so
-// declaring it orders otel before the scheduler; the tracer is resolved
-// analogously and falls back to noop when otel is absent entirely.
+// Dependencies requires what WithJob handlers take from DI and declares the
+// optional types this module uses before Init. The otel module always provides
+// a TracerProvider (noop when disabled), so declaring it orders otel before the
+// scheduler; the tracer falls back to noop when otel is absent entirely.
 func (m *Module) Dependencies() ([]reflect.Type, []reflect.Type) {
-	return nil, []reflect.Type{
+	return lakta.DependenciesOf(slices.Collect(maps.Values(m.config.jobBinders))...), []reflect.Type{
 		reflect.TypeFor[*koanf.Koanf](),
-		reflect.TypeFor[otelmetric.MeterProvider](),
+		reflect.TypeFor[oteltrace.TracerProvider](),
 	}
 }
 
@@ -142,6 +156,7 @@ func (m *Module) OnReload(k *koanf.Koanf) {
 	reloaded := NewDefaultConfig()
 	reloaded.Name = m.config.Name
 	reloaded.CodeJobs = m.config.CodeJobs
+	reloaded.jobBinders = m.config.jobBinders
 
 	if err := reloaded.LoadFromKoanf(k, m.ConfigPath()); err != nil {
 		slox.Error(ctx, "failed to reload scheduler config", slog.Any("error", err))

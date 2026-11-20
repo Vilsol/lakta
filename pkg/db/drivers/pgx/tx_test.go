@@ -8,10 +8,10 @@ import (
 
 	"github.com/MarvinJWendt/testza"
 	pkgpgx "github.com/Vilsol/lakta/pkg/db/drivers/pgx"
+	"github.com/Vilsol/lakta/pkg/lakta"
 	"github.com/Vilsol/lakta/pkg/testkit"
 	"github.com/Vilsol/lakta/pkg/workers/pool"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/samber/do/v2"
 )
 
 // setupTxTest spins up a Postgres container, wires the pgx module into a harness
@@ -29,7 +29,7 @@ func setupTxTest(t *testing.T) (context.Context, *pgxpool.Pool) {
 	testza.AssertNil(t, m.StartAsync(h.Ctx()))
 	t.Cleanup(func() { _ = m.Shutdown(context.Background()) })
 
-	poolConn, err := do.Invoke[*pgxpool.Pool](h.Injector())
+	poolConn, err := lakta.Invoke[*pgxpool.Pool](h.Ctx())
 	testza.AssertNil(t, err)
 
 	_, err = poolConn.Exec(h.Ctx(), "CREATE TABLE items (id int PRIMARY KEY)")

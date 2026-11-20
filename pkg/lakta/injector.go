@@ -2,55 +2,56 @@ package lakta
 
 import (
 	"context"
+	"fmt"
+	"reflect"
 
-	"github.com/samber/do/v2"
+	"github.com/samber/oops"
 )
 
-type injectorKey struct{}
-
-// GetInjector returns the injector from the context.
-func GetInjector(ctx context.Context) do.Injector { //nolint:ireturn
-	injector, ok := ctx.Value(injectorKey{}).(do.Injector)
-	if !ok {
-		panic("injector not found in context")
-	}
-	return injector
+// NewContext returns a context carrying a fresh, empty DI container. The
+// runtime creates one itself; this is for code that needs DI without a runtime,
+// such as one-off commands and tests.
+func NewContext(ctx context.Context) context.Context {
+	return context.WithValue(ctx, containerKey{}, &container{values: make(map[reflect.Type]any)})
 }
 
-// tryInjector is the non-panicking sibling of GetInjector: it reports whether
-// ctx carries an injector instead of panicking, so RunContext can adopt a
-// pre-seeded one. Unexported — GetInjector keeps its panic contract.
-func tryInjector(ctx context.Context) (do.Injector, bool) { //nolint:ireturn
-	inj, ok := ctx.Value(injectorKey{}).(do.Injector)
-	return inj, ok
-}
-
-// WithInjector returns a new context with the injector set.
-func WithInjector(ctx context.Context, injector do.Injector) context.Context {
-	return context.WithValue(ctx, injectorKey{}, injector)
-}
-
-// HasInjector reports whether ctx carries a DI injector. Modules whose Init may
+// HasInjector reports whether ctx carries a DI container. Modules whose Init may
 // run under a bare (test) context use it to guard optional DI access that would
-// otherwise panic via GetInjector.
+// otherwise panic.
 func HasInjector(ctx context.Context) bool {
-	_, ok := tryInjector(ctx)
+	_, ok := ctx.Value(containerKey{}).(*container)
 	return ok
 }
 
-// Provide injects a provider into the injector.
-func Provide[T any](ctx context.Context, provider do.Provider[T]) {
-	do.Provide(GetInjector(ctx), provider)
-}
-
-// ProvideValue injects a pre-created value into the injector.
+// ProvideValue registers value under type T. It panics if T is already
+// provided: two providers of one type is a wiring error, not a runtime condition.
 func ProvideValue[T any](ctx context.Context, value T) {
-	do.Provide(GetInjector(ctx), func(_ do.Injector) (T, error) {
-		return value, nil
-	})
+	t := reflect.TypeFor[T]()
+	if !containerOf(ctx).set(t, value) {
+		panic(fmt.Sprintf("lakta: type %v is already provided", t))
+	}
 }
 
-// Invoke retrieves a value of type T from the injector in the context.
+// Invoke retrieves the value of type T from the DI container in ctx.
 func Invoke[T any](ctx context.Context) (T, error) { //nolint:ireturn
-	return do.Invoke[T](GetInjector(ctx))
+	t := reflect.TypeFor[T]()
+
+	v, ok := containerOf(ctx).get(t)
+	if !ok {
+		var zero T
+		return zero, oops.With("type", t.String()).Errorf("no value of type %v is provided", t)
+	}
+
+	value, _ := v.(T)
+	return value, nil
+}
+
+// MustInvoke is Invoke for wiring code where a missing value is a programming
+// error: it panics instead of returning one.
+func MustInvoke[T any](ctx context.Context) T { //nolint:ireturn
+	value, err := Invoke[T](ctx)
+	if err != nil {
+		panic(err)
+	}
+	return value
 }

@@ -1158,7 +1158,7 @@
       "properties": {
         "enabled": {
           "type": "boolean",
-          "description": "enabled turns the client and worker on. When false, nothing connects and",
+          "description": "enabled turns the worker on. When false no worker runs and Start just",
           "default": true
         },
         "insecure": {

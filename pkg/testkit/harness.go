@@ -8,13 +8,11 @@ import (
 	"github.com/Vilsol/lakta/pkg/config"
 	"github.com/Vilsol/lakta/pkg/lakta"
 	"github.com/knadh/koanf/v2"
-	"github.com/samber/do/v2"
 )
 
 // Harness provides a test context with a DI injector for testing lakta modules.
 type Harness struct {
 	t        *testing.T
-	injector do.Injector
 	ctx      context.Context //nolint:containedctx
 	notifier *ReloadNotifier
 }
@@ -22,13 +20,9 @@ type Harness struct {
 // NewHarness creates a new test harness with an injector-backed context.
 func NewHarness(t *testing.T) *Harness {
 	t.Helper()
-	injector := do.New()
-	ctx := lakta.WithInjector(context.Background(), injector)
-
 	return &Harness{
 		t:        t,
-		injector: injector,
-		ctx:      ctx,
+		ctx:      lakta.NewContext(context.Background()),
 		notifier: &ReloadNotifier{},
 	}
 }
@@ -45,12 +39,8 @@ func (h *Harness) WithData(data map[string]any) *Harness {
 
 // WithKoanf provides a pre-built koanf and config.ReloadNotifier in DI.
 func (h *Harness) WithKoanf(k *koanf.Koanf) *Harness {
-	do.Provide(h.injector, func(_ do.Injector) (*koanf.Koanf, error) {
-		return k, nil
-	})
-	do.Provide(h.injector, func(_ do.Injector) (config.ReloadNotifier, error) {
-		return h.notifier, nil
-	})
+	lakta.ProvideValue(h.ctx, k)
+	lakta.ProvideValue[config.ReloadNotifier](h.ctx, h.notifier)
 	return h
 }
 
@@ -64,14 +54,9 @@ func (h *Harness) Notifier() *ReloadNotifier {
 	return h.notifier
 }
 
-// Injector returns the DI injector.
-func (h *Harness) Injector() do.Injector { //nolint:ireturn
-	return h.injector
-}
-
-// WithProvider registers an arbitrary DI provider in the harness.
-func WithProvider[T any](h *Harness, provider func(do.Injector) (T, error)) *Harness {
-	do.Provide(h.injector, provider)
+// WithValue registers a value in the harness's DI. Free fn: Go has no generic methods.
+func WithValue[T any](h *Harness, value T) *Harness {
+	lakta.ProvideValue(h.ctx, value)
 	return h
 }
 

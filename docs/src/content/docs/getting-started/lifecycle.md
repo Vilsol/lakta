@@ -48,11 +48,11 @@ description: How Lakta initializes, starts, and shuts down modules.
 
 Before any `Init` runs, the runtime topologically sorts all modules using their `Provider` and `Dependent` declarations (Kahn's algorithm). Modules that declare neither preserve their relative order.
 
-If a module declares a required dependency with no registered provider, the runtime returns an error immediately — before any `Init` fires.
+If a module declares a required dependency that no module provides, the runtime returns an error immediately — before any `Init` fires. This covers the parameters of constructors passed to `lakta.Provide` and to module options such as `grpcserver.WithService` and `fiberserver.WithRouter`.
 
 ### 2. Init (sequential, dependency order)
 
-Modules are initialized one at a time in the resolved order. By the time a module's `Init` runs, everything it declared as a dependency has already been registered in DI.
+Modules are initialized one at a time in the resolved order. By the time a module's `Init` runs, the modules it depends on have already run theirs. The runtime verifies this for required dependencies: if the providing module did not register the type during its `Init` (for example because it is disabled by config, or registers it later in `Start`), startup fails with an error naming both modules.
 
 ```
 [sorted] config.Init() → tint.Init() → slog.Init() → otel.Init() → ...
@@ -82,7 +82,7 @@ On `SIGTERM`, `SIGINT`, or any start error, the runtime calls every module's `Sh
 
 ## Automatic dependency ordering
 
-Pass `Provider` and `Dependent` to let the runtime determine order for you:
+Implement `Provider` and `Dependent` on a module to let the runtime determine order for you. A module must register everything it lists in `Provides()` during `Init`:
 
 ```go
 type MyModule struct{}

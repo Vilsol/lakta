@@ -32,18 +32,21 @@ lakta.NewRuntime(
 
 ## Registering custom checks
 
+The module registers a `*health.Health` in DI. Take it as a parameter of a function passed to `lakta.Provide`, together with whatever the check needs:
+
 ```go compile=skip
-func (m *MyModule) Init(ctx context.Context) error {
-    h := do.MustInvoke[*health.Health](lakta.GetInjector(ctx))
-    h.Register(health.Config{
+// Add to the runtime with lakta.Provide(registerChecks).
+func registerChecks(h *health.Health, pool *pgxpool.Pool) error {
+    return h.Register(health.Config{
         Name: "database",
         Check: func(ctx context.Context) error {
-            return m.pool.Ping(ctx)
+            return pool.Ping(ctx)
         },
     })
-    return nil
 }
 ```
+
+A custom module does the same in its `Init` after declaring `*health.Health` as a dependency. Checks known when the runtime is assembled can be passed with `health.WithCheck`.
 
 ## Configuration Reference
 

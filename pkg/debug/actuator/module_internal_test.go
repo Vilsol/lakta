@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -16,6 +17,11 @@ import (
 	"github.com/Vilsol/lakta/pkg/testkit"
 	"github.com/gofiber/fiber/v3"
 	"github.com/hellofresh/health-go/v5"
+)
+
+const (
+	typeKoanf      = "*koanf.Koanf"
+	typeClientConn = "*grpc.ClientConn"
 )
 
 type fakeLevelController struct{ lvl slog.Level }
@@ -142,14 +148,76 @@ func TestLoggersEndpointFlipsLevel(t *testing.T) {
 	testza.AssertEqual(t, slog.LevelDebug, fake.lvl)
 }
 
-func TestDIEndpointRendersGraph(t *testing.T) {
+func diFixture() []lakta.ModuleInfo {
+	return []lakta.ModuleInfo{
+		{Type: "*config.Module", InitOrder: 0, Provides: []string{typeKoanf}},
+		{Type: "*pgx.Module", Name: "main", InitOrder: 1, Provides: []string{"*pgxpool.Pool"}, Requires: []string{typeKoanf}},
+		{Type: "*app.Module", InitOrder: 2, Requires: []string{"*pgxpool.Pool"}, Optional: []string{typeKoanf, "*health.Health"}},
+	}
+}
+
+func TestRenderDIGraphMermaid(t *testing.T) {
 	t.Parallel()
 
-	h := testkit.NewHarness(t)
-	lakta.ProvideValue(h.Ctx(), &demoService{})
+	want := `graph LR
+  m0["*config.Module"]
+  m1["*pgx.Module (main)"]
+  m2["*app.Module"]
+  m1 -->|"*koanf.Koanf"| m0
+  m2 -->|"*pgxpool.Pool"| m1
+  m2 -.->|"*koanf.Koanf"| m0
+`
+	// Repeated renders guard against map-iteration order leaking into the output.
+	for range 20 {
+		testza.AssertEqual(t, want, renderDIGraph(diFixture(), "mermaid"))
+	}
+}
 
-	act := NewModule(WithEnabled(true))
-	testza.AssertNoError(t, act.Init(h.Ctx()))
+func TestRenderDIGraphDOT(t *testing.T) {
+	t.Parallel()
+
+	want := `digraph di {
+  m0 [label="*config.Module"];
+  m1 [label="*pgx.Module (main)"];
+  m2 [label="*app.Module"];
+  m1 -> m0 [label="*koanf.Koanf"];
+  m2 -> m1 [label="*pgxpool.Pool"];
+  m2 -> m0 [label="*koanf.Koanf", style=dashed];
+}
+`
+	for range 20 {
+		testza.AssertEqual(t, want, renderDIGraph(diFixture(), "dot"))
+	}
+}
+
+func TestRenderDIGraphSkipsSelfAndFansOutToDuplicateProviders(t *testing.T) {
+	t.Parallel()
+
+	graph := renderDIGraph([]lakta.ModuleInfo{
+		{Type: "*grpc.Module", Name: "a", InitOrder: 0, Provides: []string{typeClientConn}, Optional: []string{typeClientConn}},
+		{Type: "*grpc.Module", Name: "b", InitOrder: 1, Provides: []string{typeClientConn}},
+		{Type: "*app.Module", InitOrder: 2, Requires: []string{typeClientConn}},
+	}, "mermaid")
+
+	testza.AssertFalse(t, strings.Contains(graph, "m0 -.->|\"*grpc.ClientConn\"| m0"))
+	testza.AssertTrue(t, strings.Contains(graph, "m0 -.->|\"*grpc.ClientConn\"| m1"))
+	testza.AssertTrue(t, strings.Contains(graph, "m2 -->|\"*grpc.ClientConn\"| m0\n  m2 -->|\"*grpc.ClientConn\"| m1\n"))
+}
+
+func TestDIEndpointRendersModuleGraph(t *testing.T) {
+	t.Parallel()
+
+	svc := reflect.TypeFor[*demoService]()
+	provider := testkit.NewMockProviderModule()
+	provider.ProvidesTypes = []reflect.Type{svc}
+	required := testkit.NewMockProviderModule()
+	required.RequiredDeps = []reflect.Type{svc}
+	optional := testkit.NewMockProviderModule()
+	optional.OptionalDeps = []reflect.Type{svc}
+	act := NewModule(WithEnabled(true), WithHost("127.0.0.1"), WithPort(0))
+
+	testkit.NewRuntimeHarness(t, provider, required, optional, act)
+	testkit.WaitForAddr(t, act)
 
 	resp, err := act.app.Test(httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/debug/di", nil))
 	testza.AssertNoError(t, err)
@@ -157,7 +225,30 @@ func TestDIEndpointRendersGraph(t *testing.T) {
 
 	out := decodeJSON[DIResponse](t, resp)
 	testza.AssertEqual(t, "mermaid", out.Format)
-	testza.AssertTrue(t, strings.Contains(out.Graph, "demoService"))
+	testza.AssertTrue(t, strings.HasPrefix(out.Graph, "graph LR\n  m0[\"*testkit.MockProviderModule\"]\n"))
+	testza.AssertTrue(t, strings.Contains(out.Graph, "m3[\"*actuator.Module (default)\"]"))
+	testza.AssertTrue(t, strings.Contains(out.Graph, "m1 -->|\"*actuator.demoService\"| m0\n"))
+	testza.AssertTrue(t, strings.Contains(out.Graph, "m2 -.->|\"*actuator.demoService\"| m0\n"))
+
+	respDOT, errDOT := act.app.Test(httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/debug/di?format=dot", nil))
+	testza.AssertNoError(t, errDOT)
+
+	dot := decodeJSON[DIResponse](t, respDOT)
+	testza.AssertEqual(t, "dot", dot.Format)
+	testza.AssertTrue(t, strings.HasPrefix(dot.Graph, "digraph di {\n"))
+	testza.AssertTrue(t, strings.Contains(dot.Graph, "m1 -> m0 [label=\"*actuator.demoService\"];\n"))
+	testza.AssertTrue(t, strings.Contains(dot.Graph, "m2 -> m0 [label=\"*actuator.demoService\", style=dashed];\n"))
+}
+
+func TestDIEndpointWithoutRuntimeInfo(t *testing.T) {
+	t.Parallel()
+
+	act, err := initModule(t, WithEnabled(true))
+	testza.AssertNoError(t, err)
+
+	resp, testErr := act.app.Test(httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/debug/di", nil))
+	testza.AssertNoError(t, testErr)
+	testza.AssertEqual(t, http.StatusNotImplemented, resp.StatusCode)
 }
 
 func TestModulesAndStartupEndpoints(t *testing.T) {

@@ -67,6 +67,12 @@ func (m *Module) Init(ctx context.Context) error {
 	return nil
 }
 
+// Provides declares the typed clients registered through WithClient, so their
+// consumers are ordered after this module.
+func (m *Module) Provides() []reflect.Type {
+	return m.config.clientTypes
+}
+
 // Dependencies declares the optional types this module needs from DI before Init.
 func (m *Module) Dependencies() ([]reflect.Type, []reflect.Type) {
 	return nil, []reflect.Type{

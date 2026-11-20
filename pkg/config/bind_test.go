@@ -261,3 +261,20 @@ func TestBind_LoadConfig(t *testing.T) {
 	testza.AssertNil(t, m.LoadConfig(newK))
 	testza.AssertEqual(t, 99, config.Get[testConfig](h.Ctx()).MaxRequests)
 }
+
+// Bind is listed before the config module on purpose: its declared *koanf.Koanf
+// dependency, not argument order, must make the config module init first.
+func TestBind_RuntimeInitsAfterConfigModuleRegardlessOfOrder(t *testing.T) {
+	t.Parallel()
+
+	rh := testkit.NewRuntimeHarness(t,
+		// Validate rejects the zero value, so startup also proves the values were read.
+		config.Bind[validatedConfig](keyApp, keyLimits),
+		config.NewModule(
+			config.WithConfigDirs("/nonexistent"),
+			config.WithValues(map[string]any{"app.limits.max_requests": 7}),
+		),
+	)
+
+	testza.AssertNil(t, rh.Shutdown())
+}

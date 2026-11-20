@@ -31,21 +31,27 @@ lakta.NewRuntime(
 
 ### Submitting tasks
 
-Resolve the `*Registry` from DI and look up a pool by name. `Submit` enqueues a fire-and-forget task: its context is detached from the submitter's cancellation but keeps its values, errors are logged, and panics are recovered.
+Take the `*pool.Registry` as a constructor parameter and look up a pool by name. `Submit` enqueues a fire-and-forget task: its context is detached from the submitter's cancellation but keeps its values, errors are logged, and panics are recovered.
 
 ```go compile=skip
-registry, err := lakta.Invoke[*pool.Registry](ctx)
-if err != nil {
-    return err
+type Notifier struct {
+    pools *pool.Registry
 }
-p, err := registry.Get("email")
-if err != nil {
-    return err
+
+func NewNotifier(pools *pool.Registry) *Notifier { return &Notifier{pools: pools} }
+
+func (n *Notifier) Send(ctx context.Context, msg Message) error {
+    p, err := n.pools.Get("email")
+    if err != nil {
+        return err
+    }
+    return p.Submit(ctx, func(ctx context.Context) error {
+        return sendEmail(ctx, msg)
+    })
 }
-err = p.Submit(ctx, func(ctx context.Context) error {
-    return sendEmail(ctx, msg)
-})
 ```
+
+Register the constructor with `lakta.Provide(NewNotifier)`.
 
 To await a result, use the generic `SubmitResult`, which returns a `*Future[T]`. Unlike `Submit`, the task keeps the submitter's live context, so cancellation propagates and a still-queued task is skipped once ctx is cancelled.
 
@@ -72,17 +78,19 @@ On shutdown the module drains every pool; `Submit` returns `pool.ErrPoolClosed` 
 
 ### Setup
 
-Register jobs with `WithJob(name, schedule, handler)`. The schedule is a 6-field cron expression (with seconds) or an `@every` interval such as `@every 5m`.
+Register jobs with `WithJob(name, schedule, fn)`. The schedule is a 6-field cron expression (with seconds) or an `@every` interval such as `@every 5m`.
 
 ```go compile=skip
 scheduler.NewModule(
     scheduler.WithTimezone("UTC"),
-    scheduler.WithJob("cleanup", "0 0 * * * *", func(ctx context.Context) error {
-        return purgeExpired(ctx)
+    scheduler.WithJob("cleanup", "0 0 * * * *", func(ctx context.Context, store *Store) error {
+        return store.PurgeExpired(ctx)
     }),
-    scheduler.WithJob("heartbeat", "@every 30s", ping),
+    scheduler.WithJob("heartbeat", "@every 30s", ping), // func(ctx context.Context) error
 ),
 ```
+
+`fn` is a function returning `error`. It may take a `context.Context`, which receives the run's context, and any number of further parameters, which are resolved from DI once during `Init` and reused on every run. Those parameter types become required dependencies of the module, so a missing one fails startup before any module initializes instead of on the first run. `WithJob` panics at the call site if `fn` has any other shape.
 
 Config may override a job's `schedule`, `timezone`, `jitter`, `overlap`, and `enabled` fields by name; the code-owned handler always persists, including across hot-reload. A job is registered unless a config entry explicitly sets `enabled: false`.
 
@@ -96,13 +104,10 @@ Config may override a job's `schedule`, `timezone`, `jitter`, `overlap`, and `en
 
 ### Introspection and manual runs
 
-Resolve the `*Scheduler` from DI to register jobs during a module's own `Init`, run a job out of schedule, or inspect state.
+The module registers a `*scheduler.Scheduler` in DI. Take it as a constructor parameter (or declare it as a dependency of your own module) to register more jobs, run a job out of schedule, or inspect state.
 
 ```go compile=skip
-sched, err := lakta.Invoke[*scheduler.Scheduler](ctx)
-if err != nil {
-    return err
-}
+// sched is the *scheduler.Scheduler received as a constructor parameter.
 _ = sched.RunNow("cleanup")          // fire once, out of schedule
 next, _ := sched.NextRun("cleanup")  // next scheduled fire
 jobs := sched.Jobs()                 // []JobInfo snapshot, sorted by name

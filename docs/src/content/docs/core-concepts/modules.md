@@ -14,7 +14,9 @@ type Module interface {
 }
 ```
 
-Use `Init` to register DI providers and wire up dependencies. Use `Shutdown` to release resources.
+Use `Init` to build the module's state and register the values it provides in DI. Use `Shutdown` to release resources.
+
+Application code rarely needs to implement `Module` directly: `lakta.Provide(constructors...)` returns a module that builds values from constructor functions. See [Dependency Injection](/lakta/core-concepts/dependency-injection/).
 
 ## SyncModule
 
@@ -58,6 +60,8 @@ func (m *MyModule) Provides() []reflect.Type {
 }
 ```
 
+Every type listed here must be registered with `lakta.ProvideValue` during `Init`, not in `Start` or `StartAsync`: dependents are built during their own `Init`. Do I/O such as connecting in `Start`/`StartAsync`.
+
 ## Dependent
 
 Declares what types this module needs before its `Init` runs:
@@ -76,7 +80,7 @@ func (m *MyModule) Dependencies() (required, optional []reflect.Type) {
 }
 ```
 
-**Required** deps that have no registered provider cause a startup error before any `Init` fires. **Optional** deps are silently skipped if unavailable.
+**Required** deps that no module provides cause a startup error before any `Init` fires. A required dep that its provider declared but did not register during `Init` fails startup just before the dependent's `Init`. **Optional** deps are silently skipped if unavailable.
 
 Together, `Provider` and `Dependent` let the runtime topologically sort modules — you don't need to pass them to `NewRuntime` in any particular order. See [Module Lifecycle](/lakta/getting-started/lifecycle/) for details.
 
@@ -91,11 +95,11 @@ type Configurable interface {
 }
 ```
 
-The runtime calls `LoadConfig` automatically before `Init` using the sub-tree at `ConfigPath()`.
+The runtime calls `LoadConfig` automatically before `Init` when `ConfigPath()` exists in the loaded config. It passes the whole config; the module unmarshals the sub-tree at `ConfigPath()`.
 
 ## NamedModule
 
-Enables multiple instances of the same module type:
+Gives a module instance a name, which selects its config block:
 
 ```go
 type NamedModule interface {

@@ -33,7 +33,7 @@ lakta.NewRuntime(
 
 ## Using a cache
 
-Resolve the `*cache.Registry` from DI, then bind concrete key/value types with `cache.Named`. The first call for a name fixes its `(K, V)` and builds the underlying cache; later calls with the same name return the same handle.
+Take the `*cache.Registry` as a constructor parameter, or look it up with `lakta.Invoke` as below, then bind concrete key/value types with `cache.Named`. The first call for a name fixes its `(K, V)` and builds the underlying cache; later calls with the same name return the same handle.
 
 ```go compile=skip
 reg, err := lakta.Invoke[*cache.Registry](ctx)

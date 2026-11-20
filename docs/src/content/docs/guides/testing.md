@@ -5,65 +5,113 @@ description: Unit and integration testing using Harness, RuntimeHarness, and moc
 
 `pkg/testkit` provides test infrastructure so you can test modules without spinning up a full service.
 
-## Harness — unit testing a module
+## Application code needs no harness
 
-`NewHarness` creates a context with a DI injector, suitable for testing a single module's `Init` in isolation.
+Types that receive their dependencies through a constructor are tested by calling the constructor with fakes. No DI context is involved:
 
 ```go
-func TestMyModule_Init(t *testing.T) {
-    h := testkit.NewHarness(t)
+func TestHandlers_ListOrders(t *testing.T) {
+    h := NewHandlers(&fakeDataClient{})
 
-    // Provide config if the module is Configurable
-    h = h.WithData(map[string]any{
-        "modules.mymodule.default.host": "localhost",
-        "modules.mymodule.default.port": 8080,
-    })
-
-    // Provide any DI dependencies the module needs
-    testkit.WithProvider[*pgxpool.Pool](h, func(do.Injector) (*pgxpool.Pool, error) {
-        return fakePool, nil
-    })
-
-    m := mymodule.NewModule()
-    testza.AssertNoError(t, m.Init(h.Ctx()))
-
-    // Invoke what the module registered
-    svc := do.MustInvoke[*mymodule.MyService](lakta.GetInjector(h.Ctx()))
-    testza.AssertNotNil(t, svc)
+    // call h.listOrders and assert
 }
 ```
 
+The rest of this page is about testing modules and the wiring between them.
+
+## Harness — unit testing a module
+
+`NewHarness` creates a context that carries DI, suitable for testing a single module's `Init` in isolation.
+
+```go
+func TestMyModule_Init(t *testing.T) {
+    // Provide config if the module is Configurable
+    h := testkit.NewHarness(t).WithData(map[string]any{
+        "modules": map[string]any{"app": map[string]any{"mymodule": map[string]any{
+            "default": map[string]any{"host": "0.0.0.0", "port": 9000},
+        }}},
+    })
+
+    m := mymodule.NewModule()
+
+    // The runtime calls LoadConfig before Init; with a Harness you do it yourself.
+    k, err := lakta.Invoke[*koanf.Koanf](h.Ctx())
+    testza.AssertNoError(t, err)
+    testza.AssertNoError(t, m.LoadConfig(k))
+
+    testza.AssertNoError(t, m.Init(h.Ctx()))
+
+    // Look up what the module registered
+    svc, err := lakta.Invoke[*mymodule.MyService](h.Ctx())
+    testza.AssertNoError(t, err)
+    testza.AssertEqual(t, "0.0.0.0:9000", svc.Address)
+}
+```
+
+Register any values the module reads from DI with `testkit.WithValue` before calling `Init`:
+
+```go compile=test imports="log/slog,github.com/Vilsol/lakta/pkg/lakta,github.com/Vilsol/lakta/pkg/testkit"
+h := testkit.NewHarness(t)
+testkit.WithValue(h, slog.New(slog.DiscardHandler))
+
+logger, err := lakta.Invoke[*slog.Logger](h.Ctx())
+if err != nil {
+    t.Fatal(err)
+}
+_ = logger
+```
+
+`WithValue` registers the value under its static type. To register it as an interface, name the type: `testkit.WithValue[v1.DataServiceClient](h, fake)`.
+
 ## RuntimeHarness — integration testing
 
-`NewRuntimeHarness` starts a full `Runtime` in a goroutine and gives you a `Shutdown()` to stop it cleanly.
+`NewRuntimeHarness` starts a full `Runtime` in a goroutine and gives you a `Shutdown()` to stop it cleanly. `Shutdown` returns the runtime's error, so a wiring mistake such as a missing dependency fails the test.
 
 ```go
 func TestMyModule_Start(t *testing.T) {
     rh := testkit.NewRuntimeHarness(t,
-        config.NewModule(),
+        config.NewModule(config.WithConfigDirs("/nonexistent")), // skip config files
+        tint.NewModule(),
         slog.NewModule(),
         mymodule.NewModule(),
     )
-    defer rh.Shutdown()
 
     // runtime is now running; test behavior
     // e.g. make an HTTP request, invoke a gRPC method
+
+    testza.AssertNoError(t, rh.Shutdown())
 }
+```
+
+To replace a dependency with a fake, provide the fake from a constructor. The modules and constructors under test receive it like any other value:
+
+```go
+rh := testkit.NewRuntimeHarness(t,
+    lakta.Provide(
+        func() v1.DataServiceClient { return &fakeDataClient{} },
+        NewHandlers, // func NewHandlers(c v1.DataServiceClient) *Handlers
+    ),
+    fiberserver.NewModule(fiberserver.WithRouter(registerRoutes)),
+)
 ```
 
 ## Mock modules
 
 Use mock modules to satisfy the runtime when you don't need real implementations:
 
-```go
-mock := testkit.NewMockModule()          // basic Module
-syncMock := testkit.NewMockSyncModule()  // SyncModule, has BlockStart chan
-asyncMock := testkit.NewMockAsyncModule()
+```go compile=test imports="github.com/Vilsol/lakta/pkg/testkit"
+mock := testkit.NewMockModule()           // basic Module
+syncMock := testkit.NewMockSyncModule()   // SyncModule, has BlockStart chan
+asyncMock := testkit.NewMockAsyncModule() // AsyncModule
+_, _, _ = mock, syncMock, asyncMock
 ```
 
-`MockSyncModule.BlockStart` is a `chan struct{}` — close it to unblock `Start`:
+`MockSyncModule.BlockStart` is a `chan struct{}`, nil by default. Set it to make `Start` block until the channel is closed or the context is cancelled:
 
-```go
+```go compile=test imports="time,github.com/Vilsol/lakta/pkg/testkit"
+syncMock := testkit.NewMockSyncModule()
+syncMock.BlockStart = make(chan struct{})
+
 go func() {
     time.Sleep(100 * time.Millisecond)
     close(syncMock.BlockStart)
@@ -72,10 +120,17 @@ go func() {
 
 ## Hot-reload testing
 
-```go
-h := testkit.NewHarness(t).WithData(initialData)
-notifier := do.MustInvoke[*config.ReloadNotifier](lakta.GetInjector(h.Ctx()))
-notifier.FireReload(newKoanf)  // triggers all registered OnReload callbacks
+A harness with config also provides a `config.ReloadNotifier`. `h.Notifier()` returns it so the test can fire a reload:
+
+```go compile=test imports="github.com/knadh/koanf/v2,github.com/Vilsol/lakta/pkg/testkit"
+h := testkit.NewHarness(t).WithData(map[string]any{
+    "app": map[string]any{"workers": 8},
+})
+
+newK := koanf.New(".")
+_ = newK.Load(testkit.MapProvider(map[string]any{"app": map[string]any{"workers": 16}}), nil)
+
+h.Notifier().FireReload(newK) // calls every registered OnReload callback
 ```
 
 ## Assertions

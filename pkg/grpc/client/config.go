@@ -2,12 +2,12 @@ package grpcclient
 
 import (
 	"context"
+	"reflect"
 	"time"
 
 	"github.com/Vilsol/lakta/pkg/config"
 	"github.com/Vilsol/lakta/pkg/lakta"
 	"github.com/knadh/koanf/v2"
-	"github.com/samber/do/v2"
 	"github.com/samber/oops"
 	"go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc"
 	"google.golang.org/grpc"
@@ -46,6 +46,9 @@ type Config struct {
 
 	// ClientRegistrars contains a list of functions to register typed gRPC clients with a client connection during setup.
 	ClientRegistrars []ClientRegistrar `code_only:"WithClient" koanf:"-"`
+
+	// clientTypes are the client types WithClient registers, for Provides().
+	clientTypes []reflect.Type
 }
 
 // NewDefaultConfig returns default configuration.
@@ -143,10 +146,9 @@ func WithCredentials(creds credentials.TransportCredentials) Option {
 // WithClient registers a typed client constructor (code-only).
 func WithClient[T any](constructor func(grpc.ClientConnInterface) T) Option {
 	return func(m *Config) {
+		m.clientTypes = append(m.clientTypes, reflect.TypeFor[T]())
 		m.ClientRegistrars = append(m.ClientRegistrars, func(ctx context.Context, conn *grpc.ClientConn) {
-			lakta.Provide(ctx, func(_ do.Injector) (T, error) {
-				return constructor(conn), nil
-			})
+			lakta.ProvideValue(ctx, constructor(conn))
 		})
 	}
 }

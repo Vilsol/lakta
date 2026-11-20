@@ -4,11 +4,11 @@ go 1.26.4
 
 require (
 	github.com/Masterminds/squirrel v1.5.4
-	github.com/Vilsol/lakta v0.5.0
+	github.com/Vilsol/lakta v0.5.1
 	github.com/Vilsol/lakta/pkg/db/drivers/pgx v0.0.0-00010101000000-000000000000
 	github.com/Vilsol/lakta/pkg/db/sql v0.0.0-00010101000000-000000000000
 	github.com/Vilsol/lakta/pkg/grpc v0.0.0-00010101000000-000000000000
-	github.com/Vilsol/lakta/pkg/health v0.5.0
+	github.com/Vilsol/lakta/pkg/health v0.5.1
 	github.com/Vilsol/lakta/pkg/http/fiber v0.0.0-00010101000000-000000000000
 	github.com/Vilsol/lakta/pkg/logging/slog v0.0.0-00010101000000-000000000000
 	github.com/Vilsol/lakta/pkg/logging/tint v0.0.0-00010101000000-000000000000
@@ -17,7 +17,6 @@ require (
 	github.com/Vilsol/slox v0.1.0
 	github.com/gofiber/fiber/v3 v3.4.0
 	github.com/google/uuid v1.6.0
-	github.com/samber/do/v2 v2.1.0
 	github.com/samber/oops v1.23.0
 	go.temporal.io/sdk v1.47.0
 	google.golang.org/grpc v1.83.2
@@ -80,7 +79,6 @@ require (
 	github.com/prometheus/procfs v0.21.1 // indirect
 	github.com/remychantenay/slog-otel v1.3.5 // indirect
 	github.com/robfig/cron v1.2.0 // indirect
-	github.com/samber/go-type-to-string v1.8.0 // indirect
 	github.com/samber/lo v1.53.0 // indirect
 	github.com/sethvargo/go-retry v0.4.0 // indirect
 	github.com/sourcegraph/conc v0.3.0 // indirect

@@ -14,7 +14,6 @@ import (
 	"github.com/coreos/go-oidc/v3/oidc"
 	"github.com/hellofresh/health-go/v5"
 	"github.com/knadh/koanf/v2"
-	"github.com/samber/do/v2"
 	"github.com/samber/oops"
 )
 
@@ -77,7 +76,7 @@ func (m *Module) Init(ctx context.Context) error {
 
 	lakta.ProvideValue(ctx, m.registry)
 
-	if h, herr := do.Invoke[*health.Health](lakta.GetInjector(ctx)); herr == nil {
+	if h, herr := lakta.Invoke[*health.Health](ctx); herr == nil {
 		if rerr := h.Register(health.Config{Name: "auth-verifier-" + m.config.Name, Check: m.registry.Ready}); rerr != nil {
 			return oops.Wrapf(rerr, "auth: failed to register readiness check")
 		}
@@ -88,7 +87,7 @@ func (m *Module) Init(ctx context.Context) error {
 
 // activeProfile prefers the config module's profile and falls back to the env var.
 func activeProfile(ctx context.Context) config.Profile {
-	if p, err := do.Invoke[config.Profile](lakta.GetInjector(ctx)); err == nil {
+	if p, err := lakta.Invoke[config.Profile](ctx); err == nil {
 		return p
 	}
 	return config.Profile(os.Getenv(profileEnvVar))

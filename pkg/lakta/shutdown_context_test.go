@@ -23,11 +23,7 @@ func TestRuntime_ShutdownContext_PreservesInjectorAndLogger(t *testing.T) {
 
 	m := testkit.NewMockModule()
 	m.OnShutdown = func(ctx context.Context) error {
-		// GetInjector panics when the injector is absent from the context.
-		defer func() { _ = recover() }()
-
-		_ = lakta.GetInjector(ctx)
-		injectorOK.Store(true)
+		injectorOK.Store(lakta.HasInjector(ctx))
 
 		if _, err := lakta.Invoke[*slog.Logger](ctx); err == nil {
 			loggerOK.Store(true)

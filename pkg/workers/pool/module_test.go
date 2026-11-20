@@ -10,7 +10,6 @@ import (
 	"github.com/Vilsol/lakta/pkg/workers/pool"
 	"github.com/knadh/koanf/providers/confmap"
 	"github.com/knadh/koanf/v2"
-	"github.com/samber/do/v2"
 )
 
 const prefix = "modules.workers.pool.default.pools."
@@ -26,7 +25,7 @@ func setup(t *testing.T, data map[string]any, options ...pool.Option) (*pool.Reg
 	testza.AssertNoError(t, m.Init(h.Ctx()))
 	t.Cleanup(func() { _ = m.Shutdown(context.Background()) })
 
-	reg, err := do.Invoke[*pool.Registry](lakta.GetInjector(h.Ctx()))
+	reg, err := lakta.Invoke[*pool.Registry](h.Ctx())
 	testza.AssertNoError(t, err)
 	return reg, m
 }

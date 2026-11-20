@@ -2,11 +2,14 @@ package scheduler
 
 import (
 	"context"
+	"fmt"
 	"maps"
+	"reflect"
 	"strings"
 	"time"
 
 	"github.com/Vilsol/lakta/pkg/config"
+	"github.com/Vilsol/lakta/pkg/lakta"
 	"github.com/go-co-op/gocron/v2" // verified v2.21.2
 	"github.com/knadh/koanf/v2"
 	"github.com/samber/oops"
@@ -61,6 +64,10 @@ type Config struct {
 	// with the same name overlays it field-by-field (config wins per field);
 	// the Handler always persists.
 	CodeJobs map[string]JobSpec `code_only:"WithJob" koanf:"-"`
+
+	// jobBinders are WithJob functions that take DI dependencies; Init binds
+	// each once and stores the resulting Handler in CodeJobs.
+	jobBinders map[string]lakta.Constructor
 }
 
 // NewDefaultConfig returns default configuration.
@@ -136,13 +143,46 @@ func WithTimezone(tz string) Option {
 // WithJob registers a code-owned job. Seeds CodeJobs[name] with Schedule +
 // Handler; the remaining JobSpec fields keep their zero defaults and config may
 // override them by the same name.
-func WithJob(name, schedule string, fn func(ctx context.Context) error) Option {
+//
+// fn is func(ctx context.Context) error, optionally with further parameters
+// that are resolved from DI once at Init (the context may then be omitted):
+//
+//	scheduler.WithJob("cleanup", "@every 1h", func(ctx context.Context, s *Store) error { return s.Cleanup(ctx) })
+//
+// It panics if fn is not such a function.
+func WithJob(name, schedule string, fn any) Option {
+	handler, plain := fn.(func(context.Context) error)
+
+	var binder lakta.Constructor
+	if !plain {
+		binder = jobConstructor(name, fn)
+	}
+
 	return func(m *Config) {
 		if m.CodeJobs == nil {
 			m.CodeJobs = make(map[string]JobSpec)
 		}
-		m.CodeJobs[name] = JobSpec{Schedule: schedule, Handler: fn}
+		if m.jobBinders == nil {
+			m.jobBinders = make(map[string]lakta.Constructor)
+		}
+
+		m.CodeJobs[name] = JobSpec{Schedule: schedule, Handler: handler}
+
+		delete(m.jobBinders, name)
+		if !plain {
+			m.jobBinders[name] = binder
+		}
 	}
+}
+
+// jobConstructor checks fn is a job function with DI dependencies and wraps it.
+func jobConstructor(name string, fn any) lakta.Constructor {
+	t := reflect.TypeOf(fn)
+	if t == nil || t.Kind() != reflect.Func || t.IsVariadic() || t.NumOut() != 1 || t.Out(0) != reflect.TypeFor[error]() {
+		panic(fmt.Sprintf("scheduler: job %q must be a func([context.Context, ]deps...) error, got %T", name, fn))
+	}
+
+	return lakta.NewConstructor(fn)
 }
 
 // gocronMode translates the overlap policy to the singleton job option. The

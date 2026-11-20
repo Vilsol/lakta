@@ -12,7 +12,6 @@ import (
 	"github.com/Vilsol/slox"
 	"github.com/hellofresh/health-go/v5"
 	"github.com/knadh/koanf/v2"
-	"github.com/samber/do/v2"
 	"github.com/samber/oops"
 	"github.com/spiffe/go-spiffe/v2/spiffeid"
 )
@@ -60,7 +59,7 @@ func (m *Module) Init(ctx context.Context) error {
 	m.source = &Source{trustDomain: td}
 	lakta.ProvideValue(ctx, m.source)
 
-	if h, herr := do.Invoke[*health.Health](lakta.GetInjector(ctx)); herr == nil {
+	if h, herr := lakta.Invoke[*health.Health](ctx); herr == nil {
 		if rerr := h.Register(health.Config{Name: "spiffe-" + m.config.Name, Check: m.source.Ready}); rerr != nil {
 			return oops.Wrapf(rerr, "spiffe: failed to register readiness check")
 		}
@@ -83,7 +82,7 @@ func (m *Module) DescribeConfig(k *koanf.Koanf) (any, error) {
 }
 
 func activeProfile(ctx context.Context) config.Profile {
-	if p, err := do.Invoke[config.Profile](lakta.GetInjector(ctx)); err == nil {
+	if p, err := lakta.Invoke[config.Profile](ctx); err == nil {
 		return p
 	}
 	return config.Profile(os.Getenv("LAKTA_PROFILE"))

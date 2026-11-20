@@ -21,7 +21,6 @@ import (
 	"github.com/gofiber/fiber/v3"
 	"github.com/hellofresh/health-go/v5"
 	"github.com/knadh/koanf/v2"
-	"github.com/samber/do/v2"
 	"github.com/samber/oops"
 )
 
@@ -38,7 +37,6 @@ type Module struct {
 	listener net.Listener
 
 	redactor *Redactor
-	injector do.Injector
 
 	// Optional dependencies resolved during Init; nil when the source is absent.
 	runtimeInfo     *lakta.RuntimeInfo
@@ -89,7 +87,6 @@ func (m *Module) Init(ctx context.Context) error {
 	}
 	m.redactor = redactor
 
-	m.injector = lakta.GetInjector(ctx)
 	m.runtimeInfo, _ = lakta.Invoke[*lakta.RuntimeInfo](ctx)
 	m.health, _ = lakta.Invoke[*health.Health](ctx)
 	m.koanf, _ = lakta.Invoke[*koanf.Koanf](ctx)

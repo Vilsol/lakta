@@ -9,9 +9,9 @@ import (
 	"github.com/MarvinJWendt/testza"
 	"github.com/Masterminds/squirrel"
 	pkgsql "github.com/Vilsol/lakta/pkg/db/sql"
+	"github.com/Vilsol/lakta/pkg/lakta"
 	"github.com/Vilsol/lakta/pkg/testkit"
 	_ "github.com/jackc/pgx/v5/stdlib"
-	"github.com/samber/do/v2"
 )
 
 func TestSQLModule_Init_RegistersProvider(t *testing.T) {
@@ -30,14 +30,12 @@ func TestSQLModule_Init_RegistersProvider(t *testing.T) {
 	}
 
 	h := testkit.NewHarness(t)
-	testkit.WithProvider(h, func(_ do.Injector) (*sql.DB, error) {
-		return db, nil
-	})
+	testkit.WithValue(h, db)
 
 	m := pkgsql.NewModule()
 	testza.AssertNil(t, m.Init(h.Ctx()))
 
-	builder, invokeErr := do.Invoke[*squirrel.StatementBuilderType](h.Injector())
+	builder, invokeErr := lakta.Invoke[*squirrel.StatementBuilderType](h.Ctx())
 	testza.AssertNil(t, invokeErr)
 	testza.AssertNotNil(t, builder)
 }

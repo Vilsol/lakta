@@ -5,7 +5,6 @@ import (
 	"fmt"
 
 	v1 "github.com/Vilsol/lakta/examples/microservices/gen/go/example/v1"
-	"github.com/Vilsol/lakta/pkg/lakta"
 	"go.temporal.io/sdk/client"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -17,19 +16,16 @@ const taskQueue = "EXAMPLE_ORCHESTRATOR_QUEUE"
 
 type WorkflowServer struct {
 	v1.UnimplementedWorkflowServiceServer
+
+	temporal client.Client
 }
 
-func NewServer() *WorkflowServer {
-	return &WorkflowServer{}
+func NewServer(temporal client.Client) *WorkflowServer {
+	return &WorkflowServer{temporal: temporal}
 }
 
 func (s *WorkflowServer) StartOrderWorkflow(ctx context.Context, request *v1.StartOrderWorkflowRequest) (*v1.StartOrderWorkflowResponse, error) {
-	c, err := lakta.Invoke[client.Client](ctx)
-	if err != nil {
-		return nil, status.Error(codes.Internal, err.Error())
-	}
-
-	if _, err := c.ExecuteWorkflow(ctx, client.StartWorkflowOptions{
+	if _, err := s.temporal.ExecuteWorkflow(ctx, client.StartWorkflowOptions{
 		ID:        fmt.Sprintf("order-sequence-workflow-%s", request.GetOrderId()),
 		TaskQueue: taskQueue,
 	}, SingleOrderWorkflow, request.GetOrderId()); err != nil {

@@ -10,7 +10,7 @@ import ModuleCodeOnly from '../../../components/ModuleCodeOnly.astro';
 
 ## Setup
 
-Pass `WithClient` a proto-generated constructor (`func(*grpc.ClientConn) T`). The typed client is registered directly in DI — no need to ever handle the raw connection.
+Pass `WithClient` a proto-generated constructor (`func(grpc.ClientConnInterface) T`). The typed client `T` is registered in DI during `Init` and declared in the module's `Provides()`, so other modules and constructors can depend on it. The raw connection is not registered.
 
 ```go compile=skip
 lakta.NewRuntime(
@@ -29,38 +29,40 @@ lakta.NewRuntime(
         grpcclient.WithName("orchestrator"),
         grpcclient.WithClient(v1.NewWorkflowServiceClient),
     ),
-    myapp.NewModule(),
+    lakta.Provide(NewHandlers),
 )
 ```
 
 ## Consuming the client
 
-Use `lakta.Invoke[T](ctx)` in any handler. The typed interface is what was registered — not the raw `*grpc.ClientConn`.
+Take the typed client interface as a constructor parameter:
 
 ```go compile=skip
-// gRPC handler
-func (s *MyServer) PlaceOrder(ctx context.Context, req *pb.PlaceOrderRequest) (*pb.PlaceOrderResponse, error) {
-    dataClient, err := lakta.Invoke[v1.DataServiceClient](ctx)
-    if err != nil {
-        return nil, err
-    }
-    return dataClient.CreateOrder(ctx, &v1.CreateOrderRequest{...})
+type Handlers struct {
+    data     v1.DataServiceClient
+    workflow v1.WorkflowServiceClient
 }
 
-// HTTP handler (Fiber)
-func handlePost(c fiber.Ctx) error {
-    client, err := lakta.Invoke[v1.DataServiceClient](c.Context())
+func NewHandlers(data v1.DataServiceClient, workflow v1.WorkflowServiceClient) *Handlers {
+    return &Handlers{data: data, workflow: workflow}
+}
+
+func (h *Handlers) getThing(c fiber.Ctx) error {
+    resp, err := h.data.GetThing(c.Context(), &v1.GetThingRequest{Id: c.Params("id")})
     if err != nil {
         return err
     }
-    resp, err := client.GetThing(c.Context(), &v1.GetThingRequest{Id: c.Params("id")})
-    ...
+    return c.JSON(resp)
 }
 ```
 
+The same works for a gRPC service constructor passed to `grpcserver.WithService`, a Fiber router, a Temporal registrar or a scheduler job. If no client module registers the requested interface, the runtime fails before any module initializes.
+
+`lakta.Invoke[v1.DataServiceClient](ctx)` remains available for ad-hoc lookups.
+
 ## Multiple connections
 
-Each instance needs a name and its own config block:
+Each instance needs a name and its own config block. DI is keyed by type, so each instance must register a different client interface; two instances registering the same interface fail at `Init`.
 
 ```go compile=skip
 grpcclient.NewModule(

@@ -1,10 +1,13 @@
 package grpcserver
 
 import (
+	"fmt"
 	"net/netip"
+	"reflect"
 	"time"
 
 	"github.com/Vilsol/lakta/pkg/config"
+	"github.com/Vilsol/lakta/pkg/lakta"
 	"github.com/knadh/koanf/v2"
 	"github.com/samber/oops"
 	"google.golang.org/grpc"
@@ -43,6 +46,10 @@ type Config struct {
 	// Services is a map of gRPC service descriptors and their implementations to be registered on the server.
 	Services map[*grpc.ServiceDesc]any `code_only:"WithService" koanf:"-"`
 
+	// serviceConstructors are services built from DI at Init, set by passing a
+	// constructor function to WithService.
+	serviceConstructors map[*grpc.ServiceDesc]lakta.Constructor
+
 	// Credentials overrides TLS with explicit transport credentials, e.g. a
 	// SPIFFE/SPIRE source via credentials.NewTLS(tlsconfig.MTLSServerConfig(...)).
 	// Takes precedence over TLS when set.
@@ -50,11 +57,11 @@ type Config struct {
 
 	// UnaryInterceptors are appended after the built-in
 	// contextInjector/logging/recovery trio, in registration order (code-only).
-	UnaryInterceptors []grpc.UnaryServerInterceptor `code_only:"WithUnaryInterceptor" koanf:"-"`
+	UnaryInterceptors []lakta.Constructor `code_only:"WithUnaryInterceptor" koanf:"-"`
 
 	// StreamInterceptors are appended after the built-in trio, in registration
 	// order (code-only).
-	StreamInterceptors []grpc.StreamServerInterceptor `code_only:"WithStreamInterceptor" koanf:"-"`
+	StreamInterceptors []lakta.Constructor `code_only:"WithStreamInterceptor" koanf:"-"`
 }
 
 // NewDefaultConfig returns default configuration
@@ -64,6 +71,8 @@ func NewDefaultConfig() Config {
 		Host:     defaultHost,
 		Port:     defaultPort,
 		Services: make(map[*grpc.ServiceDesc]any),
+
+		serviceConstructors: make(map[*grpc.ServiceDesc]lakta.Constructor),
 	}
 }
 
@@ -110,8 +119,16 @@ func WithHealthCheck(enabled bool) Option {
 }
 
 // WithService adds service to the list of services to be registered (code-only).
+// service is either the implementation itself or a constructor function whose
+// parameters are resolved from DI and whose first result is the implementation.
 func WithService(serviceDescriptor *grpc.ServiceDesc, service any) Option {
-	return func(m *Config) { m.Services[serviceDescriptor] = service }
+	return func(m *Config) {
+		if reflect.TypeOf(service).Kind() == reflect.Func {
+			m.serviceConstructors[serviceDescriptor] = lakta.NewConstructor(service)
+			return
+		}
+		m.Services[serviceDescriptor] = service
+	}
 }
 
 // WithCredentials sets explicit transport credentials, overriding TLS file
@@ -121,15 +138,41 @@ func WithCredentials(creds credentials.TransportCredentials) Option {
 }
 
 // WithUnaryInterceptor appends a unary interceptor, applied after the built-in
-// contextInjector/logging/recovery trio (code-only).
-func WithUnaryInterceptor(i grpc.UnaryServerInterceptor) Option {
-	return func(m *Config) { m.UnaryInterceptors = append(m.UnaryInterceptors, i) }
+// contextInjector/logging/recovery trio (code-only). interceptor is either a
+// grpc.UnaryServerInterceptor or a constructor returning one, whose parameters
+// are resolved from DI:
+//
+//	grpcserver.WithUnaryInterceptor(func(reg *verifier.Registry) (grpc.UnaryServerInterceptor, error) {
+//		return authgrpc.NewUnaryServerInterceptor(reg, "default")
+//	})
+func WithUnaryInterceptor(interceptor any) Option {
+	constructor := interceptorConstructor[grpc.UnaryServerInterceptor]("WithUnaryInterceptor", interceptor)
+	return func(m *Config) { m.UnaryInterceptors = append(m.UnaryInterceptors, constructor) }
 }
 
 // WithStreamInterceptor appends a stream interceptor, applied after the built-in
-// trio (code-only).
-func WithStreamInterceptor(i grpc.StreamServerInterceptor) Option {
-	return func(m *Config) { m.StreamInterceptors = append(m.StreamInterceptors, i) }
+// trio (code-only). Like WithUnaryInterceptor it also accepts a constructor.
+func WithStreamInterceptor(interceptor any) Option {
+	constructor := interceptorConstructor[grpc.StreamServerInterceptor]("WithStreamInterceptor", interceptor)
+	return func(m *Config) { m.StreamInterceptors = append(m.StreamInterceptors, constructor) }
+}
+
+// interceptorConstructor turns a ready interceptor or a constructor of one into
+// a constructor, so both kinds keep their registration order in one list.
+func interceptorConstructor[T any](option string, interceptor any) lakta.Constructor {
+	want := reflect.TypeFor[T]()
+
+	if v := reflect.ValueOf(interceptor); v.IsValid() && v.Type().ConvertibleTo(want) {
+		ready, _ := v.Convert(want).Interface().(T)
+		return lakta.NewConstructor(func() T { return ready })
+	}
+
+	constructor := lakta.NewConstructor(interceptor)
+	if provides := constructor.Provides(); len(provides) == 0 || !provides[0].ConvertibleTo(want) {
+		panic(fmt.Sprintf("grpcserver.%s: %T is neither a %v nor a constructor returning one", option, interceptor, want))
+	}
+
+	return constructor
 }
 
 // ServerCredentials resolves the transport credentials for the server:

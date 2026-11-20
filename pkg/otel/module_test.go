@@ -9,11 +9,11 @@ import (
 	"time"
 
 	"github.com/MarvinJWendt/testza"
+	"github.com/Vilsol/lakta/pkg/lakta"
 	"github.com/Vilsol/lakta/pkg/otel"
 	"github.com/Vilsol/lakta/pkg/testkit"
 	"github.com/knadh/koanf/v2"
 	"github.com/prometheus/client_golang/prometheus"
-	"github.com/samber/do/v2"
 	otellog "go.opentelemetry.io/otel/log"
 	otelmetric "go.opentelemetry.io/otel/metric"
 	oteltrace "go.opentelemetry.io/otel/trace"
@@ -108,15 +108,15 @@ func TestOtelModule_DisabledRegistersNoopProviders(t *testing.T) {
 	m := otel.NewModule(otel.WithEnabled(false))
 	testza.AssertNil(t, m.Init(h.Ctx()))
 
-	tp, err := do.Invoke[oteltrace.TracerProvider](h.Injector())
+	tp, err := lakta.Invoke[oteltrace.TracerProvider](h.Ctx())
 	testza.AssertNil(t, err)
 	testza.AssertNotNil(t, tp)
 
-	mp, err := do.Invoke[otelmetric.MeterProvider](h.Injector())
+	mp, err := lakta.Invoke[otelmetric.MeterProvider](h.Ctx())
 	testza.AssertNil(t, err)
 	testza.AssertNotNil(t, mp)
 
-	lp, err := do.Invoke[otellog.LoggerProvider](h.Injector())
+	lp, err := lakta.Invoke[otellog.LoggerProvider](h.Ctx())
 	testza.AssertNil(t, err)
 	testza.AssertNotNil(t, lp)
 }
@@ -210,7 +210,7 @@ func TestOtelModule_KoanfLoad(t *testing.T) {
 	})
 
 	m := otel.NewModule()
-	testza.AssertNil(t, m.LoadConfig(do.MustInvoke[*koanf.Koanf](h.Injector())))
+	testza.AssertNil(t, m.LoadConfig(lakta.MustInvoke[*koanf.Koanf](h.Ctx())))
 
 	testza.AssertEqual(t, "from-config", m.Config().ServiceName)
 	testza.AssertEqual(t, "2.0.0", m.Config().ServiceVersion)

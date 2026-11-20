@@ -12,15 +12,13 @@ import (
 	"github.com/Vilsol/lakta/pkg/lakta"
 	"github.com/Vilsol/lakta/pkg/testkit"
 	"github.com/knadh/koanf/v2"
-	"github.com/samber/do/v2"
 )
 
 func TestHarness_CtxCarriesInjector(t *testing.T) {
 	t.Parallel()
 
 	h := testkit.NewHarness(t)
-	testza.AssertNotNil(t, h.Injector())
-	testza.AssertNotNil(t, lakta.GetInjector(h.Ctx()))
+	testza.AssertTrue(t, lakta.HasInjector(h.Ctx()))
 }
 
 func TestHarness_WithData_ProvidesKoanfAndNotifier(t *testing.T) {
@@ -28,11 +26,11 @@ func TestHarness_WithData_ProvidesKoanfAndNotifier(t *testing.T) {
 
 	h := testkit.NewHarness(t).WithData(map[string]any{"greeting": "hello"})
 
-	k, err := do.Invoke[*koanf.Koanf](h.Injector())
+	k, err := lakta.Invoke[*koanf.Koanf](h.Ctx())
 	testza.AssertNil(t, err)
 	testza.AssertEqual(t, "hello", k.String("greeting"))
 
-	n, err := do.Invoke[config.ReloadNotifier](h.Injector())
+	n, err := lakta.Invoke[config.ReloadNotifier](h.Ctx())
 	testza.AssertNil(t, err)
 	testza.AssertNotNil(t, n)
 }
@@ -42,7 +40,7 @@ func TestHarness_WithKoanf_NotifierIsShared(t *testing.T) {
 
 	h := testkit.NewHarness(t).WithKoanf(koanf.New("."))
 
-	n, err := do.Invoke[config.ReloadNotifier](h.Injector())
+	n, err := lakta.Invoke[config.ReloadNotifier](h.Ctx())
 	testza.AssertNil(t, err)
 
 	// The notifier provided in DI must be the same instance Notifier() exposes.
@@ -51,17 +49,15 @@ func TestHarness_WithKoanf_NotifierIsShared(t *testing.T) {
 	testza.AssertTrue(t, nt == h.Notifier())
 }
 
-func TestHarness_WithProvider(t *testing.T) {
+func TestHarness_WithValue(t *testing.T) {
 	t.Parallel()
 
 	type custom struct{ v int }
 
 	h := testkit.NewHarness(t)
-	testkit.WithProvider(h, func(_ do.Injector) (*custom, error) {
-		return &custom{v: 42}, nil
-	})
+	testkit.WithValue(h, &custom{v: 42})
 
-	got, err := do.Invoke[*custom](h.Injector())
+	got, err := lakta.Invoke[*custom](h.Ctx())
 	testza.AssertNil(t, err)
 	testza.AssertEqual(t, 42, got.v)
 }

@@ -3,9 +3,11 @@ package grpcserver
 import (
 	"context"
 	"log/slog"
+	"maps"
 	"net"
 	"net/netip"
 	"reflect"
+	"slices"
 	"sync"
 
 	"github.com/Vilsol/lakta/pkg/config"
@@ -17,7 +19,6 @@ import (
 	"github.com/knadh/koanf/v2"
 	"github.com/samber/oops"
 	"go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc"
-	"go.opentelemetry.io/otel/trace"
 	"golang.org/x/sync/errgroup"
 	"google.golang.org/grpc"
 	healthpb "google.golang.org/grpc/health/grpc_health_v1"
@@ -83,16 +84,18 @@ func (m *Module) DescribeConfig(k *koanf.Koanf) (any, error) {
 
 // Init loads configuration and creates the gRPC server with interceptors.
 func (m *Module) Init(ctx context.Context) error {
+	// The request context keeps its metadata, deadline, peer and cancellation;
+	// joining adds the injector and logger, and serveCtx's shutdown cancellation.
 	contextInjector := func(ctx context.Context, req any, _ *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
-		span := trace.SpanFromContext(ctx)
-		runtimeCtx := trace.ContextWithSpan(m.serveContext(), span)
-		return handler(runtimeCtx, req)
+		ctx, release := lakta.JoinContext(m.serveContext(), ctx)
+		defer release()
+		return handler(ctx, req)
 	}
 
 	streamContextInjector := func(srv any, ss grpc.ServerStream, _ *grpc.StreamServerInfo, handler grpc.StreamHandler) error {
-		span := trace.SpanFromContext(ss.Context())
-		runtimeCtx := trace.ContextWithSpan(m.serveContext(), span)
-		return handler(srv, &contextServerStream{ServerStream: ss, ctx: runtimeCtx})
+		ctx, release := lakta.JoinContext(m.serveContext(), ss.Context())
+		defer release()
+		return handler(srv, &contextServerStream{ServerStream: ss, ctx: ctx})
 	}
 
 	interceptorLogger := func() logging.Logger {
@@ -115,6 +118,16 @@ func (m *Module) Init(ctx context.Context) error {
 		return oops.Wrapf(err, "failed to resolve server credentials")
 	}
 
+	unary, err := constructInterceptors[grpc.UnaryServerInterceptor](ctx, m.config.UnaryInterceptors)
+	if err != nil {
+		return err
+	}
+
+	stream, err := constructInterceptors[grpc.StreamServerInterceptor](ctx, m.config.StreamInterceptors)
+	if err != nil {
+		return err
+	}
+
 	serverOptions := []grpc.ServerOption{
 		grpc.StatsHandler(otelgrpc.NewServerHandler()),
 		grpc.KeepaliveParams(m.config.KeepaliveServerParameters()),
@@ -125,7 +138,7 @@ func (m *Module) Init(ctx context.Context) error {
 				logging.UnaryServerInterceptor(interceptorLogger(), logging.WithLogOnEvents(logging.FinishCall)),
 				recovery.UnaryServerInterceptor(recovery.WithRecoveryHandlerContext(recoveryHandler)),
 			},
-			m.config.UnaryInterceptors...,
+			unary...,
 		)...),
 		grpc.ChainStreamInterceptor(append(
 			[]grpc.StreamServerInterceptor{
@@ -133,7 +146,7 @@ func (m *Module) Init(ctx context.Context) error {
 				logging.StreamServerInterceptor(interceptorLogger(), logging.WithLogOnEvents(logging.FinishCall)),
 				recovery.StreamServerInterceptor(recovery.WithRecoveryHandlerContext(recoveryHandler)),
 			},
-			m.config.StreamInterceptors...,
+			stream...,
 		)...),
 	}
 
@@ -144,6 +157,14 @@ func (m *Module) Init(ctx context.Context) error {
 	server := grpc.NewServer(serverOptions...)
 
 	for descriptor, service := range m.config.Services {
+		server.RegisterService(descriptor, service)
+	}
+
+	for descriptor, constructor := range m.config.serviceConstructors {
+		service, err := constructService(ctx, descriptor, constructor)
+		if err != nil {
+			return err
+		}
 		server.RegisterService(descriptor, service)
 	}
 
@@ -199,9 +220,55 @@ func (m *Module) Start(ctx context.Context) error {
 
 // Dependencies declares the optional types this module needs from DI before Init.
 func (m *Module) Dependencies() ([]reflect.Type, []reflect.Type) {
-	return nil, []reflect.Type{
+	constructors := slices.Collect(maps.Values(m.config.serviceConstructors))
+	constructors = append(constructors, m.config.UnaryInterceptors...)
+	constructors = append(constructors, m.config.StreamInterceptors...)
+	required := lakta.DependenciesOf(constructors...)
+
+	return required, []reflect.Type{
 		reflect.TypeFor[*koanf.Koanf](),
 	}
+}
+
+// constructInterceptors builds the user interceptors from DI, in registration order.
+func constructInterceptors[T any](ctx context.Context, constructors []lakta.Constructor) ([]T, error) {
+	interceptors := make([]T, 0, len(constructors))
+
+	for _, constructor := range constructors {
+		values, err := constructor.Call(ctx)
+		if err != nil {
+			return nil, oops.Wrapf(err, "failed to construct grpc interceptor")
+		}
+
+		// The option already checked the first result converts to T.
+		interceptor, _ := reflect.ValueOf(values[0]).Convert(reflect.TypeFor[T]()).Interface().(T)
+		interceptors = append(interceptors, interceptor)
+	}
+
+	return interceptors, nil
+}
+
+// constructService builds a service from DI and checks it against the
+// descriptor here, because grpc.Server.RegisterService exits the process on a
+// mismatch instead of returning an error.
+func constructService(ctx context.Context, descriptor *grpc.ServiceDesc, constructor lakta.Constructor) (any, error) {
+	values, err := constructor.Call(ctx)
+	if err != nil {
+		return nil, oops.With("service", descriptor.ServiceName).Wrapf(err, "failed to construct grpc service")
+	}
+
+	if len(values) == 0 {
+		return nil, oops.With("service", descriptor.ServiceName).Errorf("constructor %s returns no service", constructor.Name())
+	}
+
+	handlerType := reflect.TypeOf(descriptor.HandlerType).Elem()
+	if serviceType := reflect.TypeOf(values[0]); serviceType == nil || !serviceType.Implements(handlerType) {
+		return nil, oops.
+			With("service", descriptor.ServiceName).
+			Errorf("constructor %s returns %v, which does not implement %v", constructor.Name(), serviceType, handlerType)
+	}
+
+	return values[0], nil
 }
 
 // Shutdown gracefully stops the gRPC server. If the context deadline is

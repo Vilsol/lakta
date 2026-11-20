@@ -34,8 +34,8 @@ import { Card, CardGrid } from '@astrojs/starlight/components';
 	<Card title="Automatic init ordering" icon="approve-check">
 		Declare what your module provides and needs. The runtime resolves initialization order via topological sort — no manual wiring.
 	</Card>
-	<Card title="Context-carried DI" icon="puzzle">
-		The injector lives on the context. Access any registered type from gRPC handlers, HTTP handlers, or Temporal activities with a single `lakta.Invoke[T](ctx)` call.
+	<Card title="Constructor injection" icon="puzzle">
+		Handlers, routers and jobs receive their dependencies as plain constructor parameters, resolved once at startup. A missing dependency stops the service before any module initializes.
 	</Card>
 	<Card title="Batteries included" icon="list-format">
 		First-class modules for gRPC, HTTP (Fiber), PostgreSQL, OpenTelemetry, health checks, and Temporal workflows — all wired consistently.
@@ -71,12 +71,9 @@ func main() {
     }
 }
 
-func registerRoutes(app *fiber.App) {
+// The data client is resolved from DI once, when the router runs at startup.
+func registerRoutes(app *fiber.App, client v1.DataServiceClient) {
     app.Get("/orders/:id", func(c fiber.Ctx) error {
-        client, err := lakta.Invoke[v1.DataServiceClient](c.Context())
-        if err != nil {
-            return err
-        }
         resp, err := client.GetOrder(c.Context(), &v1.GetOrderRequest{Id: c.Params("id")})
         if err != nil {
             return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})

@@ -23,7 +23,7 @@ lakta.NewRuntime(
 )
 ```
 
-Retrieve the bus from DI with `lakta.Invoke[*bus.Bus](ctx)` wherever you publish or subscribe.
+The module registers a `*bus.Bus` in DI. Take it as a constructor parameter where you publish or subscribe; `lakta.Invoke[*bus.Bus](ctx)` is the ad-hoc lookup used in the examples below.
 
 ## Defining events
 

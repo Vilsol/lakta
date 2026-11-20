@@ -18,7 +18,7 @@ if err := lakta.NewRuntime(module1, module2, module3, ...).Run(); err != nil {
 ## What the runtime does
 
 1. **Dependency sort** — topologically sorts all modules from their `Provider`/`Dependent` declarations. Returns an error immediately if a required dependency has no provider or a cycle is detected.
-2. **Init** — calls `LoadConfig` then `Init` on each module sequentially in resolved order.
+2. **Init** — calls `LoadConfig` then `Init` on each module sequentially in resolved order. Before each `Init`, the runtime checks that the module's required dependencies have actually been registered.
 3. **Logger injection** — retrieves `*slog.Logger` from DI and injects it into context. Wires hot-reload callbacks for `HotReloadable` modules.
 4. **StartAsync** — all `AsyncModule` implementations start concurrently and must return quickly.
 5. **Start** — all `SyncModule` implementations start concurrently and block until shutdown.
@@ -31,21 +31,24 @@ You do not need to pass modules in dependency order. The runtime resolves order 
 ```go
 // These can be in any order — the runtime sorts them
 lakta.NewRuntime(
-    myapp.NewModule(),       // declares dependency on *pgxpool.Pool, *slog.Logger
+    lakta.Provide(NewRepo),  // func NewRepo(pool *pgxpool.Pool, log *slog.Logger) *Repo
     pgx.NewModule(...),      // declares it provides *pgxpool.Pool
     slog.NewModule(),        // declares it provides *slog.Logger
     config.NewModule(...),   // declares it provides *koanf.Koanf
-    tint.NewModule(),        // no deps declared — sorted by original position
+    tint.NewModule(),        // declares it provides slog.Handler
 )
 ```
 
-Modules that implement neither `Provider` nor `Dependent` are queued in their original relative order.
+No module has to be listed first. Where the declarations allow more than one order, modules keep their relative position in the argument list; modules that implement neither `Provider` nor `Dependent` are queued in their original relative order.
+
+Constructors passed to `lakta.Provide`, and functions passed to options such as `grpcserver.WithService` or `fiberserver.WithRouter`, declare their parameter types as required dependencies automatically. See [Dependency Injection](/lakta/core-concepts/dependency-injection/).
 
 ## Error handling
 
 | Situation | Behaviour |
 |-----------|-----------|
 | Required dep has no provider | Error before any `Init` fires |
+| Required dep declared by a module that did not register it during its `Init` | Error before the dependent module's `Init`; already-initialized modules shut down in reverse order |
 | Dependency cycle detected | Error before any `Init` fires |
 | `Init` returns error | Remaining modules not started; already-initialized modules shut down in reverse order |
 | `StartAsync` returns error | Shutdown triggered for all initialized modules |

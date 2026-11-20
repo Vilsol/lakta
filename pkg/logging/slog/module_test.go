@@ -11,7 +11,6 @@ import (
 	"github.com/Vilsol/lakta/pkg/lakta"
 	"github.com/Vilsol/lakta/pkg/testkit"
 	"github.com/knadh/koanf/v2"
-	"github.com/samber/do/v2"
 )
 
 var (
@@ -33,9 +32,7 @@ const (
 
 func withRecordingHandler(h *testkit.Harness) *testkit.Harness {
 	rh := &recordingHandler{}
-	return testkit.WithProvider(h, func(_ do.Injector) (slog.Handler, error) {
-		return rh, nil
-	})
+	return testkit.WithValue[slog.Handler](h, rh)
 }
 
 func TestSlogModule_NewModuleDoesNotHang(t *testing.T) {
@@ -62,7 +59,7 @@ func TestSlogModule_InitProvidesLogger(t *testing.T) {
 	m := NewModule()
 	testza.AssertNil(t, m.Init(h.Ctx()))
 
-	logger, err := do.Invoke[*slog.Logger](h.Injector())
+	logger, err := lakta.Invoke[*slog.Logger](h.Ctx())
 	testza.AssertNil(t, err)
 	testza.AssertNotNil(t, logger)
 }
@@ -89,9 +86,7 @@ func TestSlogModule_InitWithoutKoanfSucceeds(t *testing.T) {
 func TestSlogModule_DefaultLevelFiltersDebug(t *testing.T) {
 	upstream := &recordingHandler{}
 	h := testkit.NewHarness(t)
-	h = testkit.WithProvider(h, func(_ do.Injector) (slog.Handler, error) {
-		return upstream, nil
-	})
+	h = testkit.WithValue[slog.Handler](h, upstream)
 
 	m := NewModule()
 	testza.AssertNil(t, m.Init(h.Ctx()))
@@ -118,12 +113,10 @@ func TestSlogModule_ConfigLevelFromKoanf(t *testing.T) {
 			},
 		},
 	})
-	h = testkit.WithProvider(h, func(_ do.Injector) (slog.Handler, error) {
-		return upstream, nil
-	})
+	h = testkit.WithValue[slog.Handler](h, upstream)
 
 	m := NewModule()
-	k, err := do.Invoke[*koanf.Koanf](h.Injector())
+	k, err := lakta.Invoke[*koanf.Koanf](h.Ctx())
 	testza.AssertNil(t, err)
 	testza.AssertNil(t, m.LoadConfig(k))
 	testza.AssertNil(t, m.Init(h.Ctx()))
@@ -147,12 +140,10 @@ func TestSlogModule_ReloadUpdatesLevel(t *testing.T) {
 			},
 		},
 	})
-	h = testkit.WithProvider(h, func(_ do.Injector) (slog.Handler, error) {
-		return upstream, nil
-	})
+	h = testkit.WithValue[slog.Handler](h, upstream)
 
 	m := NewModule()
-	k, err := do.Invoke[*koanf.Koanf](h.Injector())
+	k, err := lakta.Invoke[*koanf.Koanf](h.Ctx())
 	testza.AssertNil(t, err)
 	testza.AssertNil(t, m.LoadConfig(k))
 	testza.AssertNil(t, m.Init(h.Ctx()))
@@ -198,7 +189,7 @@ func TestSlogModule_LoadConfigFromHarness(t *testing.T) {
 	})
 
 	m := NewModule()
-	k, err := do.Invoke[*koanf.Koanf](h.Injector())
+	k, err := lakta.Invoke[*koanf.Koanf](h.Ctx())
 	testza.AssertNil(t, err)
 	testza.AssertNil(t, m.LoadConfig(k))
 	testza.AssertEqual(t, levelWarn, m.config.Level)
@@ -229,12 +220,10 @@ func TestSlogModule_ValidateLevelPrefixes_KnownPrefix(t *testing.T) {
 			},
 		},
 	})
-	h = testkit.WithProvider(h, func(_ do.Injector) (slog.Handler, error) {
-		return upstream, nil
-	})
+	h = testkit.WithValue[slog.Handler](h, upstream)
 
 	m := NewModule()
-	k, err := do.Invoke[*koanf.Koanf](h.Injector())
+	k, err := lakta.Invoke[*koanf.Koanf](h.Ctx())
 	testza.AssertNil(t, err)
 	testza.AssertNil(t, m.LoadConfig(k))
 	testza.AssertNil(t, m.Init(h.Ctx()))
@@ -258,12 +247,10 @@ func TestSlogModule_ValidateLevelPrefixes_UnknownPrefix(t *testing.T) {
 			},
 		},
 	})
-	h = testkit.WithProvider(h, func(_ do.Injector) (slog.Handler, error) {
-		return upstream, nil
-	})
+	h = testkit.WithValue[slog.Handler](h, upstream)
 
 	m := NewModule()
-	k, err := do.Invoke[*koanf.Koanf](h.Injector())
+	k, err := lakta.Invoke[*koanf.Koanf](h.Ctx())
 	testza.AssertNil(t, err)
 	testza.AssertNil(t, m.LoadConfig(k))
 	testza.AssertNil(t, m.Init(h.Ctx()))

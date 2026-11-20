@@ -14,7 +14,6 @@ import (
 	"github.com/failsafe-go/failsafe-go/circuitbreaker"
 	"github.com/failsafe-go/failsafe-go/ratelimiter"
 	"github.com/gofiber/fiber/v3"
-	"github.com/samber/do/v2"
 )
 
 func newRegistry(t *testing.T, options ...policy.Option) *policy.Registry {
@@ -23,7 +22,7 @@ func newRegistry(t *testing.T, options ...policy.Option) *policy.Registry {
 	m := policy.NewModule(options...)
 	testza.AssertNoError(t, m.Init(h.Ctx()))
 
-	reg, err := do.Invoke[*policy.Registry](lakta.GetInjector(h.Ctx()))
+	reg, err := lakta.Invoke[*policy.Registry](h.Ctx())
 	testza.AssertNoError(t, err)
 	return reg
 }

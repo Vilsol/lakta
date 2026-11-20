@@ -18,7 +18,7 @@ lakta.NewRuntime(
     tint.NewModule(),
     slog.NewModule(),
     verifier.NewModule(),
-    fiberserver.NewModule(fiberserver.WithRouterCtx(registerRoutes)),
+    fiberserver.NewModule(fiberserver.WithRouter(registerRoutes)),
 )
 ```
 
@@ -55,39 +55,33 @@ static_key:
 
 ## Protecting fiber routes
 
-`WithRouterCtx` gives the router the runtime context, so you can `Invoke` the registry and build the guard middleware. `authfiber.New` verifies the bearer token; compose `RequireScope`, `RequireRole`, `RequireAny`, or `RequireAll` after it. Use `Optional` to allow anonymous requests through.
+A router passed to `fiberserver.WithRouter` can take the `*verifier.Registry` as a parameter; it is resolved from DI when the fiber module initializes. `authfiber.New` verifies the bearer token; compose `RequireScope`, `RequireRole`, `RequireAny`, or `RequireAll` after it. Use `Optional` to allow anonymous requests through.
 
 ```go compile=skip
-func registerRoutes(ctx context.Context, app *fiber.App) {
-    reg, err := lakta.Invoke[*verifier.Registry](ctx)
-    if err != nil {
-        panic(err)
-    }
+func registerRoutes(app *fiber.App, reg *verifier.Registry) error {
     authn, err := authfiber.New(reg, config.DefaultInstanceName) // errors only if reg is nil
     if err != nil {
-        panic(err)
+        return err
     }
 
     items := app.Group("/items", authn)
     items.Get("/", listItems)
     items.Post("/", createItem, authfiber.RequireScope("items:write"))
+
+    return nil
 }
 ```
 
 ## Protecting gRPC methods
 
-Build an interceptor with `authgrpc.NewUnaryServerInterceptor` and pass it via `grpcserver.WithUnaryInterceptor`. Wrap it in `selector.UnaryServerInterceptor` to skip anonymous methods. Enforce fine-grained access inside handlers with `authgrpc.RequireScope` / `authgrpc.RequireRole`.
+`authgrpc.NewUnaryServerInterceptor` builds an interceptor from the `*verifier.Registry`. `grpcserver.WithUnaryInterceptor` accepts a constructor, so the registry is injected once at startup. Wrap it in `selector.UnaryServerInterceptor` to skip anonymous methods. Enforce fine-grained access inside handlers with `authgrpc.RequireScope` / `authgrpc.RequireRole`.
 
 ```go compile=skip
-// reg is the *verifier.Registry resolved from DI, as in the fiber example.
-interceptor, err := authgrpc.NewUnaryServerInterceptor(reg, config.DefaultInstanceName)
-if err != nil {
-    return err
-}
-
 grpcserver.NewModule(
-    grpcserver.WithService(&v1.MyService_ServiceDesc, NewServer()),
-    grpcserver.WithUnaryInterceptor(interceptor),
+    grpcserver.WithService(&v1.MyService_ServiceDesc, NewServer),
+    grpcserver.WithUnaryInterceptor(func(reg *verifier.Registry) (grpc.UnaryServerInterceptor, error) {
+        return authgrpc.NewUnaryServerInterceptor(reg, config.DefaultInstanceName)
+    }),
 )
 
 func (s *MyServer) DeleteThing(ctx context.Context, req *pb.DeleteThingRequest) (*pb.DeleteThingResponse, error) {

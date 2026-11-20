@@ -16,7 +16,6 @@ import (
 	"github.com/Vilsol/slox"
 	"github.com/knadh/koanf/providers/confmap"
 	"github.com/knadh/koanf/v2"
-	"github.com/samber/do/v2"
 )
 
 const (
@@ -39,7 +38,7 @@ func setup(t *testing.T, data map[string]any, options ...scheduler.Option) (*sch
 	testza.AssertNoError(t, m.StartAsync(ctx))
 	t.Cleanup(func() { _ = m.Shutdown(context.Background()) })
 
-	sched, err := do.Invoke[*scheduler.Scheduler](lakta.GetInjector(h.Ctx()))
+	sched, err := lakta.Invoke[*scheduler.Scheduler](h.Ctx())
 	testza.AssertNoError(t, err)
 
 	return sched, m, spy

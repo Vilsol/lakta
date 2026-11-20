@@ -2,49 +2,54 @@ package lakta_test
 
 import (
 	"context"
+	"reflect"
 	"testing"
 
 	"github.com/MarvinJWendt/testza"
 	"github.com/Vilsol/lakta/pkg/lakta"
-	"github.com/samber/do/v2"
 )
 
-func TestGetInjector_PanicsWithoutInjector(t *testing.T) {
+func TestInvoke_PanicsWithoutContainer(t *testing.T) {
 	t.Parallel()
 
-	panicked := false
-	func() {
-		defer func() {
-			if recover() != nil {
-				panicked = true
-			}
-		}()
-		lakta.GetInjector(context.Background())
-	}()
-
-	testza.AssertTrue(t, panicked)
+	testza.AssertFalse(t, lakta.HasInjector(context.Background()))
+	testza.AssertPanics(t, func() { _, _ = lakta.Invoke[string](context.Background()) })
 }
 
-func TestWithInjector_GetInjector_RoundTrip(t *testing.T) {
+func TestNewContext_CarriesContainer(t *testing.T) {
 	t.Parallel()
 
-	injector := do.New()
-	ctx := lakta.WithInjector(context.Background(), injector)
-	got := lakta.GetInjector(ctx)
-	testza.AssertEqual(t, injector, got)
+	testza.AssertTrue(t, lakta.HasInjector(lakta.NewContext(context.Background())))
 }
 
-func TestProvide_RegistersValue(t *testing.T) {
+func TestProvideValue_RegistersValue(t *testing.T) {
 	t.Parallel()
 
-	injector := do.New()
-	ctx := lakta.WithInjector(context.Background(), injector)
+	ctx := lakta.NewContext(context.Background())
+	lakta.ProvideValue(ctx, "hello")
 
-	lakta.Provide(ctx, func(_ do.Injector) (string, error) {
-		return "hello", nil
-	})
-
-	val, err := do.Invoke[string](injector)
+	val, err := lakta.Invoke[string](ctx)
 	testza.AssertNil(t, err)
 	testza.AssertEqual(t, "hello", val)
+
+	testza.AssertEqual(t, []reflect.Type{reflect.TypeFor[string]()}, lakta.ProvidedTypes(ctx))
+}
+
+func TestProvideValue_DuplicatePanics(t *testing.T) {
+	t.Parallel()
+
+	ctx := lakta.NewContext(context.Background())
+	lakta.ProvideValue(ctx, 1)
+
+	testza.AssertPanics(t, func() { lakta.ProvideValue(ctx, 2) })
+}
+
+func TestInvoke_MissingTypeReturnsError(t *testing.T) {
+	t.Parallel()
+
+	_, err := lakta.Invoke[int](lakta.NewContext(context.Background()))
+	testza.AssertNotNil(t, err)
+	testza.AssertContains(t, err.Error(), "no value of type int")
+
+	testza.AssertPanics(t, func() { lakta.MustInvoke[int](lakta.NewContext(context.Background())) })
 }

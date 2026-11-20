@@ -17,7 +17,6 @@ import (
 	"github.com/Vilsol/lakta/pkg/testkit"
 	"github.com/Vilsol/slox"
 	"github.com/knadh/koanf/v2"
-	"github.com/samber/do/v2"
 )
 
 // Marker types used only for dependency graph testing.
@@ -508,9 +507,7 @@ func (m *configurableMock) LoadConfig(k *koanf.Koanf) error {
 func koanfProviderModule(k *koanf.Koanf) *testkit.MockModule {
 	m := testkit.NewMockModule()
 	m.OnInit = func(ctx context.Context) error {
-		lakta.Provide(ctx, func(_ do.Injector) (*koanf.Koanf, error) {
-			return k, nil
-		})
+		lakta.ProvideValue(ctx, k)
 		return nil
 	}
 	return m

@@ -5,7 +5,6 @@
 package main
 
 import (
-	"context"
 	"os"
 
 	v1 "github.com/Vilsol/lakta/examples/microservices/gen/go/example/v1"
@@ -23,7 +22,6 @@ import (
 
 func main() {
 	runtime := lakta.NewRuntime(
-		// Config module MUST be first
 		config.NewModule(
 			config.WithConfigDirs(".", "./config"),
 			config.WithArgs(os.Args[1:]),
@@ -37,15 +35,15 @@ func main() {
 			grpcclient.WithName("data"),
 			grpcclient.WithClient(v1.NewDataServiceClient),
 		),
+		lakta.Provide(NewActivities),
 		temporal.NewModule(
-			temporal.WithRegistrar(func(ctx context.Context, w worker.Worker) error {
+			temporal.WithRegistrar(func(w worker.Worker, activities *Activities) {
 				w.RegisterWorkflow(SingleOrderWorkflow)
-				w.RegisterActivity(UpdateOrderStatusActivity)
-				return nil
+				w.RegisterActivity(activities)
 			}),
 		),
 		grpcserver.NewModule(
-			grpcserver.WithService(&v1.WorkflowService_ServiceDesc, NewServer()),
+			grpcserver.WithService(&v1.WorkflowService_ServiceDesc, NewServer),
 		),
 	)
 

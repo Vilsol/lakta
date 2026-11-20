@@ -183,13 +183,17 @@ func (c *AppConfig) Validate() error {
 
 When config files change on disk, the module reloads them automatically (debounced, default 100ms). The reload sequence re-applies all sources in priority order, then notifies callbacks.
 
-Subscribe directly via `ReloadNotifier`:
+Subscribe directly via `ReloadNotifier`. The config module registers it in DI, so a constructor can take it as a parameter:
 
-```go compile=stmt imports="context,github.com/knadh/koanf/v2,github.com/Vilsol/lakta/pkg/config,github.com/Vilsol/lakta/pkg/lakta,github.com/samber/do/v2"
-notifier, _ := do.Invoke[config.ReloadNotifier](lakta.GetInjector(context.Background()))
-notifier.OnReload(func(k *koanf.Koanf) {
-    _ = k.Int("modules.grpc.server.default.port")
-})
+```go compile=decl imports="github.com/knadh/koanf/v2,github.com/Vilsol/lakta/pkg/config"
+type Watcher struct{}
+
+func NewWatcher(notifier config.ReloadNotifier) *Watcher {
+    notifier.OnReload(func(k *koanf.Koanf) {
+        _ = k.Int("modules.grpc.server.default.port")
+    })
+    return &Watcher{}
+}
 ```
 
 > Callbacks run while the config module holds its write lock. Do not call back into the config module from inside a callback.
@@ -211,7 +215,7 @@ func (m *Module) ConfigPath() string {
 }
 
 func (m *Module) LoadConfig(k *koanf.Koanf) error {
-    return config.UnmarshalKoanf(&m.config, k, "")
+    return config.UnmarshalKoanf(&m.config, k, m.ConfigPath())
 }
 
 func (m *Module) Init(ctx context.Context) error {
@@ -271,6 +275,6 @@ h.Notifier().FireReload(newK)
 | React to reload | `config.GetBinding[T](ctx).OnChange(fn)` |
 | Validate on load | Implement `Validate() error` on the struct |
 | Generate module path | `config.ModulePath(category, type, instance)` |
-| Raw koanf access | `do.Invoke[*koanf.Koanf](lakta.GetInjector(ctx))` |
+| Raw koanf access | Take `*koanf.Koanf` as a constructor parameter, or `lakta.Invoke[*koanf.Koanf](ctx)` |
 | Test without files | `testkit.NewHarness(t).WithData(map[string]any{...})` |
 | Simulate reload in tests | `h.Notifier().FireReload(newKoanf)` |

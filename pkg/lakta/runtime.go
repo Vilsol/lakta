@@ -16,7 +16,6 @@ import (
 
 	"github.com/Vilsol/slox"
 	"github.com/knadh/koanf/v2"
-	"github.com/samber/do/v2"
 	"github.com/samber/oops"
 	"github.com/sourcegraph/conc/pool"
 )
@@ -55,18 +54,22 @@ func (r *Runtime) RunContext(ctx context.Context) error {
 }
 
 func (r *Runtime) run(ctx context.Context) error {
-	sorted, meta, err := sortModules(r.modules)
+	// Adopt a ctx-supplied container (harness/test-slice doubles) instead of
+	// replacing it.
+	if !HasInjector(ctx) {
+		ctx = NewContext(ctx)
+	}
+
+	// Values already in the adopted container (test doubles) satisfy required
+	// dependencies no module provides.
+	store := containerOf(ctx)
+	sorted, meta, err := sortModules(r.modules, func(t reflect.Type) bool {
+		_, seeded := store.get(t)
+		return seeded
+	})
 	if err != nil {
 		slox.Error(ctx, "failed resolving module order", slog.Any("error", err))
 		return err
-	}
-
-	// Adopt a ctx-supplied injector (harness/test-slice mocks) instead of
-	// overwriting it; without one, behavior is unchanged (fresh do.New).
-	injector, ok := tryInjector(ctx)
-	if !ok {
-		injector = do.New()
-		ctx = WithInjector(ctx, injector)
 	}
 
 	// Provided before the Init loop so later-initializing modules (the
@@ -74,13 +77,13 @@ func (r *Runtime) run(ctx context.Context) error {
 	info := &RuntimeInfo{modules: describeModules(sorted, meta)}
 	ProvideValue(ctx, info)
 
-	initialized, err := r.initModules(ctx, sorted, injector, info)
+	initialized, err := r.initModules(ctx, sorted, meta, info)
 	if err != nil {
 		return err
 	}
 
 	// Wire HotReloadable modules to the ReloadNotifier.
-	if notifier, err := do.Invoke[ReloadNotifier](injector); err == nil {
+	if notifier, err := Invoke[ReloadNotifier](ctx); err == nil {
 		for _, module := range initialized {
 			if hr, ok := module.(HotReloadable); ok {
 				notifier.OnReload(hr.OnReload)
@@ -92,14 +95,12 @@ func (r *Runtime) run(ctx context.Context) error {
 	}
 
 	// Inject logger into context
-	logger, err := do.Invoke[*slog.Logger](injector)
+	logger, err := Invoke[*slog.Logger](ctx)
 	if err != nil || logger == nil {
 		slox.Warn(ctx, "failed to retrieve logger, continuing with default logger", slog.Any("error", err))
 
 		logger = slog.Default()
-		do.Provide(injector, func(_ do.Injector) (*slog.Logger, error) {
-			return logger, nil
-		})
+		ProvideValue(ctx, logger)
 	}
 
 	ctx = slox.Into(ctx, logger)
@@ -260,14 +261,14 @@ func (r *Runtime) run(ctx context.Context) error {
 // config for Configurable modules first and recording state/duration in info.
 // On failure it tears down the already-initialized prefix and returns the
 // wrapped error.
-func (r *Runtime) initModules(ctx context.Context, sorted []Module, injector do.Injector, info *RuntimeInfo) ([]Module, error) {
+func (r *Runtime) initModules(ctx context.Context, sorted []Module, meta []moduleMeta, info *RuntimeInfo) ([]Module, error) {
 	initialized := make([]Module, 0, len(sorted))
 
 	for order, module := range sorted {
 		name := fmt.Sprintf("%T", module)
 
 		if c, ok := module.(Configurable); ok {
-			k, kErr := do.Invoke[*koanf.Koanf](injector)
+			k, kErr := Invoke[*koanf.Koanf](ctx)
 			if kErr == nil && k.Exists(c.ConfigPath()) {
 				if err := c.LoadConfig(k); err != nil {
 					slox.Error(ctx, "failed loading config for module", slog.String("name", name), slog.Any("error", err))
@@ -279,6 +280,14 @@ func (r *Runtime) initModules(ctx context.Context, sorted []Module, injector do.
 						Wrapf(err, "failed loading config for module")
 				}
 			}
+		}
+
+		if err := checkRequired(ctx, sorted, meta, order); err != nil {
+			slox.Error(ctx, "module dependency was not provided", slog.String("name", name), slog.Any("error", err))
+			info.setState(order, StateFailed)
+			r.teardown(ctx, initialized, info)
+
+			return nil, err
 		}
 
 		initStart := time.Now()
@@ -299,6 +308,45 @@ func (r *Runtime) initModules(ctx context.Context, sorted []Module, injector do.
 	}
 
 	return initialized, nil
+}
+
+// checkRequired verifies every required dependency of sorted[order] was
+// actually registered before its Init runs. The topo-sort only proves some
+// module declares the type in Provides(); that module may still skip it
+// (disabled by config) or register it too late (in Start).
+func checkRequired(ctx context.Context, sorted []Module, meta []moduleMeta, order int) error {
+	store := containerOf(ctx)
+
+	for _, t := range meta[order].required {
+		if _, ok := store.get(t); ok || slices.Contains(meta[order].provides, t) {
+			continue
+		}
+
+		owner := "no module"
+		for i, m := range sorted {
+			if slices.Contains(meta[i].provides, t) {
+				owner = fmt.Sprintf("%T", m)
+			}
+		}
+
+		return oops.
+			With("module", fmt.Sprintf("%T", sorted[order])).
+			With("type", t.String()).
+			Wrapf(ErrUnmetDependency, "%s requires %v, which %s declares but did not provide during Init", requirerName(sorted[order], t), t, owner)
+	}
+
+	return nil
+}
+
+// requirerName says who needs t in an unmet-dependency error: the module, or
+// the app constructor behind it when the module can tell.
+func requirerName(m Module, t reflect.Type) string {
+	if r, ok := m.(interface{ requirer(t reflect.Type) string }); ok {
+		if name := r.requirer(t); name != "" {
+			return name
+		}
+	}
+	return fmt.Sprintf("module %T", m)
 }
 
 // shutdownContext derives a fresh timeout context for shutdown. It preserves
@@ -409,12 +457,12 @@ type moduleMeta struct {
 	optional []reflect.Type
 }
 
-// Validate runs the dependency topo-sort only — no do.New, no Init, no side
+// Validate runs the dependency topo-sort only — no container, no Init, no side
 // effects. Catches cycles and unmet declared required deps up front.
-// Limitation: undeclared do.MustInvoke calls are invisible here and only
+// Limitation: undeclared lakta.Invoke calls are invisible here and only
 // surface at Init.
 func (r *Runtime) Validate() error {
-	_, _, err := sortModules(r.modules)
+	_, _, err := sortModules(r.modules, nil)
 	return err
 }
 
@@ -448,7 +496,7 @@ func describeModules(sorted []Module, meta []moduleMeta) []ModuleInfo {
 // using Kahn's algorithm. The order is stable: list order wins wherever deps allow.
 // meta[i] holds the declarations derived for sorted[i], so callers avoid a second
 // reflect pass. Unmet required deps satisfy errors.Is(err, ErrUnmetDependency).
-func sortModules(modules []Module) ([]Module, []moduleMeta, error) {
+func sortModules(modules []Module, seeded func(reflect.Type) bool) ([]Module, []moduleMeta, error) {
 	// Build type → module index map from Provider declarations
 	typeOwner := make(map[reflect.Type]int)
 	metaByIdx := make([]moduleMeta, len(modules))
@@ -484,10 +532,14 @@ func sortModules(modules []Module) ([]Module, []moduleMeta, error) {
 		for _, t := range required {
 			ownerIdx, found := typeOwner[t]
 			if !found {
+				if seeded != nil && seeded(t) {
+					continue
+				}
+
 				return nil, nil, oops.
 					With("module", fmt.Sprintf("%T", m)).
 					With("type", t.String()).
-					Wrapf(ErrUnmetDependency, "module %T requires type %v but no module provides it", m, t)
+					Wrapf(ErrUnmetDependency, "%s requires type %v but no module provides it", requirerName(m, t), t)
 			}
 
 			if ownerIdx == i {

@@ -17,7 +17,6 @@ import (
 	"github.com/Vilsol/slox"
 	"github.com/knadh/koanf/providers/confmap"
 	"github.com/knadh/koanf/v2"
-	"github.com/samber/do/v2"
 	otelmetric "go.opentelemetry.io/otel/metric"
 )
 
@@ -45,7 +44,7 @@ func setupWith(
 	t.Helper()
 	h := testkit.NewHarness(t)
 	if mp != nil {
-		testkit.WithProvider(h, func(_ do.Injector) (otelmetric.MeterProvider, error) { return mp, nil })
+		testkit.WithValue[otelmetric.MeterProvider](h, mp)
 	}
 	spy := newLogSpy()
 	ctx := slox.Into(h.Ctx(), slog.New(spy))
@@ -55,7 +54,7 @@ func setupWith(
 	testza.AssertNoError(t, m.Init(ctx))
 	t.Cleanup(func() { _ = m.Shutdown(context.Background()) })
 
-	reg, err := do.Invoke[*cache.Registry](lakta.GetInjector(h.Ctx()))
+	reg, err := lakta.Invoke[*cache.Registry](h.Ctx())
 	testza.AssertNoError(t, err)
 
 	return reg, m, spy, ctx

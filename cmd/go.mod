@@ -12,7 +12,7 @@ require (
 	github.com/Vilsol/lakta/pkg/events v0.4.1
 	github.com/Vilsol/lakta/pkg/features/flags v0.4.1
 	github.com/Vilsol/lakta/pkg/grpc v0.0.0-00010101000000-000000000000
-	github.com/Vilsol/lakta/pkg/health v0.5.0
+	github.com/Vilsol/lakta/pkg/health v0.5.1
 	github.com/Vilsol/lakta/pkg/http/connect v0.5.0
 	github.com/Vilsol/lakta/pkg/http/connect/client v0.5.0
 	github.com/Vilsol/lakta/pkg/http/fiber v0.4.1
@@ -21,7 +21,7 @@ require (
 	github.com/Vilsol/lakta/pkg/logging/tint v0.0.0-00010101000000-000000000000
 	github.com/Vilsol/lakta/pkg/otel v0.0.0-00010101000000-000000000000
 	github.com/Vilsol/lakta/pkg/resilience/policy v0.4.1
-	github.com/Vilsol/lakta/pkg/workers/pool v0.5.0
+	github.com/Vilsol/lakta/pkg/workers/pool v0.5.1
 	github.com/Vilsol/lakta/pkg/workers/scheduler v0.4.1
 	github.com/Vilsol/lakta/pkg/workflows/temporal v0.0.0-00010101000000-000000000000
 	golang.org/x/mod v0.41.0
@@ -80,7 +80,7 @@ require (
 	atomicgo.dev/cursor v0.2.0 // indirect
 	atomicgo.dev/keyboard v0.2.10 // indirect
 	atomicgo.dev/schedule v0.1.0 // indirect
-	github.com/Vilsol/lakta v0.5.0 // indirect
+	github.com/Vilsol/lakta v0.5.1 // indirect
 	github.com/Vilsol/lakta/pkg/reflectcfg v0.0.0-00010101000000-000000000000
 	github.com/Vilsol/slox v0.1.0 // indirect
 	github.com/andybalholm/brotli v1.2.2 // indirect

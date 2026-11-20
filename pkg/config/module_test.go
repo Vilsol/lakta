@@ -10,7 +10,6 @@ import (
 	"github.com/MarvinJWendt/testza"
 	"github.com/Vilsol/lakta/pkg/lakta"
 	"github.com/knadh/koanf/v2"
-	"github.com/samber/do/v2"
 )
 
 var (
@@ -20,8 +19,7 @@ var (
 
 func setupModuleCtx(t *testing.T) context.Context {
 	t.Helper()
-	injector := do.New()
-	return lakta.WithInjector(context.Background(), injector)
+	return lakta.NewContext(context.Background())
 }
 
 func TestConfigModule_ProvidesKoanf(t *testing.T) {
@@ -32,7 +30,7 @@ func TestConfigModule_ProvidesKoanf(t *testing.T) {
 
 	testza.AssertNil(t, m.Init(ctx))
 
-	k, err := do.Invoke[*koanf.Koanf](lakta.GetInjector(ctx))
+	k, err := lakta.Invoke[*koanf.Koanf](ctx)
 	testza.AssertNil(t, err)
 	testza.AssertNotNil(t, k)
 }
@@ -45,7 +43,7 @@ func TestConfigModule_ProvidesReloadNotifier(t *testing.T) {
 
 	testza.AssertNil(t, m.Init(ctx))
 
-	n, err := do.Invoke[ReloadNotifier](lakta.GetInjector(ctx))
+	n, err := lakta.Invoke[ReloadNotifier](ctx)
 	testza.AssertNil(t, err)
 	testza.AssertNotNil(t, n)
 }
@@ -59,7 +57,7 @@ func TestConfigModule_EnvVarOverride(t *testing.T) {
 
 	testza.AssertNil(t, m.Init(ctx))
 
-	k, err := do.Invoke[*koanf.Koanf](lakta.GetInjector(ctx))
+	k, err := lakta.Invoke[*koanf.Koanf](ctx)
 	testza.AssertNil(t, err)
 	testza.AssertEqual(t, "bar", k.String("foo"))
 }
@@ -75,7 +73,7 @@ func TestConfigModule_EnvVarSnakeCaseField(t *testing.T) {
 
 	testza.AssertNil(t, m.Init(ctx))
 
-	k, err := do.Invoke[*koanf.Koanf](lakta.GetInjector(ctx))
+	k, err := lakta.Invoke[*koanf.Koanf](ctx)
 	testza.AssertNil(t, err)
 	testza.AssertEqual(t, "50", k.String("modules.app.max_open_conns"))
 	testza.AssertFalse(t, k.Exists("modules.app.max.open.conns"))
@@ -96,7 +94,7 @@ func TestConfigModule_CLIFlagOverride(t *testing.T) {
 
 	testza.AssertNil(t, m.Init(ctx))
 
-	k, err := do.Invoke[*koanf.Koanf](lakta.GetInjector(ctx))
+	k, err := lakta.Invoke[*koanf.Koanf](ctx)
 	testza.AssertNil(t, err)
 	testza.AssertEqual(t, "override", k.String("some.key"))
 }
@@ -232,7 +230,7 @@ func TestConfigModule_LoadsYAMLFile(t *testing.T) {
 	m := NewModule(WithConfigDirs(dir))
 	testza.AssertNil(t, m.Init(ctx))
 
-	k, err := do.Invoke[*koanf.Koanf](lakta.GetInjector(ctx))
+	k, err := lakta.Invoke[*koanf.Koanf](ctx)
 	testza.AssertNil(t, err)
 	testza.AssertEqual(t, int64(9090), k.Int64("port"))
 }
@@ -247,7 +245,7 @@ func TestConfigModule_LoadsJSONFile(t *testing.T) {
 	m := NewModule(WithConfigDirs(dir))
 	testza.AssertNil(t, m.Init(ctx))
 
-	k, err := do.Invoke[*koanf.Koanf](lakta.GetInjector(ctx))
+	k, err := lakta.Invoke[*koanf.Koanf](ctx)
 	testza.AssertNil(t, err)
 	testza.AssertEqual(t, "localhost", k.String("host"))
 }
@@ -262,7 +260,7 @@ func TestConfigModule_LoadsTOMLFile(t *testing.T) {
 	m := NewModule(WithConfigDirs(dir))
 	testza.AssertNil(t, m.Init(ctx))
 
-	k, err := do.Invoke[*koanf.Koanf](lakta.GetInjector(ctx))
+	k, err := lakta.Invoke[*koanf.Koanf](ctx)
 	testza.AssertNil(t, err)
 	testza.AssertTrue(t, k.Bool("debug"))
 }
@@ -321,7 +319,7 @@ func TestConfigModule_CLIFlags_UnknownFlagPath(t *testing.T) {
 	)
 	testza.AssertNil(t, m.Init(ctx))
 
-	k, err := do.Invoke[*koanf.Koanf](lakta.GetInjector(ctx))
+	k, err := lakta.Invoke[*koanf.Koanf](ctx)
 	testza.AssertNil(t, err)
 	testza.AssertEqual(t, "injected", k.String("unregistered.key"))
 }
@@ -337,7 +335,7 @@ func TestConfigModule_CLIFlags_IntType(t *testing.T) {
 	m := NewModule(WithConfigDirs(dir), WithArgs([]string{"--workers=8"}))
 	testza.AssertNil(t, m.Init(ctx))
 
-	k, err := do.Invoke[*koanf.Koanf](lakta.GetInjector(ctx))
+	k, err := lakta.Invoke[*koanf.Koanf](ctx)
 	testza.AssertNil(t, err)
 	testza.AssertEqual(t, int64(8), k.Int64("workers"))
 }
@@ -352,7 +350,7 @@ func TestConfigModule_CLIFlags_BoolType(t *testing.T) {
 	m := NewModule(WithConfigDirs(dir), WithArgs([]string{"--debug=true"}))
 	testza.AssertNil(t, m.Init(ctx))
 
-	k, err := do.Invoke[*koanf.Koanf](lakta.GetInjector(ctx))
+	k, err := lakta.Invoke[*koanf.Koanf](ctx)
 	testza.AssertNil(t, err)
 	testza.AssertTrue(t, k.Bool("debug"))
 }

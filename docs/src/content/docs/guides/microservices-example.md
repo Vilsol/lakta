@@ -28,30 +28,40 @@ lakta.NewRuntime(
     slog.NewModule(),
     otel.NewModule(),
     health.NewModule(),
-    pgx.NewModule(pgx.WithName("main")),
+    pgx.NewModule(pgx.WithName("main"), pgx.WithMigrations(migrationsFS)),
     sql.NewModule(),
     grpcserver.NewModule(
-        grpcserver.WithService(&v1.DataService_ServiceDesc, NewServer()),
+        grpcserver.WithService(&v1.DataService_ServiceDesc, NewServer),
     ),
 )
 ```
 
-The `sql` module wraps the pgx connection in a `*squirrel.StatementBuilderType` and registers it in DI. gRPC handlers access it directly:
+The `sql` module wraps the pgx connection in a `*squirrel.StatementBuilderType` and registers it in DI. `WithService` is given the constructor `NewServer`; the gRPC module calls it at startup with the statement builder, and handlers read it from the struct:
 
 ```go
+type DataServer struct {
+    v1.UnimplementedDataServiceServer
+
+    db *squirrel.StatementBuilderType
+}
+
+func NewServer(db *squirrel.StatementBuilderType) *DataServer {
+    return &DataServer{db: db}
+}
+
 func (s *DataServer) ListRestaurants(ctx context.Context, req *v1.ListRestaurantsRequest) (*v1.ListRestaurantsResponse, error) {
-    db, err := lakta.Invoke[*squirrel.StatementBuilderType](ctx)
-    if err != nil {
-        return nil, err
-    }
-    rows, err := db.Select("id", "name", "cuisine_type", "address", "created_at").
+    rows, err := s.db.
+        Select("id", "name", "cuisine_type", "address", "created_at", "COUNT(*) OVER() as total_count").
         From("restaurants").
+        OrderBy("created_at DESC").
         Limit(req.Limit).
         Offset(req.Offset).
         QueryContext(ctx)
     // ...
 }
 ```
+
+The service also has a `migrate` subcommand that applies the embedded migrations without starting the runtime. It builds a DI context by hand with `lakta.NewContext(context.Background())`, initializes only the config module, and calls `pgx.RunMigrations`.
 
 ## orchestrator service
 
@@ -71,46 +81,57 @@ lakta.NewRuntime(
         grpcclient.WithName("data"),
         grpcclient.WithClient(v1.NewDataServiceClient),
     ),
+    lakta.Provide(NewActivities),
     temporal.NewModule(
-        temporal.WithRegistrar(func(ctx context.Context, w worker.Worker) error {
+        temporal.WithRegistrar(func(w worker.Worker, activities *Activities) {
             w.RegisterWorkflow(SingleOrderWorkflow)
-            w.RegisterActivity(UpdateOrderStatusActivity)
-            return nil
+            w.RegisterActivity(activities)
         }),
     ),
     grpcserver.NewModule(
-        grpcserver.WithService(&v1.WorkflowService_ServiceDesc, NewServer()),
+        grpcserver.WithService(&v1.WorkflowService_ServiceDesc, NewServer),
     ),
 )
 ```
 
-The gRPC handler starts a workflow, and the activity uses the data client to update state:
+Three constructors are wired here. `NewActivities` takes the data client registered by the gRPC client module, the Temporal registrar takes the resulting `*Activities`, and `NewServer` takes the Temporal `client.Client`:
 
 ```go
+// Activities holds what the activities need, injected once at startup.
+type Activities struct {
+    data v1.DataServiceClient
+}
+
+func NewActivities(data v1.DataServiceClient) *Activities {
+    return &Activities{data: data}
+}
+
+// Activity calls back into the data service
+func (a *Activities) UpdateOrderStatus(ctx context.Context, orderID string, orderStatus v1.OrderStatus) error {
+    _, err := a.data.UpdateOrderStatus(ctx, &v1.UpdateOrderStatusRequest{
+        OrderId:   orderID,
+        NewStatus: orderStatus,
+    })
+    return err
+}
+
+type WorkflowServer struct {
+    v1.UnimplementedWorkflowServiceServer
+
+    temporal client.Client
+}
+
+func NewServer(temporal client.Client) *WorkflowServer {
+    return &WorkflowServer{temporal: temporal}
+}
+
 // gRPC handler triggers a workflow
 func (s *WorkflowServer) StartOrderWorkflow(ctx context.Context, req *v1.StartOrderWorkflowRequest) (*v1.StartOrderWorkflowResponse, error) {
-    c, err := lakta.Invoke[client.Client](ctx)
-    if err != nil {
-        return nil, status.Error(codes.Internal, err.Error())
-    }
-    _, err = c.ExecuteWorkflow(ctx, client.StartWorkflowOptions{
+    _, err := s.temporal.ExecuteWorkflow(ctx, client.StartWorkflowOptions{
         ID:        fmt.Sprintf("order-sequence-workflow-%s", req.GetOrderId()),
         TaskQueue: taskQueue,
     }, SingleOrderWorkflow, req.GetOrderId())
     // ...
-}
-
-// Activity calls back into the data service
-func UpdateOrderStatusActivity(ctx context.Context, orderID string, newStatus v1.OrderStatus) error {
-    client, err := lakta.Invoke[v1.DataServiceClient](ctx)
-    if err != nil {
-        return err
-    }
-    _, err = client.UpdateOrderStatus(ctx, &v1.UpdateOrderStatusRequest{
-        OrderId:   orderID,
-        NewStatus: newStatus,
-    })
-    return err
 }
 ```
 
@@ -136,6 +157,7 @@ lakta.NewRuntime(
         grpcclient.WithName("orchestrator"),
         grpcclient.WithClient(v1.NewWorkflowServiceClient),
     ),
+    lakta.Provide(newHandlers),
     fiberserver.NewModule(
         fiberserver.WithDefaults(fiber.Config{
             ReadTimeout:  30 * time.Second,
@@ -146,25 +168,35 @@ lakta.NewRuntime(
 )
 ```
 
+`lakta.Provide(newHandlers)` builds the handlers from both gRPC clients, and the router receives them as a parameter:
+
+```go
+type handlers struct {
+    data     v1.DataServiceClient
+    workflow v1.WorkflowServiceClient
+}
+
+func newHandlers(data v1.DataServiceClient, workflow v1.WorkflowServiceClient) *handlers {
+    return &handlers{data: data, workflow: workflow}
+}
+
+func registerRoutes(app *fiber.App, h *handlers) {
+    app.Get("/restaurants", h.getRestaurants)
+    app.Post("/orders", h.postOrder)
+    // ...
+}
+```
+
 Routes call both gRPC clients. For example, placing an order writes to the data service then triggers the orchestrator workflow:
 
 ```go
-func postOrder(c fiber.Ctx) error {
-    dataClient, err := lakta.Invoke[v1.DataServiceClient](c.Context())
-    if err != nil {
-        return err
-    }
-    workflowClient, err := lakta.Invoke[v1.WorkflowServiceClient](c.Context())
-    if err != nil {
-        return err
-    }
-
-    resp, err := dataClient.CreateOrder(c.Context(), &v1.CreateOrderRequest{...})
+func (h *handlers) postOrder(c fiber.Ctx) error {
+    resp, err := h.data.CreateOrder(c.Context(), &v1.CreateOrderRequest{...})
     if err != nil {
         return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
     }
 
-    if _, err := workflowClient.StartOrderWorkflow(c.Context(), &v1.StartOrderWorkflowRequest{
+    if _, err := h.workflow.StartOrderWorkflow(c.Context(), &v1.StartOrderWorkflowRequest{
         OrderId: resp.GetOrder().GetId(),
     }); err != nil {
         return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})

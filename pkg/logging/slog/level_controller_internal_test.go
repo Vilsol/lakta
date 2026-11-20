@@ -9,16 +9,13 @@ import (
 
 	"github.com/MarvinJWendt/testza"
 	"github.com/Vilsol/lakta/pkg/testkit"
-	"github.com/samber/do/v2"
 )
 
 //nolint:paralleltest // Module.Init mutates the global slog default; serial by design
 func TestLevelControllerSetLevelLetsDebugPass(t *testing.T) {
 	upstream := &recordingHandler{}
 	h := testkit.NewHarness(t)
-	h = testkit.WithProvider(h, func(_ do.Injector) (slog.Handler, error) {
-		return upstream, nil
-	})
+	h = testkit.WithValue[slog.Handler](h, upstream)
 
 	m := NewModule()
 	testza.AssertNil(t, m.Init(h.Ctx()))
@@ -42,9 +39,7 @@ func TestLevelControllerSetLevelLetsDebugPass(t *testing.T) {
 func TestLevelControllerPreservesPerPackageRules(t *testing.T) {
 	upstream := &recordingHandler{}
 	h := testkit.NewHarness(t)
-	h = testkit.WithProvider(h, func(_ do.Injector) (slog.Handler, error) {
-		return upstream, nil
-	})
+	h = testkit.WithValue[slog.Handler](h, upstream)
 
 	pkg := laktaModule + "/pkg/logging/slog"
 	m := NewModule(WithLevel(levelError), WithLevels(map[string]string{pkg: levelDebug}))

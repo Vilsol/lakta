@@ -7,9 +7,9 @@ import (
 
 	"github.com/MarvinJWendt/testza"
 	"github.com/Vilsol/lakta/pkg/health"
+	"github.com/Vilsol/lakta/pkg/lakta"
 	"github.com/Vilsol/lakta/pkg/testkit"
 	healthgo "github.com/hellofresh/health-go/v5"
-	"github.com/samber/do/v2"
 )
 
 func TestHealthModule_FailingCheckReportsDown(t *testing.T) {
@@ -22,7 +22,7 @@ func TestHealthModule_FailingCheckReportsDown(t *testing.T) {
 	}))
 	testza.AssertNil(t, m.Init(h.Ctx()))
 
-	instance, err := do.Invoke[*healthgo.Health](h.Injector())
+	instance, err := lakta.Invoke[*healthgo.Health](h.Ctx())
 	testza.AssertNil(t, err)
 
 	result := instance.Measure(context.Background())
@@ -40,7 +40,7 @@ func TestHealthModule_SkipOnErrCheckReportsDegraded(t *testing.T) {
 	}))
 	testza.AssertNil(t, m.Init(h.Ctx()))
 
-	instance, err := do.Invoke[*healthgo.Health](h.Injector())
+	instance, err := lakta.Invoke[*healthgo.Health](h.Ctx())
 	testza.AssertNil(t, err)
 
 	result := instance.Measure(context.Background())
@@ -55,7 +55,7 @@ func TestHealthModule_ProvidesHealth(t *testing.T) {
 
 	testza.AssertNil(t, m.Init(h.Ctx()))
 
-	instance, err := do.Invoke[*healthgo.Health](h.Injector())
+	instance, err := lakta.Invoke[*healthgo.Health](h.Ctx())
 	testza.AssertNil(t, err)
 	testza.AssertNotNil(t, instance)
 }
@@ -68,7 +68,7 @@ func TestHealthModule_WithComponentName(t *testing.T) {
 
 	testza.AssertNil(t, m.Init(h.Ctx()))
 
-	instance, err := do.Invoke[*healthgo.Health](h.Injector())
+	instance, err := lakta.Invoke[*healthgo.Health](h.Ctx())
 	testza.AssertNil(t, err)
 	testza.AssertNotNil(t, instance)
 }
@@ -88,7 +88,7 @@ func TestHealthModule_WithCheck(t *testing.T) {
 
 	testza.AssertNil(t, m.Init(h.Ctx()))
 
-	instance, err := do.Invoke[*healthgo.Health](h.Injector())
+	instance, err := lakta.Invoke[*healthgo.Health](h.Ctx())
 	testza.AssertNil(t, err)
 
 	result := instance.Measure(context.Background())

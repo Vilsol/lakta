@@ -8,7 +8,6 @@ import (
 	"github.com/Vilsol/lakta/pkg/events/bus"
 	"github.com/Vilsol/lakta/pkg/lakta"
 	"github.com/Vilsol/lakta/pkg/testkit"
-	"github.com/samber/do/v2"
 )
 
 func TestModule_ProvidesBusInDI(t *testing.T) {
@@ -18,7 +17,7 @@ func TestModule_ProvidesBusInDI(t *testing.T) {
 
 	testza.AssertNoError(t, m.Init(h.Ctx()))
 
-	b, err := do.Invoke[*bus.Bus](lakta.GetInjector(h.Ctx()))
+	b, err := lakta.Invoke[*bus.Bus](h.Ctx())
 	testza.AssertNoError(t, err)
 	testza.AssertNotNil(t, b)
 }
@@ -43,7 +42,7 @@ func TestModule_ShutdownClosesBus(t *testing.T) {
 	m := bus.NewModule()
 	testza.AssertNoError(t, m.Init(h.Ctx()))
 
-	b, err := do.Invoke[*bus.Bus](lakta.GetInjector(h.Ctx()))
+	b, err := lakta.Invoke[*bus.Bus](h.Ctx())
 	testza.AssertNoError(t, err)
 
 	testza.AssertNoError(t, m.Shutdown(h.Ctx()))

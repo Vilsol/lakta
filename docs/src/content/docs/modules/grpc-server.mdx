@@ -10,7 +10,7 @@ import ModuleCodeOnly from '../../../components/ModuleCodeOnly.astro';
 
 ## Setup
 
-Pass your service implementation directly via `WithService`. No separate module or DI wiring needed.
+Pass the service descriptor and a constructor for the implementation via `WithService`. The module calls the constructor during `Init`, resolving its parameters from DI.
 
 ```go compile=skip
 lakta.NewRuntime(
@@ -22,8 +22,10 @@ lakta.NewRuntime(
     slog.NewModule(),
     otel.NewModule(),
     health.NewModule(),
+    pgx.NewModule(),
+    sql.NewModule(),
     grpcserver.NewModule(
-        grpcserver.WithService(&v1.MyService_ServiceDesc, NewServer()),
+        grpcserver.WithService(&v1.MyService_ServiceDesc, NewServer),
     ),
 )
 ```
@@ -33,20 +35,34 @@ lakta.NewRuntime(
 ```go compile=skip
 type MyServer struct {
     v1.UnimplementedMyServiceServer
+
+    db *squirrel.StatementBuilderType
 }
 
-func NewServer() *MyServer { return &MyServer{} }
+func NewServer(db *squirrel.StatementBuilderType) *MyServer {
+    return &MyServer{db: db}
+}
 
-func (s *MyServer) GetThing(ctx context.Context, req *pb.GetThingRequest) (*pb.GetThingResponse, error) {
-    svc, err := lakta.Invoke[*MyService](ctx)
+func (s *MyServer) GetThing(ctx context.Context, req *v1.GetThingRequest) (*v1.GetThingResponse, error) {
+    var name string
+    err := s.db.Select("name").From("things").Where("id = ?", req.GetId()).QueryRowContext(ctx).Scan(&name)
     if err != nil {
         return nil, err
     }
-    return svc.GetThing(ctx, req.Id)
+    return &v1.GetThingResponse{Name: name}, nil
 }
 ```
 
-Embed `Unimplemented*Server` to satisfy the interface for any methods you haven't implemented yet. Use `lakta.Invoke[T](ctx)` inside handlers to access DI — the request context carries the injector.
+Embed `Unimplemented*Server` to satisfy the interface for any methods you haven't implemented yet.
+
+`WithService` accepts either:
+
+- a constructor function. Its parameters are resolved from DI and its first result is the implementation; it may also return an `error`. The parameter types become required dependencies of the module, so a missing one fails startup before any module initializes. A result that does not implement the service interface fails `Init` with an error naming the constructor.
+- the implementation itself (`grpcserver.WithService(&v1.MyService_ServiceDesc, &MyServer{})`), for services with no dependencies.
+
+## Request context
+
+Handlers receive the real request context: incoming metadata, the client's deadline, peer information and cancellation when the client goes away. It is extended with the runtime context, so the logger and DI are available from it, and it is also cancelled when the runtime context is. `lakta.Invoke[T](ctx)` works for ad-hoc lookups; prefer constructor parameters for anything a handler always needs.
 
 ## Middleware
 
@@ -61,11 +77,11 @@ The following middleware is applied automatically:
 ```go compile=skip
 grpcserver.NewModule(
     grpcserver.WithName("internal"),
-    grpcserver.WithService(&v1.InternalService_ServiceDesc, NewInternalServer()),
+    grpcserver.WithService(&v1.InternalService_ServiceDesc, NewInternalServer),
 ),
 grpcserver.NewModule(
     grpcserver.WithName("public"),
-    grpcserver.WithService(&v1.PublicService_ServiceDesc, NewPublicServer()),
+    grpcserver.WithService(&v1.PublicService_ServiceDesc, NewPublicServer),
 ),
 ```
 

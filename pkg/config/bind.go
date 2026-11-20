@@ -3,13 +3,13 @@ package config
 import (
 	"context"
 	"log/slog"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
 
 	"github.com/Vilsol/lakta/pkg/lakta"
 	"github.com/knadh/koanf/v2"
-	"github.com/samber/do/v2"
 	"github.com/samber/oops"
 )
 
@@ -79,10 +79,18 @@ func unmarshalAndValidate[T any](k *koanf.Koanf, path string) (*T, error) {
 	return cfg, nil
 }
 
-func (m *bindModule[T]) Init(ctx context.Context) error {
-	injector := lakta.GetInjector(ctx)
+// Provides declares the binding so the runtime inits Bind before its dependents.
+func (m *bindModule[T]) Provides() []reflect.Type {
+	return []reflect.Type{reflect.TypeFor[*Binding[T]]()}
+}
 
-	k, err := do.Invoke[*koanf.Koanf](injector)
+// Dependencies declares the types this module needs from DI before Init.
+func (m *bindModule[T]) Dependencies() ([]reflect.Type, []reflect.Type) {
+	return []reflect.Type{reflect.TypeFor[*koanf.Koanf]()}, []reflect.Type{reflect.TypeFor[ReloadNotifier]()}
+}
+
+func (m *bindModule[T]) Init(ctx context.Context) error {
+	k, err := lakta.Invoke[*koanf.Koanf](ctx)
 	if err != nil {
 		return oops.Wrapf(err, "failed to retrieve koanf instance")
 	}
@@ -94,11 +102,9 @@ func (m *bindModule[T]) Init(ctx context.Context) error {
 
 	m.binding.cached.Store(cfg)
 
-	lakta.Provide(ctx, func(_ do.Injector) (*Binding[T], error) {
-		return m.binding, nil
-	})
+	lakta.ProvideValue(ctx, m.binding)
 
-	if notifier, err := do.Invoke[ReloadNotifier](injector); err == nil {
+	if notifier, err := lakta.Invoke[ReloadNotifier](ctx); err == nil {
 		notifier.OnReload(func(k *koanf.Koanf) {
 			newCfg, err := unmarshalAndValidate[T](k, m.path)
 			if err != nil {
@@ -139,10 +145,10 @@ func (m *bindModule[T]) LoadConfig(k *koanf.Koanf) error {
 
 // Get returns the cached config value from DI. Zero-alloc hot path.
 func Get[T any](ctx context.Context) *T {
-	return do.MustInvoke[*Binding[T]](lakta.GetInjector(ctx)).Get()
+	return lakta.MustInvoke[*Binding[T]](ctx).Get()
 }
 
 // GetBinding returns the Binding for advanced use (OnChange callbacks).
 func GetBinding[T any](ctx context.Context) *Binding[T] {
-	return do.MustInvoke[*Binding[T]](lakta.GetInjector(ctx))
+	return lakta.MustInvoke[*Binding[T]](ctx)
 }

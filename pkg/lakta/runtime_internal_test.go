@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/MarvinJWendt/testza"
-	"github.com/samber/do/v2"
 )
 
 type blockingShutdownModule struct {
@@ -191,8 +190,7 @@ func TestRunContext_PopulatesRuntimeInfo(t *testing.T) {
 	provider := &infoProviderModule{NamedBase: NewNamedBase("prov")}
 	syncMod := &infoSyncModule{started: make(chan struct{})}
 
-	injector := do.New()
-	ctx, cancel := context.WithCancel(WithInjector(context.Background(), injector))
+	ctx, cancel := context.WithCancel(NewContext(context.Background()))
 	defer cancel()
 
 	// Listed sync-first on purpose: topo sort must put the provider first.
@@ -206,7 +204,7 @@ func TestRunContext_PopulatesRuntimeInfo(t *testing.T) {
 		t.Fatal("sync module never started")
 	}
 
-	info, err := do.Invoke[*RuntimeInfo](injector)
+	info, err := Invoke[*RuntimeInfo](ctx)
 	testza.AssertNil(t, err)
 
 	snap := info.Snapshot()
@@ -296,10 +294,9 @@ func (*captureModule) Shutdown(context.Context) error { return nil }
 func TestRunContext_AdoptsCtxInjector(t *testing.T) {
 	t.Parallel()
 
-	injector := do.New()
-	do.ProvideValue(injector, &diType{val: "seeded"})
+	ctx, cancel := context.WithCancel(NewContext(context.Background()))
+	ProvideValue(ctx, &diType{val: "seeded"})
 
-	ctx, cancel := context.WithCancel(WithInjector(context.Background(), injector))
 	defer cancel()
 
 	m := &captureModule{inited: make(chan struct{})}
@@ -339,7 +336,7 @@ func TestRunContext_NoInjectorPathUnchanged(t *testing.T) {
 	cancel()
 	testza.AssertNil(t, <-done)
 
-	// A fresh do.New injector was created: Invoke inside Init did not panic,
+	// A fresh container was created: Invoke inside Init did not panic,
 	// and the (unseeded) lookup simply errored.
 	testza.AssertNotNil(t, m.initErr)
 	testza.AssertNil(t, m.got)

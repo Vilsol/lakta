@@ -9,7 +9,6 @@ require (
 	github.com/Vilsol/lakta/pkg/testkit v0.5.1
 	github.com/failsafe-go/failsafe-go v0.9.6
 	github.com/gofiber/fiber/v3 v3.4.0
-	github.com/samber/do/v2 v2.1.0
 	github.com/samber/oops v1.23.0
 )
 
@@ -54,6 +53,7 @@ require (
 	github.com/pelletier/go-toml/v2 v2.3.1 // indirect
 	github.com/philhofer/fwd v1.2.0 // indirect
 	github.com/pterm/pterm v0.12.83 // indirect
+	github.com/samber/do/v2 v2.1.0 // indirect
 	github.com/samber/go-type-to-string v1.8.0 // indirect
 	github.com/samber/lo v1.53.0 // indirect
 	github.com/sergi/go-diff v1.4.0 // indirect

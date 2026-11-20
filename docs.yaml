@@ -312,10 +312,10 @@ modules:
         type: credentials.TransportCredentials
         description: sets explicit transport credentials, overriding TLS file
       - option: WithUnaryInterceptor
-        type: '[]grpc.UnaryServerInterceptor'
+        type: '[]lakta.Constructor'
         description: appends a unary interceptor, applied after the built-in
       - option: WithStreamInterceptor
-        type: '[]grpc.StreamServerInterceptor'
+        type: '[]lakta.Constructor'
         description: appends a stream interceptor, applied after the built-in
   - category: health
     type: health
@@ -506,11 +506,8 @@ modules:
         type: fiber.StructValidator
         description: sets the fiber.Config-level struct validator (code-only)
       - option: WithRouter
-        type: '[]fiber.Router'
-        description: adds router to the list of routers to be invoked (code-only)
-      - option: WithRouterCtx
-        type: '[]fiber.RouterCtx'
-        description: adds a context-aware router (code-only). Its closure runs during
+        type: '[]lakta.Constructor'
+        description: adds a router function, invoked during Init in registration order
   - category: http
     type: management
     package: github.com/Vilsol/lakta/pkg/http/management
@@ -846,10 +843,10 @@ modules:
         type: bool
         default: "true"
         envVar: LAKTA_MODULES__WORKFLOWS__TEMPORAL__<NAME>__ENABLED
-        description: enabled turns the client and worker on. When false, nothing connects and
+        description: enabled turns the worker on. When false no worker runs and Start just
     codeOnly:
       - option: Credentials
         type: credentials.TransportCredentials
       - option: WithRegistrar
-        type: '[]temporal.Registrar'
-        description: adds a workflow/activity registrar (code-only)
+        type: '[]lakta.Constructor'
+        description: adds a workflow/activity registrar (code-only). registrar is a

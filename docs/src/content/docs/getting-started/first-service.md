@@ -29,6 +29,7 @@ func main() {
         ),
         tint.NewModule(),
         slog.NewModule(),
+        lakta.Provide(NewMyService),
         fiberserver.NewModule(
             fiberserver.WithRouter(registerRoutes),
         ),
@@ -40,65 +41,43 @@ func main() {
 }
 ```
 
-## Registering routes
-
-Routes are registered via `WithRouter`, which receives the fully initialized `*fiber.App`.
-DI is available inside handlers through `lakta.Invoke[T](c.Context())`.
-
-```go
-func registerRoutes(app *fiber.App) {
-    app.Get("/hello", handleHello)
-}
-
-func handleHello(c fiber.Ctx) error {
-    svc, err := lakta.Invoke[*MyService](c.Context())
-    if err != nil {
-        return err
-    }
-    return c.JSON(fiber.Map{"message": svc.Greet()})
-}
-```
-
 ## Providing a service
 
-```go
+A service is a plain type with a constructor:
+
+```go compile=decl
 type MyService struct{}
+
+func NewMyService() *MyService { return &MyService{} }
 
 func (s *MyService) Greet() string { return "hello" }
 ```
 
-Register it from a module's `Init`:
+`lakta.Provide(NewMyService)` calls the constructor once at startup and registers the `*MyService` it returns. If the constructor had parameters, the runtime would fill them from what other modules and constructors provide — see [Dependency Injection](/lakta/core-concepts/dependency-injection/).
 
-```go
-type MyModule struct{}
+## Registering routes
 
-func NewMyModule() *MyModule { return &MyModule{} }
+Routes are registered via `WithRouter`. The router receives the fully initialized `*fiber.App`; any further parameters are resolved from DI, so it can take the service directly:
 
-func (m *MyModule) Init(ctx context.Context) error {
-    lakta.Provide(ctx, func(do.Injector) (*MyService, error) {
-        return &MyService{}, nil
+```go compile=decl imports="github.com/gofiber/fiber/v3"
+type MyService struct{}
+
+func (s *MyService) Greet() string { return "hello" }
+
+func registerRoutes(app *fiber.App, svc *MyService) {
+    app.Get("/hello", func(c fiber.Ctx) error {
+        return c.JSON(fiber.Map{"message": svc.Greet()})
     })
-    return nil
 }
-
-func (m *MyModule) Shutdown(ctx context.Context) error { return nil }
 ```
 
-Add it to the runtime before the fiber module so DI is populated when routes fire:
+The service is resolved once, when the router runs during startup. If nothing provides `*MyService`, the runtime refuses to start and names the missing type.
 
-```go
-lakta.NewRuntime(
-    config.NewModule(...),
-    tint.NewModule(),
-    slog.NewModule(),
-    NewMyModule(),        // registers *MyService
-    fiberserver.NewModule(
-        fiberserver.WithRouter(registerRoutes),
-    ),
-)
-```
+The position of `lakta.Provide` in the `NewRuntime` call does not matter: the runtime works out from the router's parameters that the fiber module must initialize after it.
 
-## config.yaml
+## lakta.yaml
+
+The config module looks for a file named `lakta` (`lakta.yaml`, `lakta.yml`, `lakta.json` or `lakta.toml`) in the directories passed to `WithConfigDirs`:
 
 ```yaml
 modules:

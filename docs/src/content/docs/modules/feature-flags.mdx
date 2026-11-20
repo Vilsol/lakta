@@ -10,7 +10,7 @@ import ModuleCodeOnly from '../../../components/ModuleCodeOnly.astro';
 
 ## Setup
 
-Add the module to your runtime. It provides `*flags.Flags` to the injector.
+Add the module to your runtime. It registers `*flags.Flags` in DI.
 
 ```go compile=skip
 lakta.NewRuntime(
@@ -42,7 +42,7 @@ modules:
 
 ## Evaluating flags
 
-Invoke `*flags.Flags` from DI and read typed values. Each accessor takes a default returned when the flag is missing or mistyped.
+Take `*flags.Flags` as a constructor parameter, or look it up with `lakta.Invoke` as below, and read typed values. Each accessor takes a default returned when the flag is missing or mistyped.
 
 ```go compile=skip
 f, err := lakta.Invoke[*flags.Flags](ctx)

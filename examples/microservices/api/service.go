@@ -2,7 +2,6 @@ package main
 
 import (
 	v1 "github.com/Vilsol/lakta/examples/microservices/gen/go/example/v1"
-	"github.com/Vilsol/lakta/pkg/lakta"
 	"github.com/gofiber/fiber/v3"
 )
 
@@ -11,23 +10,27 @@ const (
 	taxPercent       = 0.1 // 10%
 )
 
-func registerRoutes(app *fiber.App) {
-	app.Get("/restaurants", getRestaurants)
-	app.Get("/restaurants/:id", getRestaurant)
-	app.Get("/restaurants/:id/menu", getRestaurantMenu)
-
-	app.Post("/orders", postOrder)
-	app.Get("/orders/:id", getOrder)
-	app.Get("/customers/:id/orders", getCustomerOrders)
+type handlers struct {
+	data     v1.DataServiceClient
+	workflow v1.WorkflowServiceClient
 }
 
-func getRestaurants(c fiber.Ctx) error {
-	client, err := lakta.Invoke[v1.DataServiceClient](c.Context())
-	if err != nil {
-		return err
-	}
+func newHandlers(data v1.DataServiceClient, workflow v1.WorkflowServiceClient) *handlers {
+	return &handlers{data: data, workflow: workflow}
+}
 
-	resp, err := client.ListRestaurants(c.Context(), &v1.ListRestaurantsRequest{
+func registerRoutes(app *fiber.App, h *handlers) {
+	app.Get("/restaurants", h.getRestaurants)
+	app.Get("/restaurants/:id", h.getRestaurant)
+	app.Get("/restaurants/:id/menu", h.getRestaurantMenu)
+
+	app.Post("/orders", h.postOrder)
+	app.Get("/orders/:id", h.getOrder)
+	app.Get("/customers/:id/orders", h.getCustomerOrders)
+}
+
+func (h *handlers) getRestaurants(c fiber.Ctx) error {
+	resp, err := h.data.ListRestaurants(c.Context(), &v1.ListRestaurantsRequest{
 		Limit:  uint64(fiber.Query[int](c, "limit", 20)),
 		Offset: uint64(fiber.Query[int](c, "offset", 0)),
 	})
@@ -42,13 +45,8 @@ func getRestaurants(c fiber.Ctx) error {
 	})
 }
 
-func getRestaurant(c fiber.Ctx) error {
-	client, err := lakta.Invoke[v1.DataServiceClient](c.Context())
-	if err != nil {
-		return err
-	}
-
-	resp, err := client.GetRestaurant(c.Context(), &v1.GetRestaurantRequest{
+func (h *handlers) getRestaurant(c fiber.Ctx) error {
+	resp, err := h.data.GetRestaurant(c.Context(), &v1.GetRestaurantRequest{
 		Id: c.Params("id"),
 	})
 	if err != nil {
@@ -62,13 +60,8 @@ func getRestaurant(c fiber.Ctx) error {
 	})
 }
 
-func getRestaurantMenu(c fiber.Ctx) error {
-	client, err := lakta.Invoke[v1.DataServiceClient](c.Context())
-	if err != nil {
-		return err
-	}
-
-	resp, err := client.GetMenu(c.Context(), &v1.GetMenuRequest{
+func (h *handlers) getRestaurantMenu(c fiber.Ctx) error {
+	resp, err := h.data.GetMenu(c.Context(), &v1.GetMenuRequest{
 		RestaurantId: c.Params("id"),
 	})
 	if err != nil {
@@ -92,17 +85,7 @@ type order struct {
 	DeliveryAddress string `json:"delivery_address"`
 }
 
-func postOrder(c fiber.Ctx) error {
-	dataClient, err := lakta.Invoke[v1.DataServiceClient](c.Context())
-	if err != nil {
-		return err
-	}
-
-	workflowClient, err := lakta.Invoke[v1.WorkflowServiceClient](c.Context())
-	if err != nil {
-		return err
-	}
-
+func (h *handlers) postOrder(c fiber.Ctx) error {
 	o := new(order)
 	if err := c.Bind().Body(o); err != nil {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
@@ -110,7 +93,7 @@ func postOrder(c fiber.Ctx) error {
 		})
 	}
 
-	menu, err := dataClient.GetMenu(c.Context(), &v1.GetMenuRequest{
+	menu, err := h.data.GetMenu(c.Context(), &v1.GetMenuRequest{
 		RestaurantId: o.RestaurantId,
 	})
 	if err != nil {
@@ -141,7 +124,7 @@ func postOrder(c fiber.Ctx) error {
 	tax := int64(float64(subtotal) * taxPercent)
 	total := subtotal + deliveryFeeCents + tax
 
-	resp, err := dataClient.CreateOrder(c.Context(), &v1.CreateOrderRequest{
+	resp, err := h.data.CreateOrder(c.Context(), &v1.CreateOrderRequest{
 		CustomerId:       o.CustomerId,
 		RestaurantId:     o.RestaurantId,
 		Items:            orderItems,
@@ -157,7 +140,7 @@ func postOrder(c fiber.Ctx) error {
 		})
 	}
 
-	if _, err := workflowClient.StartOrderWorkflow(c.Context(), &v1.StartOrderWorkflowRequest{
+	if _, err := h.workflow.StartOrderWorkflow(c.Context(), &v1.StartOrderWorkflowRequest{
 		OrderId: resp.GetOrder().GetId(),
 	}); err != nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{
@@ -171,13 +154,8 @@ func postOrder(c fiber.Ctx) error {
 	})
 }
 
-func getOrder(c fiber.Ctx) error {
-	client, err := lakta.Invoke[v1.DataServiceClient](c.Context())
-	if err != nil {
-		return err
-	}
-
-	resp, err := client.GetOrder(c.Context(), &v1.GetOrderRequest{
+func (h *handlers) getOrder(c fiber.Ctx) error {
+	resp, err := h.data.GetOrder(c.Context(), &v1.GetOrderRequest{
 		Id: c.Params("id"),
 	})
 	if err != nil {
@@ -194,13 +172,8 @@ func getOrder(c fiber.Ctx) error {
 	})
 }
 
-func getCustomerOrders(c fiber.Ctx) error {
-	client, err := lakta.Invoke[v1.DataServiceClient](c.Context())
-	if err != nil {
-		return err
-	}
-
-	resp, err := client.ListCustomerOrders(c.Context(), &v1.ListCustomerOrdersRequest{
+func (h *handlers) getCustomerOrders(c fiber.Ctx) error {
+	resp, err := h.data.ListCustomerOrders(c.Context(), &v1.ListCustomerOrdersRequest{
 		CustomerId: c.Params("id"),
 		Limit:      uint64(fiber.Query[int](c, "limit", 20)),
 		Offset:     uint64(fiber.Query[int](c, "offset", 0)),

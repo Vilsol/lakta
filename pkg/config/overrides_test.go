@@ -7,7 +7,6 @@ import (
 
 	"github.com/MarvinJWendt/testza"
 	"github.com/Vilsol/lakta/pkg/lakta"
-	"github.com/samber/do/v2"
 )
 
 func TestWithValues_BeatsFilesEnvAndFlags(t *testing.T) {
@@ -73,7 +72,7 @@ func TestProfile_ProvidedInDI(t *testing.T) {
 	m := NewModule(WithConfigDirs("/nonexistent"), WithProfile("dev"))
 	testza.AssertNil(t, m.Init(ctx))
 
-	p, err := do.Invoke[Profile](lakta.GetInjector(ctx))
+	p, err := lakta.Invoke[Profile](ctx)
 	testza.AssertNil(t, err)
 	testza.AssertEqual(t, Profile("dev"), p)
 	testza.AssertEqual(t, Profile("dev"), m.Profile())

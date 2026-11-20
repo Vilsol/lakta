@@ -5,7 +5,6 @@ import (
 
 	"github.com/Vilsol/lakta/pkg/lakta"
 	"github.com/hellofresh/health-go/v5"
-	"github.com/samber/do/v2"
 	"google.golang.org/grpc/codes"
 	healthpb "google.golang.org/grpc/health/grpc_health_v1"
 	"google.golang.org/grpc/status"
@@ -22,7 +21,7 @@ func newHealthServer(ctx context.Context) *healthServer {
 }
 
 func (s *healthServer) Check(ctx context.Context, _ *healthpb.HealthCheckRequest) (*healthpb.HealthCheckResponse, error) {
-	h, err := do.Invoke[*health.Health](lakta.GetInjector(s.runtimeContext))
+	h, err := lakta.Invoke[*health.Health](s.runtimeContext)
 	if err != nil {
 		return &healthpb.HealthCheckResponse{
 			Status: healthpb.HealthCheckResponse_NOT_SERVING,

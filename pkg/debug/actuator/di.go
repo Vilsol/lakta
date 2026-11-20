@@ -2,85 +2,90 @@ package actuator
 
 import (
 	"fmt"
-	"sort"
 	"strings"
 
-	"github.com/samber/do/v2"
+	"github.com/Vilsol/lakta/pkg/lakta"
 )
 
-// renderDIGraph renders the injector's service dependency graph as Mermaid or
-// DOT. do/v2 has no graph export, so we walk ExplainInjector for the service
-// set and ExplainNamedService per service for its edges.
-func renderDIGraph(injector do.Injector, format string) string {
-	names := collectServiceNames(injector)
+type diEdge struct {
+	from, to int
+	typ      string
+	optional bool
+}
 
-	type edge struct{ from, to string }
-	var edges []edge
-	seen := make(map[string]bool, len(names))
-	for _, n := range names {
-		seen[n] = true
-	}
+// renderDIGraph renders module wiring as Mermaid or DOT: one node per module
+// and an edge from each module to the module providing a type it consumes.
+// Nodes are keyed by InitOrder because type+name labels need not be unique.
+func renderDIGraph(modules []lakta.ModuleInfo, format string) string {
+	edges := diEdges(modules)
 
-	for _, n := range names {
-		svc, ok := do.ExplainNamedService(injector, n)
-		if !ok {
-			continue
-		}
-		for _, dep := range svc.Dependencies {
-			if seen[dep.Service] {
-				edges = append(edges, edge{from: n, to: dep.Service})
-			}
-		}
-	}
-
+	var b strings.Builder
 	if format == "dot" {
-		var b strings.Builder
 		b.WriteString("digraph di {\n")
-		for _, n := range names {
-			fmt.Fprintf(&b, "  %q;\n", n)
+		for _, mi := range modules {
+			fmt.Fprintf(&b, "  m%d [label=%q];\n", mi.InitOrder, moduleLabel(mi))
 		}
 		for _, e := range edges {
-			fmt.Fprintf(&b, "  %q -> %q;\n", e.from, e.to)
+			style := ""
+			if e.optional {
+				style = ", style=dashed"
+			}
+			fmt.Fprintf(&b, "  m%d -> m%d [label=%q%s];\n", e.from, e.to, e.typ, style)
 		}
 		b.WriteString("}\n")
 		return b.String()
 	}
 
-	var b strings.Builder
 	b.WriteString("graph LR\n")
-	ids := make(map[string]string, len(names))
-	for i, n := range names {
-		id := fmt.Sprintf("n%d", i)
-		ids[n] = id
-		fmt.Fprintf(&b, "  %s[%q]\n", id, n)
+	for _, mi := range modules {
+		fmt.Fprintf(&b, "  m%d[\"%s\"]\n", mi.InitOrder, mermaidText(moduleLabel(mi)))
 	}
 	for _, e := range edges {
-		fmt.Fprintf(&b, "  %s --> %s\n", ids[e.from], ids[e.to])
+		arrow := "-->"
+		if e.optional {
+			arrow = "-.->"
+		}
+		fmt.Fprintf(&b, "  m%d %s|\"%s\"| m%d\n", e.from, arrow, mermaidText(e.typ), e.to)
 	}
 	return b.String()
 }
 
-// collectServiceNames returns the sorted, de-duplicated set of service names
-// across every scope in the injector's DAG.
-func collectServiceNames(injector do.Injector) []string {
-	out := do.ExplainInjector(injector)
-	set := make(map[string]struct{})
-
-	var walk func(scopes []do.ExplainInjectorScopeOutput)
-	walk = func(scopes []do.ExplainInjectorScopeOutput) {
-		for _, s := range scopes {
-			for _, svc := range s.Services {
-				set[svc.ServiceName] = struct{}{}
-			}
-			walk(s.Children)
+// diEdges resolves each consumed type to its providers. ModuleInfo carries
+// types as strings only, so when several modules declare the same type the
+// consumer gets an edge to each of them.
+func diEdges(modules []lakta.ModuleInfo) []diEdge {
+	providers := make(map[string][]int)
+	for _, mi := range modules {
+		for _, t := range mi.Provides {
+			providers[t] = append(providers[t], mi.InitOrder)
 		}
 	}
-	walk(out.DAG)
 
-	names := make([]string, 0, len(set))
-	for n := range set {
-		names = append(names, n)
+	var edges []diEdge
+	for _, mi := range modules {
+		add := func(types []string, optional bool) {
+			for _, t := range types {
+				for _, p := range providers[t] {
+					if p != mi.InitOrder {
+						edges = append(edges, diEdge{from: mi.InitOrder, to: p, typ: t, optional: optional})
+					}
+				}
+			}
+		}
+		add(mi.Requires, false)
+		add(mi.Optional, true)
 	}
-	sort.Strings(names)
-	return names
+	return edges
+}
+
+func moduleLabel(mi lakta.ModuleInfo) string {
+	if mi.Name == "" {
+		return mi.Type
+	}
+	return mi.Type + " (" + mi.Name + ")"
+}
+
+// mermaidText escapes quotes the Mermaid way; it has no backslash escapes.
+func mermaidText(s string) string {
+	return strings.ReplaceAll(s, `"`, "#quot;")
 }

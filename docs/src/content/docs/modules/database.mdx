@@ -18,36 +18,31 @@ lakta.NewRuntime(
     tint.NewModule(),
     slog.NewModule(),
     pgx.NewModule(),
-    myapp.NewModule(),
+    lakta.Provide(NewRepo),
 )
 ```
 
 ## Consuming the connection
 
+The module creates the pool during `Init` and registers it in DI as `*pgxpool.Pool` and as a `database/sql` handle (`*sql.DB`). Take either as a constructor parameter:
+
 ```go compile=skip
-func (m *MyModule) Init(ctx context.Context) error {
-    pool := do.MustInvoke[*pgxpool.Pool](lakta.GetInjector(ctx))
-    m.pool = pool
-    return nil
+type Repo struct {
+    pool *pgxpool.Pool
+}
+
+func NewRepo(pool *pgxpool.Pool) *Repo {
+    return &Repo{pool: pool}
 }
 ```
 
-## Multi-instance
+Creating the pool does not dial the database, so the pool can be handed out during `Init` even when the database is down. Connecting, on-start migrations and the health check registration happen in `StartAsync`; a connection failure there stops the service.
 
-```go compile=skip
-pgx.NewModule(pgx.WithName("primary")),
-pgx.NewModule(pgx.WithName("replica")),
-```
+`pkg/db/sql` builds on the `*sql.DB`: add `sql.NewModule()` to get a `*squirrel.StatementBuilderType` in DI.
 
-```yaml
-modules:
-  db:
-    pgx:
-      primary:
-        dsn: "postgres://user:pass@primary:5432/mydb"
-      replica:
-        dsn: "postgres://user:pass@replica:5432/mydb"
-```
+## Instance name
+
+`pgx.WithName("main")` selects the config block the module reads (`modules.db.pgx.main`). It does not create a separately addressable pool: DI is keyed by type, and every pgx instance registers `*pgxpool.Pool` and `*sql.DB`. A second pgx instance in the same runtime therefore fails at `Init`. See [Multi-instance Modules](/lakta/core-concepts/multi-instance/).
 
 ## Migrations
 
@@ -108,7 +103,7 @@ err := pgx.WithTx(ctx, func(ctx context.Context) error {
 }, pgx.WithIsolation(pgx.Serializable), pgx.WithReadOnly())
 ```
 
-Nesting `WithTx` inside a live transaction runs the inner scope in a `SAVEPOINT`; `WithNewTx` forces a fresh top-level transaction on the pool instead. `QNamed(ctx, name)` resolves a named instance.
+Nesting `WithTx` inside a live transaction runs the inner scope in a `SAVEPOINT`; `WithNewTx` forces a fresh top-level transaction on the pool instead. `Q`, `WithTx` and `WithNewTx` use the pool registered in DI.
 
 Each transaction carries a **done flag**: once it commits or rolls back, `Q(ctx)` falls back to the pool rather than handing out the finished transaction. This guards against a goroutine detached inside `WithTx` (which copies the context values under `context.WithoutCancel`) accidentally using a completed transaction — a spawned goroutine correctly gets the pool, never the dead transaction.
 

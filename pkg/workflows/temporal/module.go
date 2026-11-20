@@ -12,7 +12,6 @@ import (
 	"github.com/Vilsol/slox"
 	"github.com/hellofresh/health-go/v5"
 	"github.com/knadh/koanf/v2"
-	"github.com/samber/do/v2"
 	"github.com/samber/oops"
 	"go.opentelemetry.io/otel"
 	otelmetric "go.opentelemetry.io/otel/metric"
@@ -97,10 +96,11 @@ func (m *Module) Provides() []reflect.Type {
 	}
 }
 
-// Dependencies declares what this module uses when present, so it initializes
-// after logging, telemetry and the health container.
+// Dependencies requires what the registrars take from DI and declares what the
+// module uses when present, so it initializes after logging, telemetry and the
+// health container.
 func (m *Module) Dependencies() ([]reflect.Type, []reflect.Type) {
-	return nil, []reflect.Type{
+	return lakta.DependenciesOf(m.config.Registrars...), []reflect.Type{
 		reflect.TypeFor[*koanf.Koanf](),
 		reflect.TypeFor[*slog.Logger](),
 		reflect.TypeFor[oteltrace.TracerProvider](),
@@ -112,10 +112,7 @@ func (m *Module) Dependencies() ([]reflect.Type, []reflect.Type) {
 // Init builds the lazy client and checks that the registrars succeed on a
 // throwaway worker. It never contacts Temporal.
 func (m *Module) Init(ctx context.Context) error {
-	if !m.config.Enabled {
-		return nil
-	}
-	if m.config.TaskQueue == "" {
+	if m.config.Enabled && m.config.TaskQueue == "" {
 		return oops.Errorf("task queue is required in temporal configuration")
 	}
 
@@ -130,9 +127,18 @@ func (m *Module) Init(ctx context.Context) error {
 		return oops.Wrapf(err, "failed to create Temporal client")
 	}
 
+	// Registered before the probe so a registrar may itself take the client,
+	// and even when disabled so dependents still start: the lazy client only
+	// connects on first use.
+	lakta.ProvideValue[client.Client](ctx, m.client)
+
+	if !m.config.Enabled {
+		return nil
+	}
+
 	probe := worker.New(m.client, m.config.TaskQueue, m.config.WorkerOptions(ctx, []interceptor.WorkerInterceptor{tracing}))
-	for _, register := range m.config.Registrars {
-		if err := register(ctx, probe); err != nil {
+	for _, registrar := range m.config.Registrars {
+		if _, err := registrar.Call(ctx, probe); err != nil {
 			m.client.Close()
 			return oops.Wrapf(err, "failed to register workflows and activities")
 		}
@@ -143,14 +149,12 @@ func (m *Module) Init(ctx context.Context) error {
 		return err
 	}
 
-	lakta.ProvideValue[client.Client](ctx, m.client)
-
 	return nil
 }
 
 func (m *Module) registerTelemetry(ctx context.Context) error {
 	provider := otel.GetMeterProvider()
-	if mp, err := do.Invoke[otelmetric.MeterProvider](lakta.GetInjector(ctx)); err == nil {
+	if mp, err := lakta.Invoke[otelmetric.MeterProvider](ctx); err == nil {
 		provider = mp
 	}
 	meter := provider.Meter("github.com/Vilsol/lakta/pkg/workflows/temporal")
@@ -176,7 +180,7 @@ func (m *Module) registerTelemetry(ctx context.Context) error {
 		return oops.Wrapf(err, "failed to create worker gauge")
 	}
 
-	if h, herr := do.Invoke[*health.Health](lakta.GetInjector(ctx)); herr == nil {
+	if h, herr := lakta.Invoke[*health.Health](ctx); herr == nil {
 		if rerr := h.Register(health.Config{Name: "temporal-" + m.config.Name, Check: m.Ready}); rerr != nil {
 			return oops.Wrapf(rerr, "failed to register readiness check")
 		}
@@ -268,8 +272,8 @@ func (m *Module) defaultStartWorker(ctx context.Context, onFatal func(error)) (s
 	opts := m.config.WorkerOptions(ctx, []interceptor.WorkerInterceptor{m.tracing})
 	opts.OnFatalError = onFatal
 	w := worker.New(m.client, m.config.TaskQueue, opts)
-	for _, register := range m.config.Registrars {
-		if err := register(ctx, w); err != nil {
+	for _, registrar := range m.config.Registrars {
+		if _, err := registrar.Call(ctx, w); err != nil {
 			return nil, oops.Wrapf(err, "failed to register workflows and activities")
 		}
 	}

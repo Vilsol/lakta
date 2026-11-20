@@ -2,8 +2,10 @@ package fiberserver
 
 import (
 	"context"
+	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"testing"
 	"time"
@@ -29,7 +31,7 @@ func injectRuntimeCtx(m *Module, ctx context.Context) {
 func TestStart_DoesNotStopServerOnContextCancel(t *testing.T) {
 	t.Parallel()
 
-	ctx := context.Background()
+	ctx := lakta.NewContext(context.Background())
 	m := NewModule(
 		WithHost("127.0.0.1"),
 		WithPort(0),
@@ -104,4 +106,72 @@ func TestToFiberConfig_UserDefaultsOverrideTimeouts(t *testing.T) {
 
 	testza.AssertEqual(t, 5*time.Second, cfg.ReadTimeout)   // user value preserved
 	testza.AssertEqual(t, 60*time.Second, cfg.WriteTimeout) // unset → default
+}
+
+type requestKey struct{}
+
+type runtimeValue struct{ name string }
+
+func TestJoinRuntimeContext_KeepsRequestContext(t *testing.T) {
+	t.Parallel()
+
+	runtimeCtx := lakta.NewContext(t.Context())
+	lakta.ProvideValue(runtimeCtx, &runtimeValue{name: "from-di"})
+
+	m := NewModule()
+	injectRuntimeCtx(m, runtimeCtx)
+
+	app := fiber.New()
+	// Stands in for anything that ran before the module's middleware, as
+	// otelfiber does when it stores the span.
+	app.Use(func(c fiber.Ctx) error {
+		c.SetContext(context.WithValue(c.Context(), requestKey{}, "from-request"))
+		return c.Next()
+	})
+	app.Use(m.joinRuntimeContext)
+	app.Get("/", func(c fiber.Ctx) error {
+		fromRequest, _ := c.Context().Value(requestKey{}).(string)
+
+		fromDI, err := lakta.Invoke[*runtimeValue](c.Context())
+		if err != nil {
+			return err
+		}
+
+		return c.SendString(fromRequest + " " + fromDI.name)
+	})
+
+	resp, err := app.Test(httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil))
+	testza.AssertNoError(t, err)
+	defer func() { _ = resp.Body.Close() }()
+
+	body, err := io.ReadAll(resp.Body)
+	testza.AssertNoError(t, err)
+	testza.AssertEqual(t, "from-request from-di", string(body))
+}
+
+func TestJoinRuntimeContext_ErrorHandlerSeesLiveContext(t *testing.T) {
+	t.Parallel()
+
+	runtimeCtx := lakta.NewContext(t.Context())
+	lakta.ProvideValue(runtimeCtx, &runtimeValue{name: "from-di"})
+
+	m := NewModule()
+	injectRuntimeCtx(m, runtimeCtx)
+
+	app := fiber.New(fiber.Config{ErrorHandler: func(c fiber.Ctx, _ error) error {
+		if c.Context().Err() != nil {
+			return c.SendString("cancelled")
+		}
+		return c.SendString(lakta.MustInvoke[*runtimeValue](c.Context()).name)
+	}})
+	app.Use(m.joinRuntimeContext)
+	app.Get("/", func(fiber.Ctx) error { return fiber.ErrTeapot })
+
+	resp, err := app.Test(httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil))
+	testza.AssertNoError(t, err)
+	defer func() { _ = resp.Body.Close() }()
+
+	body, err := io.ReadAll(resp.Body)
+	testza.AssertNoError(t, err)
+	testza.AssertEqual(t, "from-di", string(body))
 }

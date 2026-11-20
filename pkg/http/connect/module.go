@@ -4,7 +4,9 @@ import (
 	"context"
 	"crypto/tls"
 	stderrors "errors"
+	"fmt"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"net/netip"
@@ -17,7 +19,6 @@ import (
 	"github.com/Vilsol/lakta/pkg/lakta"
 	"github.com/Vilsol/slox"
 	"github.com/knadh/koanf/v2"
-	"github.com/samber/do/v2"
 	"github.com/samber/oops"
 	"golang.org/x/sync/errgroup"
 )
@@ -65,12 +66,31 @@ func (m *Module) Init(ctx context.Context) error {
 		return oops.Wrapf(err, "failed to build interceptors")
 	}
 
-	paths := make([]string, 0, len(m.config.Handlers)+len(m.config.ServiceRegistrars))
-	for path, h := range m.config.Handlers {
+	handlers := make(map[string]http.Handler, len(m.config.Handlers)+len(m.config.handlerConstructors))
+	maps.Copy(handlers, m.config.Handlers)
+	for path, constructor := range m.config.handlerConstructors {
+		h, err := construct[http.Handler](ctx, constructor)
+		if err != nil {
+			return oops.With("path", path).Wrapf(err, "failed to construct handler")
+		}
+		handlers[path] = h
+	}
+
+	registrars := slices.Clone(m.config.ServiceRegistrars)
+	for _, constructor := range m.config.serviceConstructors {
+		reg, err := construct[ServiceRegistrar](ctx, constructor)
+		if err != nil {
+			return oops.Wrapf(err, "failed to construct service")
+		}
+		registrars = append(registrars, reg)
+	}
+
+	paths := make([]string, 0, len(handlers)+len(registrars))
+	for path, h := range handlers {
 		mux.Handle(path, h)
 		paths = append(paths, path)
 	}
-	for _, reg := range m.config.ServiceRegistrars {
+	for _, reg := range registrars {
 		path, h := reg(ctx, opts)
 		mux.Handle(path, h)
 		paths = append(paths, path)
@@ -78,7 +98,7 @@ func (m *Module) Init(ctx context.Context) error {
 
 	mounted, unresolved := resolveMounted(paths)
 	if len(m.config.RequiredSlots) > 0 {
-		for path := range m.config.Handlers {
+		for path := range handlers {
 			return oops.With("path", path).Errorf("handler mounted outside the required interceptor slots")
 		}
 		if len(unresolved) > 0 {
@@ -117,6 +137,32 @@ func (m *Module) Init(ctx context.Context) error {
 	m.handler = handler
 
 	return nil
+}
+
+// construct calls a WithHandler/WithService constructor and returns its first
+// result as T.
+func construct[T any](ctx context.Context, constructor lakta.Constructor) (T, error) { //nolint:ireturn
+	var result T
+
+	values, err := constructor.Call(ctx)
+	if err != nil {
+		return result, oops.Wrap(err)
+	}
+
+	want := reflect.TypeFor[T]()
+	if len(values) == 0 || values[0] == nil || !reflect.TypeOf(values[0]).ConvertibleTo(want) {
+		got := "nothing"
+		if len(values) > 0 {
+			got = fmt.Sprintf("%T", values[0])
+		}
+		return result, oops.
+			With("constructor", constructor.Name()).
+			Errorf("constructor %s returns %s, want %v as its first result", constructor.Name(), got, want)
+	}
+
+	result, _ = reflect.ValueOf(values[0]).Convert(want).Interface().(T)
+
+	return result, nil
 }
 
 // DescribeConfig returns the config loaded from k without changing the module.
@@ -216,7 +262,7 @@ func (m *Module) checkProduction(ctx context.Context) error {
 		return nil
 	}
 	profile := config.Profile(os.Getenv("LAKTA_PROFILE"))
-	if p, err := do.Invoke[config.Profile](lakta.GetInjector(ctx)); err == nil {
+	if p, err := lakta.Invoke[config.Profile](ctx); err == nil {
 		profile = p
 	}
 	if !profile.IsProduction() {
@@ -231,9 +277,13 @@ func (m *Module) checkProduction(ctx context.Context) error {
 	return nil
 }
 
-// Dependencies declares the optional types this module reads before Init.
+// Dependencies declares what this module needs from DI before Init: whatever
+// its handler and service constructors take as parameters, and optionally the
+// config and profile.
 func (m *Module) Dependencies() ([]reflect.Type, []reflect.Type) {
-	return nil, []reflect.Type{reflect.TypeFor[*koanf.Koanf](), reflect.TypeFor[config.Profile]()}
+	constructors := slices.AppendSeq(slices.Clone(m.config.serviceConstructors), maps.Values(m.config.handlerConstructors))
+
+	return lakta.DependenciesOf(constructors...), []reflect.Type{reflect.TypeFor[*koanf.Koanf](), reflect.TypeFor[config.Profile]()}
 }
 
 // Addr returns the listener's network address, or nil before Start (tests bind port: 0).

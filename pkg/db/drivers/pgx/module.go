@@ -53,7 +53,8 @@ func (m *Module) DescribeConfig(k *koanf.Koanf) (any, error) {
 	return cfg, err
 }
 
-// Init loads configuration and prepares the connection pool config.
+// Init prepares the pool config, creates the pool and registers it in DI so
+// dependents can hold it from their own Init. Connecting is left to StartAsync.
 func (m *Module) Init(ctx context.Context) error {
 	// Parse the log level string
 	m.config.logLevelParsed = m.config.ParseLogLevel()
@@ -64,23 +65,38 @@ func (m *Module) Init(ctx context.Context) error {
 	}
 	m.poolConfig = poolConfig
 
-	return nil
-}
-
-// StartAsync connects to the database and registers the pool in the DI container.
-func (m *Module) StartAsync(ctx context.Context) error {
-	conn, err := pgxpool.NewWithConfig(ctx, m.poolConfig)
+	// NewWithConfig does not dial: pgxpool opens connections in the background
+	// and on first use, so this is safe in Init with the database down. The pool
+	// outlives Init, so its background dialing must not inherit Init's cancellation.
+	conn, err := pgxpool.NewWithConfig(context.WithoutCancel(ctx), m.poolConfig)
 	if err != nil {
 		// Attach host/database only — the raw DSN embeds the password.
 		return oops.
 			With("host", m.poolConfig.ConnConfig.Host).
 			With("database", m.poolConfig.ConnConfig.Database).
-			Wrapf(err, "failed to connect to database")
+			Wrapf(err, "failed to create connection pool")
 	}
 
+	m.instance = conn
+	m.stdInstance = stdlib.OpenDBFromPool(m.instance)
+
+	// Guarded for bare test contexts that carry no injector.
+	if lakta.HasInjector(ctx) {
+		lakta.ProvideValue(ctx, m.instance)
+		lakta.ProvideValue(ctx, m.stdInstance)
+	}
+
+	return nil
+}
+
+// StartAsync connects to the database, runs migrations and registers the health check.
+func (m *Module) StartAsync(ctx context.Context) error {
 	var version string
-	if err := conn.QueryRow(ctx, "SELECT version()").Scan(&version); err != nil {
-		return oops.Wrapf(err, "failed to query database version")
+	if err := m.instance.QueryRow(ctx, "SELECT version()").Scan(&version); err != nil {
+		return oops.
+			With("host", m.poolConfig.ConnConfig.Host).
+			With("database", m.poolConfig.ConnConfig.Database).
+			Wrapf(err, "failed to connect to database")
 	}
 
 	slox.Info(
@@ -91,9 +107,6 @@ func (m *Module) StartAsync(ctx context.Context) error {
 		slog.String("database", m.poolConfig.ConnConfig.Database),
 	)
 
-	m.instance = conn
-	m.stdInstance = stdlib.OpenDBFromPool(m.instance)
-
 	// Run migrations before health registration so an unmigrated schema never
 	// reports ready. The advisory session locker makes this replica-safe:
 	// concurrent instances serialize on a Postgres advisory lock and apply each
@@ -103,9 +116,6 @@ func (m *Module) StartAsync(ctx context.Context) error {
 			return err
 		}
 	}
-
-	lakta.ProvideValue(ctx, m.instance)
-	lakta.ProvideValue(ctx, m.stdInstance)
 
 	if m.config.HealthCheck {
 		h, err := lakta.Invoke[*health.Health](ctx)

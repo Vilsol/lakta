@@ -5,12 +5,12 @@ import (
 	"crypto/tls"
 	"net/http"
 	"os"
+	"reflect"
 	"strings"
 
 	"github.com/Vilsol/lakta/pkg/config"
 	"github.com/Vilsol/lakta/pkg/lakta"
 	"github.com/knadh/koanf/v2"
-	"github.com/samber/do/v2"
 	"github.com/samber/oops"
 	"golang.org/x/oauth2"
 	"golang.org/x/oauth2/clientcredentials"
@@ -92,10 +92,20 @@ func (m *Module) DescribeConfig(k *koanf.Koanf) (any, error) {
 }
 
 func activeProfile(ctx context.Context) config.Profile {
-	if p, err := do.Invoke[config.Profile](lakta.GetInjector(ctx)); err == nil {
+	if p, err := lakta.Invoke[config.Profile](ctx); err == nil {
 		return p
 	}
 	return config.Profile(os.Getenv("LAKTA_PROFILE"))
+}
+
+// Provides declares the types this module registers in DI during Init.
+func (m *Module) Provides() []reflect.Type {
+	return []reflect.Type{reflect.TypeFor[*Client]()}
+}
+
+// Dependencies declares the optional types this module reads before Init.
+func (m *Module) Dependencies() ([]reflect.Type, []reflect.Type) {
+	return nil, []reflect.Type{reflect.TypeFor[*koanf.Koanf](), reflect.TypeFor[config.Profile]()}
 }
 
 // Shutdown closes idle connections.

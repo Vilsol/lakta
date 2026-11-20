@@ -10,7 +10,6 @@ import (
 	"github.com/Vilsol/lakta/pkg/otel"
 	"github.com/Vilsol/lakta/pkg/testkit"
 	"github.com/prometheus/client_golang/prometheus"
-	"github.com/samber/do/v2"
 	otelmetric "go.opentelemetry.io/otel/metric"
 	oteltrace "go.opentelemetry.io/otel/trace"
 )
@@ -28,19 +27,19 @@ func TestExportersNone_KeepsRecordingSpansAndPrometheus(t *testing.T) {
 	testza.AssertNil(t, m.Init(h.Ctx()))
 	t.Cleanup(func() { _ = m.Shutdown(context.Background()) })
 
-	tp, err := do.Invoke[oteltrace.TracerProvider](lakta.GetInjector(h.Ctx()))
+	tp, err := lakta.Invoke[oteltrace.TracerProvider](h.Ctx())
 	testza.AssertNil(t, err)
 	_, span := tp.Tracer("t").Start(t.Context(), "op")
 	testza.AssertTrue(t, span.IsRecording())
 	span.End()
 
-	mp, err := do.Invoke[otelmetric.MeterProvider](lakta.GetInjector(h.Ctx()))
+	mp, err := lakta.Invoke[otelmetric.MeterProvider](h.Ctx())
 	testza.AssertNil(t, err)
 	counter, err := mp.Meter("t").Int64Counter("errs_test_total")
 	testza.AssertNil(t, err)
 	counter.Add(t.Context(), 3)
 
-	reg, err := do.Invoke[*prometheus.Registry](lakta.GetInjector(h.Ctx()))
+	reg, err := lakta.Invoke[*prometheus.Registry](h.Ctx())
 	testza.AssertNil(t, err)
 	families, err := reg.Gather()
 	testza.AssertNil(t, err)
@@ -71,7 +70,7 @@ func TestDisabled_StillProvidesRegistry(t *testing.T) {
 	m := otel.NewModule(otel.WithEnabled(false))
 	testza.AssertNil(t, m.Init(h.Ctx()))
 
-	reg, err := do.Invoke[*prometheus.Registry](lakta.GetInjector(h.Ctx()))
+	reg, err := lakta.Invoke[*prometheus.Registry](h.Ctx())
 	testza.AssertNil(t, err)
 	testza.AssertNotNil(t, reg)
 }

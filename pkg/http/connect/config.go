@@ -5,10 +5,12 @@ import (
 	"crypto/tls"
 	"net/http"
 	"net/netip"
+	"reflect"
 	"time"
 
 	"connectrpc.com/connect"
 	"github.com/Vilsol/lakta/pkg/config"
+	"github.com/Vilsol/lakta/pkg/lakta"
 	"github.com/knadh/koanf/v2"
 	"github.com/samber/oops"
 )
@@ -95,6 +97,11 @@ type Config struct {
 	// ServiceRegistrars holds deferred DI-resolved registrars from WithService.
 	ServiceRegistrars []ServiceRegistrar `code_only:"WithService" koanf:"-"`
 
+	// handlerConstructors and serviceConstructors are built from DI at Init,
+	// set by passing a constructor function to WithHandler or WithService.
+	handlerConstructors map[string]lakta.Constructor
+	serviceConstructors []lakta.Constructor
+
 	// ExtraInterceptors holds extra connect interceptors appended after every
 	// slot (the innermost position). Named ExtraInterceptors to avoid clashing
 	// with the Interceptors() domain method.
@@ -123,6 +130,8 @@ func NewDefaultConfig() Config {
 		H2C:               true,
 		ReadHeaderTimeout: defaultReadHeaderTimeout,
 		Handlers:          make(map[string]http.Handler),
+
+		handlerConstructors: make(map[string]lakta.Constructor),
 	}
 }
 
@@ -184,25 +193,58 @@ func WithReadHeaderTimeout(d time.Duration) Option {
 
 // WithHandler registers a pre-built (path, handler) pair directly; spreads a
 // connect constructor's return: connect.WithHandler(greetv1connect.NewGreetServiceHandler(svc)).
+// handler is either an http.Handler or a constructor function whose parameters
+// are resolved from DI at Init and whose first result is the http.Handler.
 // CAVEAT: the shared interceptor chain is NOT injected here — the handler is
 // registered as-is, so the caller owns any options it was built with. Prefer
 // WithService (which receives the assembled chain) unless the handler is already
 // fully configured.
-func WithHandler(path string, handler http.Handler) Option {
-	return func(m *Config) {
-		if m.Handlers == nil {
-			m.Handlers = make(map[string]http.Handler)
+func WithHandler(path string, handler any) Option {
+	if h, ok := handler.(http.Handler); ok {
+		return func(m *Config) {
+			if m.Handlers == nil {
+				m.Handlers = make(map[string]http.Handler)
+			}
+			delete(m.handlerConstructors, path)
+			m.Handlers[path] = h
 		}
-		m.Handlers[path] = handler
+	}
+
+	constructor := lakta.NewConstructor(handler)
+
+	return func(m *Config) {
+		if m.handlerConstructors == nil {
+			m.handlerConstructors = make(map[string]lakta.Constructor)
+		}
+		delete(m.Handlers, path)
+		m.handlerConstructors[path] = constructor
 	}
 }
 
 // WithService is the recommended registrar: it defers handler construction to Init
-// so it can lakta.Invoke deps, and RECEIVES the assembled shared
-// []connect.HandlerOption (interceptor chain) to pass into the connect constructor.
-// Not generic — connect constructors already return the concrete (path, handler) pair.
-func WithService(fn ServiceRegistrar) Option {
-	return func(m *Config) { m.ServiceRegistrars = append(m.ServiceRegistrars, fn) }
+// and RECEIVES the assembled shared []connect.HandlerOption (interceptor chain)
+// to pass into the connect constructor. Not generic — connect constructors
+// already return the concrete (path, handler) pair.
+//
+// service is either a ServiceRegistrar or a constructor function whose
+// parameters are resolved from DI at Init and whose first result is the
+// ServiceRegistrar, so the implementation receives its dependencies by type:
+//
+//	connect.WithService(func(svc *GreetServer) connect.ServiceRegistrar {
+//		return func(_ context.Context, opts []connect.HandlerOption) (string, http.Handler) {
+//			return greetv1connect.NewGreetServiceHandler(svc, opts...)
+//		}
+//	})
+func WithService(service any) Option {
+	registrarType := reflect.TypeFor[ServiceRegistrar]()
+	if v := reflect.ValueOf(service); v.IsValid() && v.Type().ConvertibleTo(registrarType) {
+		registrar, _ := v.Convert(registrarType).Interface().(ServiceRegistrar)
+		return func(m *Config) { m.ServiceRegistrars = append(m.ServiceRegistrars, registrar) }
+	}
+
+	constructor := lakta.NewConstructor(service)
+
+	return func(m *Config) { m.serviceConstructors = append(m.serviceConstructors, constructor) }
 }
 
 // WithReadMaxBytes caps request messages and unary bodies.

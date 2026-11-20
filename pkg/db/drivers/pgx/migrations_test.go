@@ -10,11 +10,11 @@ import (
 
 	"github.com/MarvinJWendt/testza"
 	pkgpgx "github.com/Vilsol/lakta/pkg/db/drivers/pgx"
+	"github.com/Vilsol/lakta/pkg/lakta"
 	"github.com/Vilsol/lakta/pkg/testkit"
 	healthgo "github.com/hellofresh/health-go/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jackc/pgx/v5/stdlib"
-	"github.com/samber/do/v2"
 )
 
 // gooseUp wraps a single DDL statement as an up-only goose SQL migration.
@@ -140,7 +140,7 @@ func TestMigrations_RunOnStartOffByDefault(t *testing.T) {
 	testza.AssertNil(t, m.StartAsync(h.Ctx()))
 	t.Cleanup(func() { _ = m.Shutdown(context.Background()) })
 
-	db, err := do.Invoke[*sql.DB](h.Injector())
+	db, err := lakta.Invoke[*sql.DB](h.Ctx())
 	testza.AssertNil(t, err)
 
 	testza.AssertFalse(t, tableExists(t, db, "schema_migrations"))
@@ -161,9 +161,7 @@ func TestMigrations_RunOnStartOn(t *testing.T) {
 
 	healthInstance, err := healthgo.New()
 	testza.AssertNil(t, err)
-	testkit.WithProvider(h, func(_ do.Injector) (*healthgo.Health, error) {
-		return healthInstance, nil
-	})
+	testkit.WithValue(h, healthInstance)
 
 	m := pkgpgx.NewModule(
 		pkgpgx.WithDSN(dsn),
@@ -176,7 +174,7 @@ func TestMigrations_RunOnStartOn(t *testing.T) {
 	testza.AssertNil(t, m.StartAsync(h.Ctx()))
 	t.Cleanup(func() { _ = m.Shutdown(context.Background()) })
 
-	db, err := do.Invoke[*sql.DB](h.Injector())
+	db, err := lakta.Invoke[*sql.DB](h.Ctx())
 	testza.AssertNil(t, err)
 
 	testza.AssertTrue(t, tableExists(t, db, "widgets"))
@@ -276,7 +274,7 @@ func TestMigrations_NilFSStartAsync(t *testing.T) {
 	testza.AssertNil(t, m.StartAsync(h.Ctx()))
 	t.Cleanup(func() { _ = m.Shutdown(context.Background()) })
 
-	db, err := do.Invoke[*sql.DB](h.Injector())
+	db, err := lakta.Invoke[*sql.DB](h.Ctx())
 	testza.AssertNil(t, err)
 	testza.AssertFalse(t, tableExists(t, db, "schema_migrations"))
 }

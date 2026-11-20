@@ -17,7 +17,6 @@ import (
 	"github.com/failsafe-go/failsafe-go/timeout"
 	"github.com/knadh/koanf/providers/confmap"
 	"github.com/knadh/koanf/v2"
-	"github.com/samber/do/v2"
 )
 
 const prefix = "modules.resilience.policy.default.policies."
@@ -34,7 +33,7 @@ func setup(t *testing.T, data map[string]any, options ...policy.Option) *policy.
 	testza.AssertNoError(t, m.LoadConfig(k))
 	testza.AssertNoError(t, m.Init(h.Ctx()))
 
-	reg, err := do.Invoke[*policy.Registry](lakta.GetInjector(h.Ctx()))
+	reg, err := lakta.Invoke[*policy.Registry](h.Ctx())
 	testza.AssertNoError(t, err)
 	return reg
 }

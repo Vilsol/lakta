@@ -18,7 +18,6 @@ import (
 	"github.com/knadh/koanf/v2"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
-	"github.com/samber/do/v2"
 	"github.com/samber/oops"
 )
 
@@ -56,7 +55,6 @@ func (m *Module) LoadConfig(k *koanf.Koanf) error { return m.config.LoadFromKoan
 // at request time, so checks added after Init (lazy clients) are included.
 // Without *health.Health, /ready answers OK; without a registry, /metrics 404s.
 func (m *Module) Init(ctx context.Context) error {
-	injector := lakta.GetInjector(ctx)
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, _ *http.Request) {
@@ -64,7 +62,7 @@ func (m *Module) Init(ctx context.Context) error {
 		_, _ = w.Write([]byte(`{"status":"OK"}`))
 	})
 
-	if h, err := do.Invoke[*health.Health](injector); err == nil {
+	if h, err := lakta.Invoke[*health.Health](ctx); err == nil {
 		mux.Handle("GET /ready", h.Handler())
 	} else {
 		mux.HandleFunc("GET /ready", func(w http.ResponseWriter, _ *http.Request) {
@@ -73,7 +71,7 @@ func (m *Module) Init(ctx context.Context) error {
 		})
 	}
 
-	if reg, err := do.Invoke[*prometheus.Registry](injector); err == nil {
+	if reg, err := lakta.Invoke[*prometheus.Registry](ctx); err == nil {
 		mux.Handle("GET /metrics", promhttp.HandlerFor(reg, promhttp.HandlerOpts{Registry: reg}))
 	}
 

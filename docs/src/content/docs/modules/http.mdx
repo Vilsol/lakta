@@ -26,6 +26,7 @@ lakta.NewRuntime(
         grpcclient.WithName("data"),
         grpcclient.WithClient(v1.NewDataServiceClient),
     ),
+    lakta.Provide(newHandlers),
     fiberserver.NewModule(
         fiberserver.WithDefaults(fiber.Config{
             ReadTimeout:  30 * time.Second,
@@ -38,28 +39,43 @@ lakta.NewRuntime(
 
 ## Registering routes
 
-`WithRouter` receives the fully initialized `*fiber.App`. Register all routes in one place:
+`WithRouter` takes a function that receives the fully initialized `*fiber.App`. Any further parameters are resolved from DI when the module initializes, so the router can take the handlers it mounts:
 
 ```go compile=skip
-func registerRoutes(app *fiber.App) {
-    app.Get("/items", listItems)
-    app.Get("/items/:id", getItem)
-    app.Post("/items", createItem)
+type handlers struct {
+    data v1.DataServiceClient
+}
+
+func newHandlers(data v1.DataServiceClient) *handlers {
+    return &handlers{data: data}
+}
+
+func registerRoutes(app *fiber.App, h *handlers) {
+    app.Get("/items", h.listItems)
+    app.Get("/items/:id", h.getItem)
+    app.Post("/items", h.createItem)
 }
 ```
 
-## Accessing DI in handlers
-
-Use `lakta.Invoke[T](c.Context())` — the request context carries the injector:
+Accepted shapes:
 
 ```go compile=skip
-func listItems(c fiber.Ctx) error {
-    client, err := lakta.Invoke[v1.DataServiceClient](c.Context())
-    if err != nil {
-        return err
-    }
+func(app *fiber.App)
+func(app *fiber.App, h *handlers)
+func(ctx context.Context, app *fiber.App, reg *verifier.Registry) error
+```
 
-    resp, err := client.ListItems(c.Context(), &v1.ListItemsRequest{
+A `context.Context` parameter receives the context `Init` runs with. A returned error fails startup. `WithRouter` panics at the call site on any other shape (no `*fiber.App` parameter, or a result other than `error`). Routers run in the order they were registered.
+
+If nothing provides one of the router's parameters, the runtime fails before any module initializes and names the missing type.
+
+## Dependencies in handlers
+
+Handlers are methods on a struct built once at startup, so they read their dependencies from fields:
+
+```go compile=skip
+func (h *handlers) listItems(c fiber.Ctx) error {
+    resp, err := h.data.ListItems(c.Context(), &v1.ListItemsRequest{
         Limit:  uint64(fiber.Query[int](c, "limit", 20)),
         Offset: uint64(fiber.Query[int](c, "offset", 0)),
     })
@@ -70,6 +86,8 @@ func listItems(c fiber.Ctx) error {
     return c.JSON(fiber.Map{"items": resp.GetItems()})
 }
 ```
+
+`c.Context()` is the request context extended with the runtime context: it keeps the values set by earlier middleware and the request's cancellation, and adds the logger and DI. Pass it to downstream calls and to `slox`. `lakta.Invoke[T](c.Context())` works for ad-hoc lookups, but a missing type is then only found when the route is hit.
 
 ## Multi-instance
 

@@ -116,6 +116,21 @@ func NewMockProviderModule() *MockProviderModule {
 	return &MockProviderModule{}
 }
 
+// Init registers a zero value for every declared type, so dependents that
+// require them pass the runtime's provided-during-Init check.
+func (m *MockProviderModule) Init(ctx context.Context) error {
+	for _, t := range m.ProvidesTypes {
+		zero := reflect.MakeFunc(reflect.FuncOf(nil, []reflect.Type{t}, false), func([]reflect.Value) []reflect.Value {
+			return []reflect.Value{reflect.Zero(t)}
+		})
+		if err := lakta.Provide(zero.Interface()).Init(ctx); err != nil {
+			return fmt.Errorf("%w", err)
+		}
+	}
+
+	return m.MockModule.Init(ctx)
+}
+
 func (m *MockProviderModule) Provides() []reflect.Type {
 	return m.ProvidesTypes
 }

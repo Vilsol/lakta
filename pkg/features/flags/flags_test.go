@@ -12,7 +12,6 @@ import (
 	"github.com/Vilsol/lakta/pkg/testkit"
 	"github.com/knadh/koanf/providers/confmap"
 	"github.com/knadh/koanf/v2"
-	"github.com/samber/do/v2"
 )
 
 const prefix = "modules.features.flags.default.flags."
@@ -33,7 +32,7 @@ func setup(t *testing.T, data map[string]any) (context.Context, *flags.Flags, *f
 	testza.AssertNoError(t, m.LoadConfig(loadKoanf(t, data)))
 	testza.AssertNoError(t, m.Init(h.Ctx()))
 
-	f, err := do.Invoke[*flags.Flags](lakta.GetInjector(h.Ctx()))
+	f, err := lakta.Invoke[*flags.Flags](h.Ctx())
 	testza.AssertNoError(t, err)
 	return h.Ctx(), f, m
 }
@@ -221,7 +220,7 @@ func TestModule_ProvidesDeclaresFlagsType(t *testing.T) {
 	m := flags.NewModule()
 	testza.AssertNoError(t, m.Init(h.Ctx()))
 
-	f, err := do.Invoke[*flags.Flags](lakta.GetInjector(h.Ctx()))
+	f, err := lakta.Invoke[*flags.Flags](h.Ctx())
 	testza.AssertNoError(t, err)
 	testza.AssertNotNil(t, f)
 }

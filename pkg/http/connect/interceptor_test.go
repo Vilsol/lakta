@@ -13,7 +13,6 @@ import (
 	"github.com/Vilsol/lakta/pkg/http/connect/internal/gen/test/v1/testv1connect"
 	"github.com/Vilsol/lakta/pkg/lakta"
 	"github.com/Vilsol/lakta/pkg/testkit"
-	"github.com/samber/do/v2"
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
 )
 
@@ -119,7 +118,7 @@ func TestConnectModule_WithServiceDIResolution(t *testing.T) {
 	t.Parallel()
 
 	h := testkit.NewHarness(t)
-	testkit.WithProvider(h, func(_ do.Injector) (*greeter, error) { return &greeter{prefix: "Hi "}, nil })
+	testkit.WithValue(h, &greeter{prefix: "Hi "})
 
 	m := connectmod.NewModule(
 		connectmod.WithHost("127.0.0.1"),

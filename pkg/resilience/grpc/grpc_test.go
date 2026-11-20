@@ -12,7 +12,6 @@ import (
 	"github.com/Vilsol/lakta/pkg/resilience/policy"
 	"github.com/Vilsol/lakta/pkg/testkit"
 	"github.com/failsafe-go/failsafe-go/retrypolicy"
-	"github.com/samber/do/v2"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
@@ -40,7 +39,7 @@ func newRegistry(t *testing.T, options ...policy.Option) *policy.Registry {
 	m := policy.NewModule(options...)
 	testza.AssertNoError(t, m.Init(h.Ctx()))
 
-	reg, err := do.Invoke[*policy.Registry](lakta.GetInjector(h.Ctx()))
+	reg, err := lakta.Invoke[*policy.Registry](h.Ctx())
 	testza.AssertNoError(t, err)
 	return reg
 }

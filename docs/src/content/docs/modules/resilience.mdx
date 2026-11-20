@@ -53,15 +53,11 @@ Prefer snake_case policy names — hyphens cannot be overridden via environment 
 
 ## Running code through a policy
 
-Resolve the `*policy.Registry` from DI and run work through a named policy. `Run` handles `error`-only functions; the free generic `policy.Get` returns a typed result.
+Take the `*policy.Registry` as a constructor parameter and run work through a named policy. `Run` handles `error`-only functions; the free generic `policy.Get` returns a typed result.
 
 ```go compile=skip
-reg, err := lakta.Invoke[*policy.Registry](ctx)
-if err != nil {
-    return err
-}
-
-err = reg.Run(ctx, "upstream", func(ctx context.Context) error {
+// reg is the *policy.Registry received as a constructor parameter.
+err := reg.Run(ctx, "upstream", func(ctx context.Context) error {
     return callDownstream(ctx)
 })
 
@@ -80,10 +76,13 @@ The context passed to the callback carries policy-driven cancellation, such as t
 import resfiber "github.com/Vilsol/lakta/pkg/resilience/fiber"
 
 fiberserver.NewModule(
-    fiberserver.WithRouterCtx(func(ctx context.Context, app *fiber.App) {
-        reg, _ := lakta.Invoke[*policy.Registry](ctx)
-        mw, _ := resfiber.New(reg, "api")
+    fiberserver.WithRouter(func(app *fiber.App, reg *policy.Registry) error {
+        mw, err := resfiber.New(reg, "api")
+        if err != nil {
+            return err
+        }
         app.Use(mw)
+        return nil
     }),
 )
 ```
@@ -103,6 +102,14 @@ interceptor, err := resgrpc.NewUnaryClientInterceptor(reg, "upstream")
 // Server-side: guard handlers, or guard before message allocation.
 serverInterceptor, err := resgrpc.NewUnaryServerInterceptor(reg, "api")
 inHandle, err := resgrpc.NewServerInHandle(reg, "api")
+```
+
+`reg` is the `*policy.Registry`. To build the server interceptor at startup, pass a constructor to the gRPC server:
+
+```go compile=skip
+grpcserver.WithUnaryInterceptor(func(reg *policy.Registry) (grpc.UnaryServerInterceptor, error) {
+    return resgrpc.NewUnaryServerInterceptor(reg, "api")
+})
 ```
 
 Prefer `NewServerInHandle` over the server interceptor for load limiting — it rejects overloaded requests before gRPC allocates the request message.

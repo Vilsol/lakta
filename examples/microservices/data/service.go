@@ -7,7 +7,6 @@ import (
 
 	"github.com/Masterminds/squirrel"
 	v1 "github.com/Vilsol/lakta/examples/microservices/gen/go/example/v1"
-	"github.com/Vilsol/lakta/pkg/lakta"
 	"github.com/google/uuid"
 	"github.com/samber/oops"
 	"google.golang.org/protobuf/types/known/timestamppb"
@@ -15,15 +14,12 @@ import (
 
 type DataServer struct {
 	v1.UnimplementedDataServiceServer
+
+	db *squirrel.StatementBuilderType
 }
 
 func (s *DataServer) ListRestaurants(ctx context.Context, request *v1.ListRestaurantsRequest) (*v1.ListRestaurantsResponse, error) {
-	db, err := lakta.Invoke[*squirrel.StatementBuilderType](ctx)
-	if err != nil {
-		return nil, err
-	}
-
-	rows, err := db.
+	rows, err := s.db.
 		Select("id", "name", "cuisine_type", "address", "created_at", "COUNT(*) OVER() as total_count").
 		From("restaurants").
 		OrderBy("created_at DESC").
@@ -59,14 +55,9 @@ func (s *DataServer) ListRestaurants(ctx context.Context, request *v1.ListRestau
 }
 
 func (s *DataServer) GetRestaurant(ctx context.Context, request *v1.GetRestaurantRequest) (*v1.GetRestaurantResponse, error) {
-	db, err := lakta.Invoke[*squirrel.StatementBuilderType](ctx)
-	if err != nil {
-		return nil, err
-	}
-
 	var restaurant v1.Restaurant
 	var createdAt time.Time
-	err = db.
+	err := s.db.
 		Select("id", "name", "cuisine_type", "address", "created_at").
 		From("restaurants").
 		Where("id = ?", request.Id).
@@ -83,12 +74,7 @@ func (s *DataServer) GetRestaurant(ctx context.Context, request *v1.GetRestauran
 }
 
 func (s *DataServer) GetMenu(ctx context.Context, request *v1.GetMenuRequest) (*v1.GetMenuResponse, error) {
-	db, err := lakta.Invoke[*squirrel.StatementBuilderType](ctx)
-	if err != nil {
-		return nil, err
-	}
-
-	rows, err := db.
+	rows, err := s.db.
 		Select("id", "restaurant_id", "name", "price", "is_available", "created_at", "COUNT(*) OVER() as total_count").
 		From("menu_items").
 		OrderBy("created_at DESC").
@@ -124,14 +110,9 @@ func (s *DataServer) GetMenu(ctx context.Context, request *v1.GetMenuRequest) (*
 }
 
 func (s *DataServer) GetCustomer(ctx context.Context, request *v1.GetCustomerRequest) (*v1.GetCustomerResponse, error) {
-	db, err := lakta.Invoke[*squirrel.StatementBuilderType](ctx)
-	if err != nil {
-		return nil, err
-	}
-
 	var customer v1.Customer
 	var createdAt time.Time
-	err = db.
+	err := s.db.
 		Select("id", "email", "name", "created_at").
 		From("customers").
 		Where("id = ?", request.Id).
@@ -148,14 +129,9 @@ func (s *DataServer) GetCustomer(ctx context.Context, request *v1.GetCustomerReq
 }
 
 func (s *DataServer) CreateCustomer(ctx context.Context, request *v1.CreateCustomerRequest) (*v1.CreateCustomerResponse, error) {
-	db, err := lakta.Invoke[*squirrel.StatementBuilderType](ctx)
-	if err != nil {
-		return nil, err
-	}
-
 	var id uuid.UUID
 	var createdAt time.Time
-	err = db.Insert("customers").
+	err := s.db.Insert("customers").
 		Columns("email", "name").
 		Values(request.GetEmail(), request.GetName()).
 		Suffix("RETURNING id, created_at").
@@ -176,15 +152,10 @@ func (s *DataServer) CreateCustomer(ctx context.Context, request *v1.CreateCusto
 }
 
 func (s *DataServer) CreateOrder(ctx context.Context, request *v1.CreateOrderRequest) (*v1.CreateOrderResponse, error) {
-	db, err := lakta.Invoke[*squirrel.StatementBuilderType](ctx)
-	if err != nil {
-		return nil, err
-	}
-
 	var id uuid.UUID
 	var createdAt time.Time
 	var status string
-	err = db.Insert("orders").
+	err := s.db.Insert("orders").
 		Columns("customer_id", "restaurant_id", "delivery_address", "subtotal", "delivery_fee", "tax", "total").
 		Values(request.GetCustomerId(), request.GetRestaurantId(), request.GetDeliveryAddress(), request.GetSubtotalCents(), request.GetDeliveryFeeCents(), request.GetTaxCents(), request.GetTotalCents()).
 		Suffix("RETURNING id, created_at, status").
@@ -211,11 +182,6 @@ func (s *DataServer) CreateOrder(ctx context.Context, request *v1.CreateOrderReq
 }
 
 func (s *DataServer) GetOrder(ctx context.Context, request *v1.GetOrderRequest) (*v1.GetOrderResponse, error) {
-	db, err := lakta.Invoke[*squirrel.StatementBuilderType](ctx)
-	if err != nil {
-		return nil, err
-	}
-
 	var order v1.Order
 	var orderStatus string
 	var subtotal float64
@@ -224,7 +190,7 @@ func (s *DataServer) GetOrder(ctx context.Context, request *v1.GetOrderRequest) 
 	var total float64
 	var createdAt time.Time
 	var updatedAt time.Time
-	err = db.
+	err := s.db.
 		Select(
 			"id",
 			"customer_id",
@@ -273,16 +239,11 @@ func (s *DataServer) GetOrder(ctx context.Context, request *v1.GetOrderRequest) 
 }
 
 func (s *DataServer) UpdateOrderStatus(ctx context.Context, request *v1.UpdateOrderStatusRequest) (*v1.UpdateOrderStatusResponse, error) {
-	db, err := lakta.Invoke[*squirrel.StatementBuilderType](ctx)
-	if err != nil {
-		return nil, err
-	}
-
 	requestStatus := strings.TrimPrefix(request.GetNewStatus().String(), "ORDER_STATUS_")
 
 	var id uuid.UUID
 	var status string
-	err = db.Update("orders").
+	err := s.db.Update("orders").
 		Set("status", requestStatus).
 		Where("id = ?", request.GetOrderId()).
 		Suffix("RETURNING id, status").
@@ -298,12 +259,7 @@ func (s *DataServer) UpdateOrderStatus(ctx context.Context, request *v1.UpdateOr
 }
 
 func (s *DataServer) ListCustomerOrders(ctx context.Context, request *v1.ListCustomerOrdersRequest) (*v1.ListCustomerOrdersResponse, error) {
-	db, err := lakta.Invoke[*squirrel.StatementBuilderType](ctx)
-	if err != nil {
-		return nil, err
-	}
-
-	rows, err := db.
+	rows, err := s.db.
 		Select(
 			"id",
 			"customer_id",
@@ -374,6 +330,6 @@ func (s *DataServer) ListCustomerOrders(ctx context.Context, request *v1.ListCus
 	}, nil
 }
 
-func NewServer() *DataServer {
-	return &DataServer{}
+func NewServer(db *squirrel.StatementBuilderType) *DataServer {
+	return &DataServer{db: db}
 }

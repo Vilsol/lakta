@@ -12,7 +12,6 @@ import (
 	"github.com/Vilsol/lakta/pkg/config"
 	"github.com/Vilsol/lakta/pkg/lakta"
 	"github.com/knadh/koanf/v2"
-	"github.com/samber/do/v2"
 	"github.com/samber/oops"
 )
 
@@ -31,11 +30,10 @@ const (
 
 // Slice boots a subset of modules with mocked collaborators, surfacing unmet
 // declared dependencies as pre-boot diagnostics instead of a raw topo-sort error
-// inside Init. It owns a pre-seeded injector so Mock/SliceProvide doubles survive
+// inside Init. It owns a pre-seeded injector so Mock doubles survive
 // into module Init (relies on RunContext adopting a ctx-supplied injector).
 type Slice struct {
 	t        *testing.T
-	injector do.Injector
 	ctx      context.Context //nolint:containedctx
 	modules  []lakta.Module
 	seeded   map[reflect.Type]struct{}
@@ -48,12 +46,9 @@ type Slice struct {
 // NewSlice creates a Slice for the given modules under test.
 func NewSlice(t *testing.T, modules ...lakta.Module) *Slice {
 	t.Helper()
-	injector := do.New()
-
 	return &Slice{
 		t:        t,
-		injector: injector,
-		ctx:      lakta.WithInjector(context.Background(), injector),
+		ctx:      lakta.NewContext(context.Background()),
 		modules:  modules,
 		seeded:   make(map[reflect.Type]struct{}),
 		notifier: &ReloadNotifier{},
@@ -78,38 +73,26 @@ func (s *Slice) WithConfig(data map[string]any) *Slice {
 		s.t.Fatal(err)
 	}
 
-	do.Provide(s.injector, func(_ do.Injector) (*koanf.Koanf, error) {
-		return k, nil
-	})
-	do.Provide(s.injector, func(_ do.Injector) (config.ReloadNotifier, error) {
-		return s.notifier, nil
-	})
+	lakta.ProvideValue(s.ctx, k)
+	lakta.ProvideValue[config.ReloadNotifier](s.ctx, s.notifier)
 
 	return s
 }
 
 // WithTestLogger registers a *slog.Logger bridging records to t.Log, so the
-// runtime's do.Invoke[*slog.Logger] picks it up instead of slog.Default().
+// runtime picks it up instead of slog.Default().
 func (s *Slice) WithTestLogger() *Slice {
 	h := slog.NewTextHandler(testWriter{s.t}, &slog.HandlerOptions{Level: slog.LevelDebug})
-	do.ProvideValue(s.injector, slog.New(h))
+	lakta.ProvideValue(s.ctx, slog.New(h))
 	return s
 }
 
 // Mock seeds a double for an unmet dependency of type T. Excluding a module and
-// mocking its output are the same operation (do/v2 Provide panics on duplicates).
+// mocking its output are the same operation (providing a type twice panics).
 // Free fn: Go has no generic methods.
 func Mock[T any](s *Slice, v T) *Slice {
 	s.seeded[reflect.TypeFor[T]()] = struct{}{}
-	do.ProvideValue(s.injector, v)
-	return s
-}
-
-// SliceProvide registers an arbitrary provider into the slice injector
-// (mirrors testkit.WithProvider). Free fn: Go has no generic methods.
-func SliceProvide[T any](s *Slice, provider func(do.Injector) (T, error)) *Slice {
-	s.seeded[reflect.TypeFor[T]()] = struct{}{}
-	do.Provide(s.injector, provider)
+	lakta.ProvideValue(s.ctx, v)
 	return s
 }
 
@@ -169,7 +152,7 @@ func (s *Slice) Shutdown() error {
 }
 
 // satisfiableTypes returns every type any module-under-test Provides() plus every
-// Mock/SliceProvide type.
+// Mock type.
 func (s *Slice) satisfiableTypes() map[reflect.Type]struct{} {
 	out := make(map[reflect.Type]struct{}, len(s.seeded))
 	for t := range s.seeded {
@@ -208,7 +191,7 @@ func (s *Slice) moduleProviding(t reflect.Type) lakta.Module { //nolint:ireturn
 // Get invokes T from the slice injector or calls t.Fatal. Free fn.
 func Get[T any](s *Slice) T { //nolint:ireturn
 	s.t.Helper()
-	v, err := do.Invoke[T](s.injector)
+	v, err := lakta.Invoke[T](s.ctx)
 	if err != nil {
 		s.t.Fatal(err)
 	}
@@ -220,17 +203,12 @@ func (s *Slice) Ctx() context.Context {
 	return s.ctx
 }
 
-// Injector returns the slice DI injector.
-func (s *Slice) Injector() do.Injector { //nolint:ireturn
-	return s.injector
-}
-
-// Provided wraps injector.ListProvidedServices(), returning service names.
+// Provided returns the names of the types registered in the slice's DI.
 func (s *Slice) Provided() []string {
-	services := s.injector.ListProvidedServices()
-	names := make([]string, len(services))
-	for i, svc := range services {
-		names[i] = svc.Service
+	types := lakta.ProvidedTypes(s.ctx)
+	names := make([]string, len(types))
+	for i, t := range types {
+		names[i] = t.String()
 	}
 	return names
 }

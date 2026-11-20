@@ -2,6 +2,7 @@ package fiberserver_test
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -108,57 +109,100 @@ func TestFiberModule_HealthPath(t *testing.T) {
 	testza.AssertEqual(t, http.StatusOK, resp.StatusCode)
 }
 
-type ctxGreeting struct{ msg string }
+type greeting struct{ msg string }
 
-func TestFiberModule_RouterCtxResolvesDI(t *testing.T) {
+const greetingMsg = "hello-di"
+
+func newGreeting() *greeting { return &greeting{msg: greetingMsg} }
+
+func get(t *testing.T, m *fiberserver.Module, path string) (int, string) {
+	t.Helper()
+
+	resp, err := http.Get("http://" + testkit.WaitForAddr(t, m).String() + path) //nolint:noctx
+	testza.AssertNil(t, err)
+	defer func() { _ = resp.Body.Close() }()
+
+	body, err := io.ReadAll(resp.Body)
+	testza.AssertNil(t, err)
+
+	return resp.StatusCode, string(body)
+}
+
+func TestFiberModule_RouterReceivesDependencies(t *testing.T) {
 	t.Parallel()
 
-	// A plain module that inits before fiber (original order, no declared deps)
-	// and seeds a value into DI for the RouterCtx closure to resolve.
-	provider := testkit.NewMockModule()
-	provider.OnInit = func(ctx context.Context) error {
-		lakta.ProvideValue(ctx, &ctxGreeting{msg: "hello-di"})
-		return nil
-	}
-
-	var gotNilCtx bool
+	var order []string
 
 	m := fiberserver.NewModule(
 		fiberserver.WithHost("127.0.0.1"),
 		fiberserver.WithPort(0),
-		fiberserver.WithRouter(func(app *fiber.App) {
-			app.Get("/plain", func(c fiber.Ctx) error {
-				return c.SendString("plain")
-			})
+		fiberserver.WithRouter(func(app *fiber.App, g *greeting) {
+			order = append(order, "deps")
+			app.Get("/deps", func(c fiber.Ctx) error { return c.SendString(g.msg) })
 		}),
-		fiberserver.WithRouterCtx(func(ctx context.Context, app *fiber.App) {
-			gotNilCtx = ctx == nil
+		fiberserver.WithRouter(func(app *fiber.App) {
+			order = append(order, "plain")
+			app.Get("/plain", func(c fiber.Ctx) error { return c.SendString("plain") })
+		}),
+		fiberserver.WithRouter(func(ctx context.Context, app *fiber.App, g *greeting) error {
+			order = append(order, "ctx")
+			if !lakta.HasInjector(ctx) {
+				return errors.New("router ctx carries no injector")
+			}
 			app.Get("/ctx", func(c fiber.Ctx) error {
-				g, err := lakta.Invoke[*ctxGreeting](ctx)
-				if err != nil {
-					return c.Status(http.StatusInternalServerError).SendString(err.Error())
+				// The request context still resolves DI.
+				fromCtx, err := lakta.Invoke[*greeting](c.Context())
+				if err != nil || fromCtx != g {
+					return c.SendStatus(http.StatusInternalServerError)
 				}
-				return c.SendString(g.msg)
+				return c.SendString(fromCtx.msg)
 			})
+			return nil
 		}),
 	)
 
-	testkit.NewRuntimeHarness(t, provider, m)
+	// The provider is listed after its consumer: order comes from the signature.
+	testkit.NewRuntimeHarness(t, m, lakta.Provide(newGreeting))
 
-	addr := testkit.WaitForAddr(t, m)
-	testza.AssertFalse(t, gotNilCtx, "RouterCtx must receive a non-nil ctx at Init")
-
-	for path, want := range map[string]string{"/plain": "plain", "/ctx": "hello-di"} {
-		resp, err := http.Get("http://" + addr.String() + path) //nolint:noctx
-		testza.AssertNil(t, err)
-
-		body, err := io.ReadAll(resp.Body)
-		testza.AssertNil(t, err)
-		_ = resp.Body.Close()
-
-		testza.AssertEqual(t, http.StatusOK, resp.StatusCode)
-		testza.AssertEqual(t, want, string(body))
+	for path, want := range map[string]string{"/deps": greetingMsg, "/plain": "plain", "/ctx": greetingMsg} {
+		status, body := get(t, m, path)
+		testza.AssertEqual(t, http.StatusOK, status)
+		testza.AssertEqual(t, want, body)
 	}
+
+	testza.AssertEqual(t, []string{"deps", "plain", "ctx"}, order)
+}
+
+func TestFiberModule_RouterMissingDependencyFailsValidate(t *testing.T) {
+	t.Parallel()
+
+	m := fiberserver.NewModule(
+		fiberserver.WithRouter(func(_ *fiber.App, _ *greeting) {}),
+	)
+
+	err := lakta.NewRuntime(m).Validate()
+	testza.AssertTrue(t, errors.Is(err, lakta.ErrUnmetDependency))
+	testza.AssertContains(t, err.Error(), "greeting")
+}
+
+func TestFiberModule_RouterErrorFailsInit(t *testing.T) {
+	t.Parallel()
+
+	m := fiberserver.NewModule(
+		fiberserver.WithRouter(func(_ *fiber.App) error { return errors.New("no routes for you") }),
+	)
+
+	err := m.Init(lakta.NewContext(t.Context()))
+	testza.AssertNotNil(t, err)
+	testza.AssertContains(t, err.Error(), "no routes for you")
+}
+
+func TestWithRouter_RejectsOtherShapes(t *testing.T) {
+	t.Parallel()
+
+	testza.AssertPanics(t, func() { fiberserver.WithRouter("not a function") })
+	testza.AssertPanics(t, func() { fiberserver.WithRouter(func(_ *greeting) {}) })
+	testza.AssertPanics(t, func() { fiberserver.WithRouter(func(_ *fiber.App) *greeting { return nil }) })
 }
 
 func TestFiberModule_ConfigPath(t *testing.T) {

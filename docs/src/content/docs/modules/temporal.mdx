@@ -10,7 +10,7 @@ import ModuleCodeOnly from '../../../components/ModuleCodeOnly.astro';
 
 ## Setup
 
-Register workflows and activities inline via `WithRegistrar`:
+Register workflows and activities via `WithRegistrar`. The registrar receives the `worker.Worker`; any further parameters are resolved from DI:
 
 ```go compile=skip
 lakta.NewRuntime(
@@ -26,63 +26,89 @@ lakta.NewRuntime(
         grpcclient.WithName("data"),
         grpcclient.WithClient(v1.NewDataServiceClient),
     ),
+    lakta.Provide(NewActivities),
     temporal.NewModule(
-        temporal.WithRegistrar(func(ctx context.Context, w worker.Worker) error {
+        temporal.WithRegistrar(func(w worker.Worker, activities *Activities) {
             w.RegisterWorkflow(OrderWorkflow)
-            w.RegisterActivity(UpdateOrderStatusActivity)
-            return nil
+            w.RegisterActivity(activities)
         }),
     ),
     grpcserver.NewModule(
-        grpcserver.WithService(&v1.WorkflowService_ServiceDesc, NewServer()),
+        grpcserver.WithService(&v1.WorkflowService_ServiceDesc, NewServer),
     ),
 )
 ```
 
-## Workflows
-
-Workflows are plain Go functions. They may not call external services directly — use activities for that:
+Accepted registrar shapes:
 
 ```go compile=skip
-const taskQueue = "MY_TASK_QUEUE"
-
-func OrderWorkflow(ctx workflow.Context, orderID string) error {
-    ao := workflow.ActivityOptions{StartToCloseTimeout: 10 * time.Second}
-    ctx = workflow.WithActivityOptions(ctx, ao)
-    return workflow.ExecuteActivity(ctx, UpdateOrderStatusActivity, orderID, "processing").Get(ctx, nil)
-}
+func(w worker.Worker)
+func(w worker.Worker, a *Activities)
+func(ctx context.Context, w worker.Worker) error
+func(ctx context.Context, w worker.Worker, a *Activities) error
 ```
+
+A `context.Context` parameter receives the runtime context. `WithRegistrar` panics at the call site if the function returns anything other than an optional `error`. The registrar's dependency parameters become required dependencies of the module, so a missing one fails startup before any module initializes.
+
+Registrars are called more than once: on a throwaway worker during `Init` to validate them, and again each time the worker is (re)started. Keep them free of side effects beyond registering on `w`.
 
 ## Activities
 
-Activities can access DI via `lakta.Invoke[T](ctx)`:
+Put activities on a struct that holds their dependencies. The struct is built once by its constructor, and registering the instance registers every exported method as an activity:
 
 ```go compile=skip
-func UpdateOrderStatusActivity(ctx context.Context, orderID string, status string) error {
-    client, err := lakta.Invoke[v1.DataServiceClient](ctx)
-    if err != nil {
-        return err
-    }
-    _, err = client.UpdateOrderStatus(ctx, &v1.UpdateOrderStatusRequest{
+type Activities struct {
+    data v1.DataServiceClient
+}
+
+func NewActivities(data v1.DataServiceClient) *Activities {
+    return &Activities{data: data}
+}
+
+func (a *Activities) UpdateOrderStatus(ctx context.Context, orderID string, status v1.OrderStatus) error {
+    _, err := a.data.UpdateOrderStatus(ctx, &v1.UpdateOrderStatusRequest{
         OrderId:   orderID,
-        NewStatus: v1.OrderStatus(v1.OrderStatus_value["ORDER_STATUS_"+strings.ToUpper(status)]),
+        NewStatus: status,
     })
     return err
 }
 ```
 
-## Starting a workflow from a gRPC handler
+The activity context is derived from the runtime context, so `slox` logging and `lakta.Invoke[T](ctx)` work inside activities for ad-hoc lookups.
 
-The Temporal `client.Client` is available in DI:
+## Workflows
+
+Workflows are plain Go functions. They may not call external services directly — use activities for that. A nil `*Activities` is enough to name the activity method; the worker runs the registered instance:
 
 ```go compile=skip
-func (s *WorkflowServer) StartOrderWorkflow(ctx context.Context, req *v1.StartOrderWorkflowRequest) (*v1.StartOrderWorkflowResponse, error) {
-    c, err := lakta.Invoke[client.Client](ctx)
-    if err != nil {
-        return nil, status.Error(codes.Internal, err.Error())
-    }
+const taskQueue = "MY_TASK_QUEUE"
 
-    _, err = c.ExecuteWorkflow(ctx, client.StartWorkflowOptions{
+func OrderWorkflow(ctx workflow.Context, orderID string) error {
+    var a *Activities
+
+    ctx = workflow.WithActivityOptions(ctx, workflow.ActivityOptions{StartToCloseTimeout: 10 * time.Second})
+
+    return workflow.ExecuteActivity(ctx, a.UpdateOrderStatus, orderID, v1.OrderStatus_ORDER_STATUS_CONFIRMED).Get(ctx, nil)
+}
+```
+
+## Starting a workflow from a gRPC handler
+
+The module registers the Temporal `client.Client` in DI during `Init`. Take it as a constructor parameter:
+
+```go compile=skip
+type WorkflowServer struct {
+    v1.UnimplementedWorkflowServiceServer
+
+    temporal client.Client
+}
+
+func NewServer(temporal client.Client) *WorkflowServer {
+    return &WorkflowServer{temporal: temporal}
+}
+
+func (s *WorkflowServer) StartOrderWorkflow(ctx context.Context, req *v1.StartOrderWorkflowRequest) (*v1.StartOrderWorkflowResponse, error) {
+    _, err := s.temporal.ExecuteWorkflow(ctx, client.StartWorkflowOptions{
         ID:        fmt.Sprintf("order-workflow-%s", req.GetOrderId()),
         TaskQueue: taskQueue,
     }, OrderWorkflow, req.GetOrderId())
@@ -94,13 +120,15 @@ func (s *WorkflowServer) StartOrderWorkflow(ctx context.Context, req *v1.StartOr
 }
 ```
 
+The client is lazy, so holding it does not require Temporal to be reachable at startup.
+
 ## Lazy connection and readiness
 
 `Init` never contacts Temporal: it builds a lazy client and checks the registrars on a throwaway worker. `Start` keeps trying to start the worker with backoff (1 s doubling to 30 s), so the service stays live while Temporal is down.
 
 - Readiness (registered on `*health.Health` when present) passes only after the worker has started (which validates the namespace) and while periodic `CheckHealth` calls succeed.
 - Metrics: `temporal_worker_connected` (1/0) and `temporal_dial_failures`.
-- `enabled: false` turns the client and worker off; `Start` then only waits for shutdown.
+- `enabled: false` turns the worker off; `Start` then only waits for shutdown. The lazy `client.Client` is still registered, so modules and constructors that take it start normally, and it connects only if something uses it.
 - On shutdown the worker stops (finishing in-flight tasks within the deadline) before the client closes.
 
 ## Configuration Reference

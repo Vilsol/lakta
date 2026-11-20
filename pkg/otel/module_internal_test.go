@@ -8,7 +8,6 @@ import (
 	"github.com/MarvinJWendt/testza"
 	"github.com/Vilsol/lakta/pkg/lakta"
 	"github.com/Vilsol/lakta/pkg/testkit"
-	"github.com/samber/do/v2"
 	otelmetric "go.opentelemetry.io/otel/metric"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
@@ -99,13 +98,13 @@ func TestInit_RegistersRealProvidersInDI(t *testing.T) {
 	t.Cleanup(func() { _ = m.Shutdown(context.Background()) })
 
 	// The enabled signal registers the real SDK tracer provider...
-	tp, err := do.Invoke[oteltrace.TracerProvider](h.Injector())
+	tp, err := lakta.Invoke[oteltrace.TracerProvider](h.Ctx())
 	testza.AssertNil(t, err)
 	_, isSDK := tp.(*sdktrace.TracerProvider)
 	testza.AssertTrue(t, isSDK)
 
 	// ...and disabled signals still register noop providers so DI lookups succeed.
-	mp, err := do.Invoke[otelmetric.MeterProvider](h.Injector())
+	mp, err := lakta.Invoke[otelmetric.MeterProvider](h.Ctx())
 	testza.AssertNil(t, err)
 	testza.AssertNotNil(t, mp)
 }

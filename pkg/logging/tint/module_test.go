@@ -8,9 +8,9 @@ import (
 	"time"
 
 	"github.com/MarvinJWendt/testza"
+	"github.com/Vilsol/lakta/pkg/lakta"
 	"github.com/Vilsol/lakta/pkg/logging/tint"
 	"github.com/Vilsol/lakta/pkg/testkit"
-	"github.com/samber/do/v2"
 )
 
 func TestTintModule_ProvidesHandler(t *testing.T) {
@@ -21,7 +21,7 @@ func TestTintModule_ProvidesHandler(t *testing.T) {
 
 	testza.AssertNil(t, m.Init(h.Ctx()))
 
-	handler, err := do.Invoke[slog.Handler](h.Injector())
+	handler, err := lakta.Invoke[slog.Handler](h.Ctx())
 	testza.AssertNil(t, err)
 	testza.AssertNotNil(t, handler)
 }
@@ -35,7 +35,7 @@ func TestTintModule_InitWithWriter(t *testing.T) {
 
 	testza.AssertNil(t, m.Init(h.Ctx()))
 
-	handler, err := do.Invoke[slog.Handler](h.Injector())
+	handler, err := lakta.Invoke[slog.Handler](h.Ctx())
 	testza.AssertNil(t, err)
 
 	record := slog.NewRecord(time.Now(), slog.LevelInfo, "hello", 0)

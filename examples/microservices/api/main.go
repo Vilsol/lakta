@@ -22,7 +22,6 @@ import (
 
 func main() {
 	runtime := lakta.NewRuntime(
-		// Config module MUST be first
 		config.NewModule(
 			config.WithConfigDirs(".", "./config"),
 			config.WithArgs(os.Args[1:]),
@@ -40,6 +39,7 @@ func main() {
 			grpcclient.WithName("orchestrator"),
 			grpcclient.WithClient(v1.NewWorkflowServiceClient),
 		),
+		lakta.Provide(newHandlers),
 		fiberserver.NewModule(
 			fiberserver.WithDefaults(fiber.Config{
 				ReadTimeout:  30 * time.Second, //nolint:mnd

@@ -53,11 +53,13 @@ containers:
 Register a check for every hard dependency so readiness reflects reality — a service that can't reach its database should not receive traffic:
 
 ```go compile=skip
-h := do.MustInvoke[*health.Health](lakta.GetInjector(ctx))
-h.Register(health.Config{
-    Name:  "database",
-    Check: func(ctx context.Context) error { return pool.Ping(ctx) },
-})
+// Add to the runtime with lakta.Provide(registerChecks).
+func registerChecks(h *health.Health, pool *pgxpool.Pool) error {
+    return h.Register(health.Config{
+        Name:  "database",
+        Check: func(ctx context.Context) error { return pool.Ping(ctx) },
+    })
+}
 ```
 
 ## Graceful shutdown

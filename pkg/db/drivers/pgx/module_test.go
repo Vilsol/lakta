@@ -9,10 +9,10 @@ import (
 
 	"github.com/MarvinJWendt/testza"
 	pkgpgx "github.com/Vilsol/lakta/pkg/db/drivers/pgx"
+	"github.com/Vilsol/lakta/pkg/lakta"
 	"github.com/Vilsol/lakta/pkg/testkit"
 	healthgo "github.com/hellofresh/health-go/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/samber/do/v2"
 	"github.com/testcontainers/testcontainers-go"
 	tcpostgres "github.com/testcontainers/testcontainers-go/modules/postgres"
 	"github.com/testcontainers/testcontainers-go/wait"
@@ -82,7 +82,7 @@ func TestPGXModule_StartAsync_RegistersPool(t *testing.T) {
 	testza.AssertNil(t, m.StartAsync(h.Ctx()))
 	t.Cleanup(func() { _ = m.Shutdown(context.Background()) })
 
-	pool, err := do.Invoke[*pgxpool.Pool](h.Injector())
+	pool, err := lakta.Invoke[*pgxpool.Pool](h.Ctx())
 	testza.AssertNil(t, err)
 	testza.AssertNotNil(t, pool)
 }
@@ -98,7 +98,7 @@ func TestPGXModule_StartAsync_RegistersSQLDB(t *testing.T) {
 	testza.AssertNil(t, m.StartAsync(h.Ctx()))
 	t.Cleanup(func() { _ = m.Shutdown(context.Background()) })
 
-	db, err := do.Invoke[*sql.DB](h.Injector())
+	db, err := lakta.Invoke[*sql.DB](h.Ctx())
 	testza.AssertNil(t, err)
 	testza.AssertNotNil(t, db)
 }
@@ -111,9 +111,7 @@ func TestPGXModule_StartAsync_RegistersHealthCheck(t *testing.T) {
 
 	healthInstance, err := healthgo.New()
 	testza.AssertNil(t, err)
-	testkit.WithProvider(h, func(_ do.Injector) (*healthgo.Health, error) {
-		return healthInstance, nil
-	})
+	testkit.WithValue(h, healthInstance)
 
 	m := pkgpgx.NewModule(pkgpgx.WithDSN(dsn), pkgpgx.WithHealthCheck(true))
 
@@ -143,7 +141,7 @@ func TestPGXModule_Shutdown_ClosesPool(t *testing.T) {
 	testza.AssertNil(t, m.Init(h.Ctx()))
 	testza.AssertNil(t, m.StartAsync(h.Ctx()))
 
-	pool, err := do.Invoke[*pgxpool.Pool](h.Injector())
+	pool, err := lakta.Invoke[*pgxpool.Pool](h.Ctx())
 	testza.AssertNil(t, err)
 
 	if pool == nil {

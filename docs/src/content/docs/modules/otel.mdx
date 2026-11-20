@@ -17,7 +17,7 @@ lakta.NewRuntime(
     ),
     tint.NewModule(),
     slog.NewModule(),
-    otel.NewModule(),   // after logger, before app modules
+    otel.NewModule(),
 )
 ```
 
@@ -25,17 +25,30 @@ lakta.NewRuntime(
 
 | DI type | Description |
 |---------|-------------|
-| `trace.TracerProvider` | OTLP trace exporter |
-| `metric.MeterProvider` | OTLP metric exporter |
-| `*slog.Logger` | OTel log bridge (wraps the existing logger) |
+| `trace.TracerProvider` | Trace provider (`go.opentelemetry.io/otel/trace`) |
+| `metric.MeterProvider` | Metric provider (`go.opentelemetry.io/otel/metric`) |
+| `log.LoggerProvider` | Log provider (`go.opentelemetry.io/otel/log`) |
+| `*prometheus.Registry` | Private registry the metrics are readable from |
+
+All four types are always registered — a no-op provider stands in where the SDK does not create one — so a constructor can always depend on them.
 
 ## Using traces
 
-```go compile=skip
-tracer := do.MustInvoke[trace.TracerProvider](injector).Tracer("my-service")
+Take the `trace.TracerProvider` as a constructor parameter:
 
-ctx, span := tracer.Start(ctx, "operation-name")
-defer span.End()
+```go compile=skip
+type Service struct {
+    tracer trace.Tracer
+}
+
+func NewService(tp trace.TracerProvider) *Service {
+    return &Service{tracer: tp.Tracer("my-service")}
+}
+
+func (s *Service) Do(ctx context.Context) {
+    ctx, span := s.tracer.Start(ctx, "operation-name")
+    defer span.End()
+}
 ```
 
 ## Exporters per signal

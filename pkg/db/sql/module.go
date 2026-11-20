@@ -7,7 +7,6 @@ import (
 
 	"github.com/Masterminds/squirrel"
 	"github.com/Vilsol/lakta/pkg/lakta"
-	"github.com/samber/do/v2"
 	"github.com/samber/oops"
 )
 
@@ -19,9 +18,20 @@ func NewModule() *Module {
 	return &Module{}
 }
 
-// Init registers the query builder provider in the DI container.
+// Init registers a squirrel statement builder backed by the injected *sql.DB.
 func (m *Module) Init(ctx context.Context) error {
-	lakta.Provide(ctx, m.GetInstance)
+	db, err := lakta.Invoke[*sql.DB](ctx)
+	if err != nil {
+		return oops.Wrapf(err, "failed to retrieve SQL runner")
+	}
+
+	cache := squirrel.NewStmtCache(db)
+	instance := squirrel.StatementBuilder.
+		PlaceholderFormat(squirrel.Dollar).
+		RunWith(cache)
+
+	lakta.ProvideValue(ctx, &instance)
+
 	return nil
 }
 
@@ -42,19 +52,4 @@ func (m *Module) Dependencies() ([]reflect.Type, []reflect.Type) {
 // Shutdown is a no-op for this module.
 func (m *Module) Shutdown(_ context.Context) error {
 	return nil
-}
-
-// GetInstance returns a configured squirrel statement builder backed by the injected *sql.DB.
-func (m *Module) GetInstance(injector do.Injector) (*squirrel.StatementBuilderType, error) {
-	db, err := do.Invoke[*sql.DB](injector)
-	if err != nil {
-		return nil, oops.Wrapf(err, "failed to retrieve SQL runner")
-	}
-
-	cache := squirrel.NewStmtCache(db)
-	instance := squirrel.StatementBuilder.
-		PlaceholderFormat(squirrel.Dollar).
-		RunWith(cache)
-
-	return &instance, nil
 }

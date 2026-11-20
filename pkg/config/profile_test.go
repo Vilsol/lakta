@@ -9,7 +9,6 @@ import (
 
 	"github.com/MarvinJWendt/testza"
 	"github.com/Vilsol/lakta/pkg/lakta"
-	"github.com/samber/do/v2"
 )
 
 func writeFile(t *testing.T, dir, name, body string) {
@@ -126,9 +125,7 @@ func TestProfile_HotReloadOverlay(t *testing.T) {
 	writeFile(t, dir, "lakta.yaml", "shared: base\n")
 	writeFile(t, dir, "lakta.prod.yaml", "shared: prod\n")
 
-	ctx := context.Background()
-	injector := do.New()
-	ctx = lakta.WithInjector(ctx, injector)
+	ctx := lakta.NewContext(context.Background())
 
 	m := NewModule(WithConfigDirs(dir), WithProfile("prod"))
 	testza.AssertNil(t, m.Init(ctx))

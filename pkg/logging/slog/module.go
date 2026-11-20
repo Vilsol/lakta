@@ -14,7 +14,6 @@ import (
 	"github.com/Vilsol/slox"
 	"github.com/knadh/koanf/v2"
 	slogotel "github.com/remychantenay/slog-otel"
-	"github.com/samber/do/v2"
 	"github.com/samber/oops"
 	"go.opentelemetry.io/contrib/bridges/otelslog"
 )
@@ -79,8 +78,6 @@ func (m *Module) DescribeConfig(k *koanf.Koanf) (any, error) {
 
 // Init creates the slog.Logger with stack rewriting, level filtering, and registers it in DI.
 func (m *Module) Init(ctx context.Context) error {
-	injector := lakta.GetInjector(ctx)
-
 	m.config.ParseLevel()
 	m.config.ParseLevels()
 
@@ -91,7 +88,7 @@ func (m *Module) Init(ctx context.Context) error {
 		return oops.Wrapf(err, "failed to build log handler")
 	}
 	if handler == nil {
-		handler, err = do.Invoke[slog.Handler](injector)
+		handler, err = lakta.Invoke[slog.Handler](ctx)
 		if err != nil {
 			return oops.Wrapf(err, "no log format set and no slog.Handler provided")
 		}

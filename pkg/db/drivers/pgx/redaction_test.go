@@ -10,12 +10,12 @@ import (
 	"github.com/Vilsol/lakta/pkg/testkit"
 )
 
-// TestPGXModule_StartAsync_ConnectError_DoesNotLeakPassword guards the
-// connection-error path: the DSN embeds the password, and the runtime logs
-// StartAsync errors, so the error must never carry the raw DSN. WithMaxOpenConns(0)
-// makes pgxpool.NewWithConfig fail synchronously ("MaxSize must be >= 1"),
+// TestPGXModule_Init_PoolError_DoesNotLeakPassword guards the pool-creation
+// error path: the DSN embeds the password, and the runtime logs Init errors, so
+// the error must never carry the raw DSN. WithMaxOpenConns(0) makes
+// pgxpool.NewWithConfig fail synchronously ("MaxSize must be >= 1"),
 // exercising the exact error path without needing a database.
-func TestPGXModule_StartAsync_ConnectError_DoesNotLeakPassword(t *testing.T) {
+func TestPGXModule_Init_PoolError_DoesNotLeakPassword(t *testing.T) {
 	t.Parallel()
 
 	const password = "sup3rs3cretPW"
@@ -24,9 +24,7 @@ func TestPGXModule_StartAsync_ConnectError_DoesNotLeakPassword(t *testing.T) {
 	m := pkgpgx.NewModule(pkgpgx.WithDSN(dsn), pkgpgx.WithMaxOpenConns(0))
 	h := testkit.NewHarness(t)
 
-	testza.AssertNil(t, m.Init(h.Ctx()))
-
-	err := m.StartAsync(h.Ctx())
+	err := m.Init(h.Ctx())
 	testza.AssertNotNil(t, err)
 
 	// Neither the message nor the structured (logged) form may contain the password.

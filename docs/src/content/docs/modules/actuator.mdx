@@ -42,13 +42,31 @@ All paths are relative to `BasePath` (default `/debug`). Endpoints marked with a
 | `GET /routes` | | Registered routes across all fiber instances |
 | `GET /info` | | Build info: Go version, main module, dependency versions |
 | `GET /health` | | Delegates to the health module handler |
-| `GET /di` | | DI graph; `?format=mermaid` (default) or `?format=dot` |
+| `GET /di` | | Module dependency graph; `?format=mermaid` (default) or `?format=dot` |
 | `GET /goroutine` | ✓ | Full goroutine stack dump |
 | `GET /vars` | ✓ | expvar published variables |
 | `GET /pprof/*` | ✓ | Standard net/http/pprof surface (index, profile, trace, symbol) |
 | `POST /loggers` | ✓ | Set the default log level: `debug`, `info`, `warn`, or `error` |
 
 The `/vars`, `/pprof`, and `/loggers` groups can be toggled off entirely via the `endpoints` config block.
+
+### Dependency graph
+
+`/di` draws the wiring the runtime resolved, from the same `*lakta.RuntimeInfo` that backs `/modules`. Each module is a node, labelled with its Go type and its instance name when it has one. An edge points from a module to the module that provides a type it consumes and is labelled with that type: solid for a required dependency, dashed for an optional one. A type no module declares in `Provides()` draws no edge, so values registered without a declaration do not appear.
+
+The response is JSON with the chosen `format` and the rendered `graph`:
+
+```text
+graph LR
+  m0["*config.Module"]
+  m1["*pgx.Module (main)"]
+  m2["*app.Module"]
+  m1 -->|"*koanf.Koanf"| m0
+  m2 -->|"*pgxpool.Pool"| m1
+  m2 -.->|"*koanf.Koanf"| m0
+```
+
+Nodes are numbered by init order, so the output is stable across requests. Without `*lakta.RuntimeInfo` in DI the endpoint returns `501`.
 
 ## Production hardening
 
