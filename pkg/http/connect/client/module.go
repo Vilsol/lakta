@@ -30,11 +30,17 @@ func NewModule(options ...Option) *Module {
 	return m
 }
 
+// Constructors returns the slot constructors, whose parameters the runtime
+// resolves before Init.
+func (m *Module) Constructors() []lakta.Constructor {
+	return m.config.Slots.Constructors()
+}
+
 // Client returns the configured client (nil before Init).
 func (m *Module) Client() *Client { return m.client }
 
-// Init builds the TLS config and the client-credentials token source, and
-// provides the *Client.
+// Init builds the TLS config, the client-credentials token source and the
+// slot pipeline, and provides the *Client.
 func (m *Module) Init(ctx context.Context, profile lakta.Optional[config.Profile]) (*Client, error) {
 	https := strings.HasPrefix(m.config.BaseURL, "https://")
 	if active := activeProfile(profile); active.IsProduction() && (m.config.TLSProvider == nil || !https) {
@@ -65,7 +71,11 @@ func (m *Module) Init(ctx context.Context, profile lakta.Optional[config.Profile
 		tokens = cc.TokenSource(tokenCtx)
 	}
 
-	m.client = newClient(tlsConfig, m.config, tokens)
+	client, err := newClient(ctx, tlsConfig, &m.config, tokens)
+	if err != nil {
+		return nil, err
+	}
+	m.client = client
 
 	return m.client, nil
 }

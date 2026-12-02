@@ -13,6 +13,7 @@ require (
 	github.com/Vilsol/lakta/pkg/features/flags v0.4.1
 	github.com/Vilsol/lakta/pkg/grpc v0.0.0-00010101000000-000000000000
 	github.com/Vilsol/lakta/pkg/health v0.5.1
+	github.com/Vilsol/lakta/pkg/http/client v0.5.1
 	github.com/Vilsol/lakta/pkg/http/connect v0.5.0
 	github.com/Vilsol/lakta/pkg/http/connect/client v0.5.0
 	github.com/Vilsol/lakta/pkg/http/fiber v0.4.1
@@ -44,6 +45,7 @@ require (
 	github.com/coreos/go-oidc/v3 v3.20.0 // indirect
 	github.com/decred/dcrd/dcrec/secp256k1/v4 v4.4.1 // indirect
 	github.com/failsafe-go/failsafe-go v0.9.6 // indirect
+	github.com/felixge/httpsnoop v1.1.0 // indirect
 	github.com/gabriel-vasile/mimetype v1.4.13 // indirect
 	github.com/go-co-op/gocron/v2 v2.21.2 // indirect
 	github.com/go-jose/go-jose/v4 v4.1.4 // indirect
@@ -78,6 +80,7 @@ require (
 	github.com/sethvargo/go-retry v0.4.0 // indirect
 	github.com/spiffe/go-spiffe/v2 v2.7.0 // indirect
 	github.com/valyala/fastjson v1.6.10 // indirect
+	go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp v0.69.0 // indirect
 	go.opentelemetry.io/otel/exporters/prometheus v0.67.0 // indirect
 	golang.org/x/exp v0.0.0-20260718201538-764159d718ef // indirect
 	golang.org/x/oauth2 v0.36.0 // indirect

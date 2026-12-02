@@ -3,20 +3,22 @@ package pool
 import (
 	"context"
 	"errors"
-	"log/slog"
 	"runtime"
 	"sync"
 
-	"github.com/Vilsol/slox"
+	"github.com/Vilsol/lakta/pkg/lakta"
 	"github.com/samber/oops"
 	"github.com/sourcegraph/conc"
-	"github.com/sourcegraph/conc/panics"
 )
 
 const defaultQueueSize = 1024
 
 // ErrPoolClosed is returned by Submit after the pool has been closed.
 var ErrPoolClosed = errors.New("worker pool is closed")
+
+// ErrTaskNotRun is what a [Future] returns when a pipeline middleware ended
+// the task without running it and without an error of its own.
+var ErrTaskNotRun = errors.New("worker pool pipeline did not run the task")
 
 // PoolConfig configures a single pool.
 type PoolConfig struct {
@@ -53,6 +55,9 @@ func (c PoolConfig) Validate() error {
 type task struct {
 	ctx context.Context //nolint:containedctx // carries the submitter's context per task
 	run func(ctx context.Context) error
+	// done, when set, receives what the pipeline returned: a middleware may
+	// end the task without running it, and a future must still complete.
+	done func(err error)
 }
 
 // Pool executes submitted tasks on a bounded set of workers fed by a bounded
@@ -65,10 +70,19 @@ type Pool struct {
 
 	mu     sync.RWMutex
 	closed bool
+
+	runner   lakta.TaskRunner
+	identity lakta.Task
 }
 
-// New creates a pool and starts its workers.
+// New creates a pool and starts its workers. Its tasks run through
+// [lakta.DefaultTaskRunner]; the pools of a [Module] run through the module's
+// pipeline instead.
 func New(cfg PoolConfig) *Pool {
+	return newPool(cfg, lakta.DefaultTaskRunner(), lakta.Task{Kind: lakta.TaskPool})
+}
+
+func newPool(cfg PoolConfig, runner lakta.TaskRunner, identity lakta.Task) *Pool {
 	cfg = cfg.WithDefaults()
 
 	workers := cfg.Workers
@@ -77,9 +91,11 @@ func New(cfg PoolConfig) *Pool {
 	}
 
 	p := &Pool{
-		queue: make(chan task, *cfg.QueueSize),
-		stop:  make(chan struct{}),
-		done:  make(chan struct{}),
+		queue:    make(chan task, *cfg.QueueSize),
+		stop:     make(chan struct{}),
+		done:     make(chan struct{}),
+		runner:   runner,
+		identity: identity,
 	}
 
 	var wg conc.WaitGroup
@@ -96,7 +112,8 @@ func New(cfg PoolConfig) *Pool {
 
 // Submit enqueues a fire-and-forget task, blocking while the queue is full
 // until ctx is done. The task context is detached from the submitter's
-// cancellation but keeps its values. Task errors are logged, panics recovered.
+// cancellation but keeps its values. The task runs through the pool's
+// pipeline, which by default logs its error and recovers its panic.
 func (p *Pool) Submit(ctx context.Context, fn func(ctx context.Context) error) error {
 	return p.enqueue(ctx, task{
 		ctx: context.WithoutCancel(ctx),
@@ -165,15 +182,9 @@ func (p *Pool) work() {
 }
 
 func (p *Pool) execute(t task) {
-	var err error
-	recovered := panics.Try(func() {
-		err = t.run(t.ctx)
-	})
-
-	switch {
-	case recovered != nil:
-		slox.Error(t.ctx, "worker task panicked", slog.String("panic", recovered.String()))
-	case err != nil:
-		slox.Error(t.ctx, "worker task failed", slog.Any("error", err))
+	// The pipeline's boundary has logged a failure; only a future still wants it.
+	err := p.runner.RunGuarded(t.ctx, p.identity, t.run)
+	if t.done != nil {
+		t.done(err)
 	}
 }

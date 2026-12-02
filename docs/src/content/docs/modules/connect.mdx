@@ -153,7 +153,7 @@ With `WithTLSProvider` (for example `spiffe.ServerTLS()`), the server requires c
 - **mTLS:** `WithTLSProvider(spiffe.ClientTLS("spiffe://td/ns/x/sa/dbsvc"))` accepts only the expected server.
 - **Credentials per call, fail-closed:** `AsUser(ctx)` forwards the inbound user token, `AsService(ctx)` uses OAuth2 client credentials (`token_url`, `client_id`, `client_secret_file`), `WithToken(ctx, raw)` uses an explicit token. A call without a choice fails before dialing.
 - **Propagation:** request ID, trace context and the verified client IP.
-- **Deadline:** `min(inbound remaining, max_deadline)`.
+- **Deadline:** `min(inbound remaining, max_deadline)`, on unary and streaming calls.
 - **Errors:** downstream failures become `UNAVAILABLE` (transient codes) or `INTERNAL`; the downstream code and message never reach your caller. `DownstreamCode(err)` returns the original code for branching.
 
 Each instance reads `modules.http.connect_client.<instance>`. `base_url` is required, and must use `https` when a TLS provider is set. Once `token_url` is set, `client_id` and `client_secret_file` are required too. A missing value is a configuration error at startup.
@@ -169,6 +169,44 @@ modules:
         client_id: "orders"
         client_secret_file: "/var/run/secrets/idp/client-secret"
 ```
+
+### Client pipeline
+
+Those behaviours are the defaults of the client's slots: named positions in a fixed outer to inner order, the same on every client module and independent of the order the options are written in. It is the outbound counterpart of the [request pipeline](/lakta/core-concepts/pipeline/); the slot names are `lakta.ClientSlot` constants in `pkg/lakta`.
+
+| Slot | Default on the Connect client |
+|---|---|
+| `lakta.ClientSlotTelemetry` | otelconnect (traces, per-procedure metrics, trace context propagation) |
+| `lakta.ClientSlotRequestID` | Sends the request ID (`lakta.RequestID(ctx)`) as `X-Request-Id` |
+| `lakta.ClientSlotErrorMapping` | Hides downstream errors behind `UNAVAILABLE` or `INTERNAL`, on unary and streaming calls |
+| `lakta.ClientSlotResilience` | Empty |
+| `lakta.ClientSlotDeadline` | Caps the call at `max_deadline`; empty when `max_deadline` is `0` |
+| `lakta.ClientSlotAuth` | Attaches the bearer token chosen with `AsUser`, `AsService` or `WithToken` |
+| `lakta.ClientSlotUser` | Empty; the innermost position |
+
+Resilience is outside deadline and auth, so every attempt of a retried call gets its own deadline and fresh credentials, and inside error mapping, so a policy decides on the error the downstream returned.
+
+| Option | Effect |
+|---|---|
+| `WithSlot(slot, v)` | Append `v` to the slot, after its default and anything appended before |
+| `ReplaceSlot(slot, vs...)` | Discard the slot's default and everything appended so far, and use `vs` instead; with no values the slot is empty |
+| `WithRequiredSlots(slots...)` | Fail `Init`, naming the slot, when a listed slot ends up empty |
+
+`v` is a `connectrpc.com/connect` `Interceptor`, or a constructor returning one (optionally followed by an `error`) whose parameters are resolved from DI at `Init`; a nil interceptor adds nothing.
+
+```go compile imports="github.com/Vilsol/lakta/pkg/http/connect/client,github.com/Vilsol/lakta/pkg/lakta,github.com/Vilsol/lakta/pkg/resilience/connect"
+connectclient.NewModule(
+    connectclient.WithName("dbsvc"),
+    // Retry unary calls through the "upstream" policy; each attempt is capped by max_deadline.
+    connectclient.WithSlot(lakta.ClientSlotResilience, resconnect.NewClient("upstream")),
+    // Hand downstream errors to the caller as they are.
+    connectclient.ReplaceSlot(lakta.ClientSlotErrorMapping),
+)
+```
+
+- `ReplaceSlot(lakta.ClientSlotAuth)` removes the credentials and with them the need to choose one per call; give it an interceptor of your own for another scheme, such as an API key.
+- Error mapping leaves alone an error raised by a slot further in that is not a downstream answer, such as a missing credential choice (`INTERNAL`). A [resilience](/lakta/modules/resilience/#retrying-outbound-calls) policy's own rejection (an open circuit breaker, for example) is rendered as `UNAVAILABLE`.
+- Forwarding the verified client IP (`X-Client-IP`) is a fixed step, not a slot: it runs whatever the slots hold. The downstream decides whether to believe the header, through its `trusted_ip_callers`.
 
 ## Transport security
 

@@ -2,7 +2,6 @@ package scheduler
 
 import (
 	"context"
-	"log/slog"
 	"maps"
 	"math/rand/v2"
 	"slices"
@@ -11,13 +10,8 @@ import (
 	"time"
 
 	"github.com/Vilsol/lakta/pkg/lakta"
-	"github.com/Vilsol/slox"
 	"github.com/go-co-op/gocron/v2" // verified v2.21.2
 	"github.com/samber/oops"
-	"github.com/sourcegraph/conc/panics"
-	"go.opentelemetry.io/otel/attribute"
-	"go.opentelemetry.io/otel/codes"
-	oteltrace "go.opentelemetry.io/otel/trace"
 )
 
 // JobInfo is the flat, gocron-free introspection record the actuator reads via
@@ -35,8 +29,8 @@ type JobInfo struct {
 // concurrent Register/RunNow during hot-reload.
 type Scheduler struct {
 	cron     gocron.Scheduler // verified v2.21.2: Scheduler is an interface
-	tracer   oteltrace.Tracer // module tracer (noop when otel absent)
-	instance string           // module instance name, stamped on job spans
+	runner   lakta.TaskRunner // the pipeline every job run goes through
+	instance string           // module instance name, stamped on each run's lakta.Task
 	defTZ    string           // scheduler-wide default timezone
 	runCtx   context.Context  //nolint:containedctx // parent ctx for gocron.WithContext; carries values, gocron owns cancellation
 
@@ -174,31 +168,19 @@ func (s *Scheduler) Jobs() []JobInfo {
 	return infos
 }
 
-// wrap decorates a handler with jitter, an otel span, panic recovery and slog
-// logging — the scheduler analogue of pool.execute. The per-run ctx is injected
-// by gocron (job registered with gocron.WithContext) and cancelled on Shutdown.
+// wrap puts a handler behind its jitter and the task pipeline. The jitter
+// stays outside the pipeline, so the sleep counts towards neither the span,
+// the logged duration nor the deadline. The per-run ctx is injected by gocron
+// (job registered with gocron.WithContext) and cancelled on Shutdown.
 func (s *Scheduler) wrap(name string, jitter time.Duration, fn func(ctx context.Context) error) func(context.Context) {
+	task := lakta.Task{Kind: lakta.TaskJob, Name: name, Instance: s.instance}
+
 	return func(ctx context.Context) {
 		if jitter > 0 {
 			time.Sleep(rand.N(jitter)) //nolint:gosec // jitter spreads load, not security-sensitive
 		}
 
-		ctx, span := s.tracer.Start(ctx, "scheduler.job",
-			oteltrace.WithAttributes(attribute.String("job.name", name), attribute.String(lakta.InstanceAttribute, s.instance)))
-		defer span.End()
-
-		var err error
-		recovered := panics.Try(func() { err = fn(ctx) })
-
-		switch {
-		case recovered != nil:
-			span.SetStatus(codes.Error, "panic")
-			slox.Error(ctx, "scheduled job panicked",
-				slog.String("job", name), slog.String("panic", recovered.String()))
-		case err != nil:
-			span.SetStatus(codes.Error, err.Error())
-			slox.Error(ctx, "scheduled job failed",
-				slog.String("job", name), slog.Any("error", err))
-		}
+		// The pipeline's boundary has logged a failure; a run has nobody to return it to.
+		_ = s.runner.RunGuarded(ctx, task, fn)
 	}
 }

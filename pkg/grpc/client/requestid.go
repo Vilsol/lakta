@@ -12,6 +12,13 @@ import (
 // binary with only clients does not link the server module.
 const requestIDMetadataKey = "x-request-id"
 
+// requestIDInterceptors forward the ID of the request being served
+// (lakta.RequestID) as x-request-id metadata, replacing one the caller put
+// there, so a lakta server downstream logs the same ID.
+func requestIDInterceptors() Interceptors {
+	return Interceptors{Unary: requestIDUnaryInterceptor, Stream: requestIDStreamInterceptor}
+}
+
 func requestIDUnaryInterceptor(
 	ctx context.Context, method string, req, reply any, cc *grpc.ClientConn, invoker grpc.UnaryInvoker, opts ...grpc.CallOption,
 ) error {

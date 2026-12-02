@@ -1,11 +1,13 @@
 // Package resconnect adapts named resilience policies into Connect
 // interceptors. New returns a constructor for the connect server module's
-// limits slot:
+// limits slot, NewClient one for the connect client module's resilience slot:
 //
 //	connect.WithSlot(connect.SlotLimits, resconnect.New("api"))
+//	connectclient.WithSlot(lakta.ClientSlotResilience, resconnect.NewClient("upstream"))
 //
 // Retry policies re-run the handler, which is rarely safe server-side; prefer
-// rate_limit, bulkhead, circuit_breaker, and timeout policies in interceptors.
+// rate_limit, bulkhead, circuit_breaker, and timeout policies in server
+// interceptors and keep retries on the client.
 package resconnect
 
 import (
@@ -50,6 +52,52 @@ func New(policyName string, opts ...Option) any {
 	}
 
 	return func(reg *policy.Registry) (connect.Interceptor, error) { return Interceptor(reg, policyName) }
+}
+
+// NewClient returns a constructor for connectclient.WithSlot, meant for
+// lakta.ClientSlotResilience: it runs unary calls through the named policy,
+// so a retry policy re-sends the call. That slot is outside the client's
+// deadline and auth slots, which therefore apply to each attempt, and inside
+// its error mapping, so the policy decides on the downstream's own Connect
+// error. Streaming calls are left alone: a stream that has sent messages
+// cannot be replayed. A rejection by the policy itself (an open circuit
+// breaker, an exceeded rate limit or timeout) is returned as the policy's own
+// error, which the client's error mapping turns into UNAVAILABLE.
+//
+// Like New, it takes the *policy.Registry from DI unless WithRegistry is given.
+func NewClient(policyName string, opts ...Option) any {
+	var o options
+	for _, opt := range opts {
+		opt(&o)
+	}
+
+	build := func(reg *policy.Registry) (connect.Interceptor, error) {
+		ex, err := reg.Executor(policyName)
+		if err != nil {
+			return nil, oops.Wrapf(err, "failed to resolve resilience policy")
+		}
+
+		return connect.UnaryInterceptorFunc(func(next connect.UnaryFunc) connect.UnaryFunc {
+			return func(ctx context.Context, req connect.AnyRequest) (connect.AnyResponse, error) {
+				result, err := ex.WithContext(ctx).GetWithExecution(func(exec failsafe.Execution[any]) (any, error) {
+					return next(exec.Context(), req)
+				})
+				if err != nil {
+					return nil, err //nolint:wrapcheck // the downstream's or the policy's error, for the client's error mapping
+				}
+
+				resp, _ := result.(connect.AnyResponse)
+
+				return resp, nil
+			}
+		}), nil
+	}
+
+	if o.registry != nil {
+		return func() (connect.Interceptor, error) { return build(o.registry) }
+	}
+
+	return build
 }
 
 // Interceptor runs unary and streaming handlers through the named policy,

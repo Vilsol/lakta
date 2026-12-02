@@ -3,7 +3,7 @@
 //
 //	grpcserver.WithSlot(grpcserver.SlotLimits, resgrpc.New("api"))
 //	grpcserver.WithTapHandle(resgrpc.NewServerInHandle("api"))
-//	grpcclient.WithUnaryInterceptor(resgrpc.NewUnaryClientInterceptor("upstream"))
+//	grpcclient.WithSlot(lakta.ClientSlotResilience, resgrpc.NewClient("upstream"))
 //
 // An unknown policy name fails the module's Init.
 package resgrpc
@@ -146,10 +146,15 @@ type policyStream struct {
 
 func (s *policyStream) Context() context.Context { return s.ctx }
 
-// NewUnaryClientInterceptor returns a constructor for
-// grpcclient.WithUnaryInterceptor that runs unary client calls through the
-// named policy.
-func NewUnaryClientInterceptor(policyName string, opts ...Option) any {
+// NewClient returns a constructor for grpcclient.WithSlot, meant for
+// lakta.ClientSlotResilience: it runs unary calls through the named policy,
+// so a retry policy re-sends the call. That slot is outside the
+// client's deadline and auth slots, which therefore apply to each attempt.
+// Streaming calls are left alone: a stream that has sent messages cannot be
+// replayed. A rejection by the policy itself (an open circuit breaker, an
+// exceeded rate limit or timeout) reaches the caller as the policy's own
+// error, not as a gRPC status.
+func NewClient(policyName string, opts ...Option) any {
 	return constructor(opts, func(reg *policy.Registry) (grpc.UnaryClientInterceptor, error) {
 		ex, err := executor(reg, policyName)
 		if err != nil {

@@ -70,6 +70,14 @@ type Config struct {
 	// the Handler always persists.
 	CodeJobs map[string]JobSpec `code_only:"WithJob" koanf:"-"`
 
+	// DefaultDeadline bounds how long a job run may take: its context is
+	// cancelled after this long. Zero leaves runs without a deadline.
+	DefaultDeadline time.Duration `koanf:"default_deadline"`
+
+	// Slots is the pipeline around every job run: the built-in defaults plus
+	// whatever WithSlot and ReplaceSlot put there.
+	Slots lakta.Slots `code_only:"WithSlot" koanf:"-"`
+
 	// jobBinders are WithJob functions that take DI dependencies; Init binds
 	// each once and stores the resulting Handler in CodeJobs.
 	jobBinders map[string]lakta.Constructor
@@ -80,6 +88,7 @@ func NewDefaultConfig() Config {
 	return Config{
 		Name:     config.DefaultInstanceName,
 		Timezone: "UTC",
+		Slots:    defaultSlots(),
 	}
 }
 
@@ -90,6 +99,9 @@ func NewConfig(options ...Option) Config {
 
 // Validate checks the rules tags cannot express.
 func (c *Config) Validate() error {
+	if c.DefaultDeadline < 0 {
+		return oops.Errorf("default_deadline must not be negative")
+	}
 	return validateTimezone(c.Timezone)
 }
 
@@ -258,7 +270,7 @@ func (s JobSpec) jobDefinition(defaultTZ string) (gocron.JobDefinition, error) {
 }
 
 // jobOptions assembles per-job options: gocron.WithName(name) plus the overlap
-// singleton mode. Jitter is applied in the wrap wrapper (gocron v2 has no
+// singleton mode. Jitter is applied in Scheduler.wrap (gocron v2 has no
 // jitter option), so no jitter option is emitted here.
 func (s JobSpec) jobOptions(name string) []gocron.JobOption {
 	opts := []gocron.JobOption{gocron.WithName(name)} // verified v2.21.2

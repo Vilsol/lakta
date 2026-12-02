@@ -64,6 +64,22 @@ pkg/config: Apply, Config, NewConfig, NewDefaultConfig (low-level/boilerplate co
 | `SlotValue` | One built pipeline entry: its `Slot` and the `Value` its constructor returned |
 | `RequestID(ctx) string` | The request ID the transport's `SlotRequestID` put on the context, empty outside a request. The same call on Fiber, gRPC and Connect |
 | `WithRequestID(ctx, id string) context.Context` | Put a request ID on the context and on its logger as `request_id`; for a custom `SlotRequestID` entry or a non-request entry point (job, consumer) |
+| `NewRequestID() string` | A new request ID (UUIDv7), accepted by every server transport when forwarded |
+| `SlotKind`, `SlotsOf[S]`, `SlotValueOf[S]` | The generic pipeline behind `Slots` (`SlotsOf[Slot]`) and `ClientSlots` (`SlotsOf[ClientSlot]`), for a module that defines a pipeline of its own kind |
+| `ClientSlot` | A position in a client's [call pipeline](/lakta/core-concepts/pipeline/#outbound-calls). Constants, outer to inner: `ClientSlotTelemetry`, `ClientSlotRequestID`, `ClientSlotErrorMapping`, `ClientSlotResilience`, `ClientSlotDeadline`, `ClientSlotAuth`, `ClientSlotUser` |
+| `ClientSlots`, `ClientSlotValue` | A client pipeline and one built entry of it; same methods as `Slots` |
+| `Task` | What a background task is to the middleware around it: `Kind` (`TaskJob`, `TaskPool`, `TaskEvent`, `TaskActivity`), `Name`, `Instance` |
+| `TaskMiddleware` | `func(ctx, task Task, next func(context.Context) error) error`: wraps a [background task](/lakta/core-concepts/pipeline/#background-tasks) in any module that runs them |
+| `TaskRunner` | Runs tasks through a pipeline: `Run(ctx, task, fn) error`, and `RunGuarded`, which also catches a panic that escaped the recovery slot (for modules running tasks on their own goroutines). The zero value runs them bare |
+| `NewTaskRunner(mw ...TaskMiddleware) TaskRunner` | A runner applying the middleware outer to inner |
+| `BuildTaskRunner(ctx, slots Slots, supplied ...any) (TaskRunner, error)` | Build a `Slots` pipeline whose entries are `TaskMiddleware` into a runner; for module authors |
+| `DefaultTaskSlots() Slots` | The pipeline task-running modules start from: request ID, failure log, panic recovery |
+| `DefaultTaskRunner() TaskRunner` | The same three built-ins, built, for a task-running type constructed outside a module |
+| `TaskRequestID() TaskMiddleware` | Keep the request ID of whatever started the task, or generate one |
+| `TaskRecovery() TaskMiddleware` | Turn a panic in the task into an error |
+| `TaskFailureLog() TaskMiddleware` | Log a failed or panicked task with its cause (`task failed`, `task panicked`) and pass the error on |
+| `TaskLog() TaskMiddleware` | Log each finished task: `kind`, `task`, `code`, `duration_ms` |
+| `TaskDeadline(d time.Duration) TaskMiddleware` | Cancel the task's context after `d`; nil when `d` is not positive |
 | `ConstructorFor[T](option string, v any) Constructor` | Turn `v` into a `Constructor` producing a `T`: `v` is a ready `T` (anything convertible to it) or a constructor function whose first result converts to `T`. Panics on any other shape, naming `option`; a nil `v` yields a constructor of nothing |
 | `As[T](value any) (T, bool)` | Convert a built slot value to `T`, for values produced through `ConstructorFor[T]` |
 | `HotReloadable` | Adds `OnReload(*koanf.Koanf)`; wired by the runtime for config reloads |

@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/Vilsol/lakta/pkg/config"
+	"github.com/Vilsol/lakta/pkg/lakta"
 	"github.com/samber/oops"
 )
 
@@ -23,16 +24,28 @@ func NewModule(options ...Option) *Module {
 	return m
 }
 
-// Init builds the pools and provides the [Registry] to the injector.
-func (m *Module) Init() *Registry {
+// Init builds the task pipeline and the pools, and provides the [Registry] to
+// the injector.
+func (m *Module) Init(ctx context.Context) (*Registry, error) {
+	runner, err := lakta.BuildTaskRunner(ctx, m.config.Slots, &m.config)
+	if err != nil {
+		return nil, oops.Wrapf(err, "failed to build worker pool task pipeline")
+	}
+
 	pools := make(map[string]*Pool)
 	for name, cfg := range m.config.MergedPools() {
-		pools[name] = New(cfg)
+		pools[name] = newPool(cfg, runner, lakta.Task{Kind: lakta.TaskPool, Name: name, Instance: m.Name()})
 	}
 
 	m.registry = &Registry{pools: pools}
 
-	return m.registry
+	return m.registry, nil
+}
+
+// Constructors returns the pipeline's slot constructors, so what they take
+// from DI is a declared dependency of the module.
+func (m *Module) Constructors() []lakta.Constructor {
+	return m.config.Slots.Constructors()
 }
 
 // Shutdown closes all pools, draining queued tasks.

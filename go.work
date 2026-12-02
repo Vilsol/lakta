@@ -21,6 +21,7 @@ use (
 	./pkg/features/flags
 	./pkg/grpc
 	./pkg/health
+	./pkg/http/client
 	./pkg/http/connect
 	./pkg/http/connect/client
 	./pkg/http/fiber
@@ -32,6 +33,7 @@ use (
 	./pkg/resilience/connect
 	./pkg/resilience/fiber
 	./pkg/resilience/grpc
+	./pkg/resilience/http
 	./pkg/resilience/policy
 	./pkg/testkit
 	./pkg/validation/fiber
@@ -47,6 +49,7 @@ replace github.com/Vilsol/lakta v0.0.6 => .
 replace (
 	github.com/Vilsol/lakta/pkg/auth/connect v0.4.1 => ./pkg/auth/connect
 	github.com/Vilsol/lakta/pkg/auth/spiffe v0.4.1 => ./pkg/auth/spiffe
+	github.com/Vilsol/lakta/pkg/http/client v0.5.1 => ./pkg/http/client
 	github.com/Vilsol/lakta/pkg/http/connect/client v0.4.1 => ./pkg/http/connect/client
 	github.com/Vilsol/lakta/pkg/http/management v0.4.1 => ./pkg/http/management
 )

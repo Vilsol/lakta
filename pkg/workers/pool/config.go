@@ -2,8 +2,11 @@ package pool
 
 import (
 	"maps"
+	"time"
 
 	"github.com/Vilsol/lakta/pkg/config"
+	"github.com/Vilsol/lakta/pkg/lakta"
+	"github.com/samber/oops"
 )
 
 // Config represents configuration for the worker pool [Module]
@@ -18,18 +21,35 @@ type Config struct {
 	// CodePools holds pools registered via WithPool (code-only). A config
 	// entry with the same name replaces it wholesale.
 	CodePools map[string]PoolConfig `code_only:"WithPool" koanf:"-"`
+
+	// DefaultDeadline bounds how long a task may run: its context is cancelled
+	// after this long. Zero leaves tasks without a deadline.
+	DefaultDeadline time.Duration `koanf:"default_deadline"`
+
+	// Slots is the pipeline around every task: the built-in defaults plus
+	// whatever WithSlot and ReplaceSlot put there.
+	Slots lakta.Slots `code_only:"WithSlot" koanf:"-"`
 }
 
 // NewDefaultConfig returns default configuration
 func NewDefaultConfig() Config {
 	return Config{
-		Name: config.DefaultInstanceName,
+		Name:  config.DefaultInstanceName,
+		Slots: defaultSlots(),
 	}
 }
 
 // NewConfig returns configuration with provided options based on defaults.
 func NewConfig(options ...Option) Config {
 	return config.Apply(NewDefaultConfig(), options...)
+}
+
+// Validate checks the rules tags cannot express.
+func (c *Config) Validate() error {
+	if c.DefaultDeadline < 0 {
+		return oops.Errorf("default_deadline must not be negative")
+	}
+	return nil
 }
 
 // MergedPools combines code-registered and config-defined pools; config wins

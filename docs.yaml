@@ -371,6 +371,15 @@ modules:
         default: "1024"
         envVar: LAKTA_MODULES__EVENTS__BUS__<NAME>__BUFFER_SIZE
         description: The queue capacity for each async subscription
+      - key: default_deadline
+        type: time.Duration
+        default: 0s
+        envVar: LAKTA_MODULES__EVENTS__BUS__<NAME>__DEFAULT_DEADLINE
+        description: 'Bounds how long an async handler may run on one event: its context is cancelled after this long. Zero leaves handlers without a deadline'
+    codeOnly:
+      - option: WithSlot
+        type: lakta.Slot, any
+        description: 'Appends an entry to a slot of the pipeline every async delivery runs through, after the slot''s defaults and earlier entries (code-only). v is a lakta.TaskMiddleware, or a constructor function returning one, optionally followed by an error: its parameters, besides an optional context.Context, are resolved from DI at Init'
   - category: features
     type: flags
     package: github.com/Vilsol/lakta/pkg/features/flags
@@ -418,6 +427,11 @@ modules:
             default: "false"
             envVar: LAKTA_MODULES__GRPC__CLIENT__<NAME>__KEEPALIVE__PERMIT_WITHOUT_STREAM
             description: Sends pings while no RPC is in flight. Servers commonly disconnect clients that do so without their permission
+      - key: max_deadline
+        type: time.Duration
+        default: 30s
+        envVar: LAKTA_MODULES__GRPC__CLIENT__<NAME>__MAX_DEADLINE
+        description: 'Caps every unary call: it runs under the shorter of the caller''s deadline and MaxDeadline. Zero means no cap. Streams are not capped'
       - key: tls
         type: config.TLS
         description: Configures file-path based transport security (client cert for mutual TLS, CA bundle to verify the server). Ignored if Insecure or Credentials is set
@@ -450,18 +464,12 @@ modules:
       - option: WithClient
         type: func(grpc.ClientConnInterface) T
         description: Registers a typed client constructor (code-only)
-      - option: WithUnaryInterceptor
-        type: any
-        description: 'Appends a unary client interceptor (code-only); interceptors run in the order given, the first one outermost. interceptor is either a grpc.UnaryClientInterceptor or a constructor returning one (optionally with an error), whose parameters are resolved from DI at Init:'
-      - option: WithStreamInterceptor
-        type: any
-        description: Appends a stream client interceptor (code-only). Like WithUnaryInterceptor it also accepts a constructor
-      - option: WithRequestIDPropagation
-        type: bool
-        description: 'Turns forwarding of the current request ID on or off (code-only). It is on by default: a call made while serving a request carries that request''s ID as x-request-id metadata, replacing one the caller put there, so a lakta server downstream logs the same ID. Turn it off for a service outside your control that should not see internal IDs:'
+      - option: WithSlot
+        type: lakta.ClientSlot, any
+        description: 'Appends an entry to a slot of the client pipeline, after the slot''s defaults and earlier entries (code-only). Slots run outer to inner in the order lakta.ClientSlot declares, whatever order the options are written in. v is native to grpc-go, or a constructor of something that is:'
       - option: WithDialOptions
         type: '...grpc.DialOption'
-        description: 'Passes options straight to grpc.NewClient, after the module''s own (code-only): the escape hatch for what the module does not model, such as a service config or default call options'
+        description: 'Passes options straight to grpc.NewClient, after the module''s own (code-only): the escape hatch for what the module does not model, such as a service config or default call options. Interceptors given this way run inside every slot'
   - category: grpc
     type: server
     package: github.com/Vilsol/lakta/pkg/grpc/server
@@ -581,6 +589,189 @@ modules:
       - option: WithCheck
         type: health.Config
         description: Adds a health check to be registered on initialization (code-only)
+  - category: http
+    type: client
+    package: github.com/Vilsol/lakta/pkg/http/client
+    configPath: modules.http.client.<name>
+    description: Represents configuration for the HTTP client [Module]
+    fields:
+      - key: base_url
+        type: string
+        envVar: LAKTA_MODULES__HTTP__CLIENT__<NAME>__BASE_URL
+        description: The upstream's base URL, e.g. https://api.example.com/v2. A request whose URL has no host is sent there, its path appended to the base path; a request with a host is sent as it is. Empty means every request carries a full URL
+      - key: max_deadline
+        type: time.Duration
+        default: 30s
+        envVar: LAKTA_MODULES__HTTP__CLIENT__<NAME>__MAX_DEADLINE
+        description: 'Caps each attempt, reading the response body included: the deadline is min(caller''s remaining, MaxDeadline). Zero means no cap'
+      - key: native
+        type: http.Transport
+        native: true
+        description: 'Sets the net/http Transport fields, by the snake_case name of the field: the connection pool, transport timeouts and TLS settings. A key left unset keeps the value of net/http''s default transport'
+        fields:
+          - key: tls_client_config
+            type: '*tls.Config'
+            description: Specifies the TLS configuration to use with tls.Client. If nil, the default configuration is used. If non-nil, HTTP/2 support may not be enabled by default
+            fields:
+              - key: next_protos
+                type: '[]string'
+                envVar: LAKTA_MODULES__HTTP__CLIENT__<NAME>__NATIVE__TLS_CLIENT_CONFIG__NEXT_PROTOS
+                description: A list of supported application level protocols, in order of preference. If both peers support ALPN, the selected protocol will be one from this list, and the connection will fail if there is no mutually supported protocol. If NextProtos is empty or the peer doesn't support ALPN, the connection will succeed and ConnectionState.NegotiatedProtocol will be empty
+              - key: server_name
+                type: string
+                envVar: LAKTA_MODULES__HTTP__CLIENT__<NAME>__NATIVE__TLS_CLIENT_CONFIG__SERVER_NAME
+                description: Used to verify the hostname on the returned certificates unless InsecureSkipVerify is given. It is also included in the client's handshake to support virtual hosting unless it is an IP address
+              - key: client_auth
+                type: int
+                envVar: LAKTA_MODULES__HTTP__CLIENT__<NAME>__NATIVE__TLS_CLIENT_CONFIG__CLIENT_AUTH
+                description: Determines the server's policy for TLS Client Authentication. The default is NoClientCert
+              - key: insecure_skip_verify
+                type: bool
+                envVar: LAKTA_MODULES__HTTP__CLIENT__<NAME>__NATIVE__TLS_CLIENT_CONFIG__INSECURE_SKIP_VERIFY
+                description: Controls whether a client verifies the server's certificate chain and host name. If InsecureSkipVerify is true, crypto/tls accepts any certificate presented by the server and any host name in that certificate. In this mode, TLS is susceptible to machine-in-the-middle attacks unless custom verification is used. This should be used only for testing or in combination with VerifyConnection or VerifyPeerCertificate
+              - key: cipher_suites
+                type: '[]uint16'
+                envVar: LAKTA_MODULES__HTTP__CLIENT__<NAME>__NATIVE__TLS_CLIENT_CONFIG__CIPHER_SUITES
+                description: A list of enabled TLS 1.0–1.2 cipher suites. The order of the list is ignored. Note that TLS 1.3 ciphersuites are not configurable
+              - key: prefer_server_cipher_suites
+                type: bool
+                envVar: LAKTA_MODULES__HTTP__CLIENT__<NAME>__NATIVE__TLS_CLIENT_CONFIG__PREFER_SERVER_CIPHER_SUITES
+                description: A legacy field and has no effect
+              - key: session_tickets_disabled
+                type: bool
+                envVar: LAKTA_MODULES__HTTP__CLIENT__<NAME>__NATIVE__TLS_CLIENT_CONFIG__SESSION_TICKETS_DISABLED
+                description: May be set to true to disable session ticket and PSK (resumption) support. Note that on clients, session ticket support is also disabled if ClientSessionCache is nil
+              - key: min_version
+                type: uint16
+                envVar: LAKTA_MODULES__HTTP__CLIENT__<NAME>__NATIVE__TLS_CLIENT_CONFIG__MIN_VERSION
+                description: Contains the minimum TLS version that is acceptable
+              - key: max_version
+                type: uint16
+                envVar: LAKTA_MODULES__HTTP__CLIENT__<NAME>__NATIVE__TLS_CLIENT_CONFIG__MAX_VERSION
+                description: Contains the maximum TLS version that is acceptable
+              - key: curve_preferences
+                type: '[]uint16'
+                envVar: LAKTA_MODULES__HTTP__CLIENT__<NAME>__NATIVE__TLS_CLIENT_CONFIG__CURVE_PREFERENCES
+                description: Contains a set of supported key exchange mechanisms. The name refers to elliptic curves for legacy reasons, see [CurveID]. The order of the list is ignored, and key exchange mechanisms are chosen from this list using an internal preference order. If empty, the default will be used
+              - key: dynamic_record_sizing_disabled
+                type: bool
+                envVar: LAKTA_MODULES__HTTP__CLIENT__<NAME>__NATIVE__TLS_CLIENT_CONFIG__DYNAMIC_RECORD_SIZING_DISABLED
+                description: Disables adaptive sizing of TLS records. When true, the largest possible TLS record size is always used. When false, the size of TLS records may be adjusted in an attempt to improve latency
+              - key: renegotiation
+                type: int
+                envVar: LAKTA_MODULES__HTTP__CLIENT__<NAME>__NATIVE__TLS_CLIENT_CONFIG__RENEGOTIATION
+                description: Controls what types of renegotiation are supported. The default, none, is correct for the vast majority of applications
+              - key: encrypted_client_hello_config_list
+                type: '[]uint8'
+                envVar: LAKTA_MODULES__HTTP__CLIENT__<NAME>__NATIVE__TLS_CLIENT_CONFIG__ENCRYPTED_CLIENT_HELLO_CONFIG_LIST
+                description: A serialized ECHConfigList. If provided, clients will attempt to connect to servers using Encrypted Client Hello (ECH) using one of the provided ECHConfigs
+          - key: tls_handshake_timeout
+            type: time.Duration
+            envVar: LAKTA_MODULES__HTTP__CLIENT__<NAME>__NATIVE__TLS_HANDSHAKE_TIMEOUT
+            description: Specifies the maximum amount of time to wait for a TLS handshake. Zero means no timeout
+          - key: disable_keep_alives
+            type: bool
+            envVar: LAKTA_MODULES__HTTP__CLIENT__<NAME>__NATIVE__DISABLE_KEEP_ALIVES
+            description: DisableKeepAlives, if true, disables HTTP keep-alives and will only use the connection to the server for a single HTTP request
+          - key: disable_compression
+            type: bool
+            envVar: LAKTA_MODULES__HTTP__CLIENT__<NAME>__NATIVE__DISABLE_COMPRESSION
+            description: 'DisableCompression, if true, prevents the Transport from requesting compression with an "Accept-Encoding: gzip" request header when the Request contains no existing Accept-Encoding value. If the Transport requests gzip on its own and gets a gzipped response, it''s transparently decoded in the Response.Body. However, if the user explicitly requested gzip it is not automatically uncompressed'
+          - key: max_idle_conns
+            type: int
+            envVar: LAKTA_MODULES__HTTP__CLIENT__<NAME>__NATIVE__MAX_IDLE_CONNS
+            description: Controls the maximum number of idle (keep-alive) connections across all hosts. Zero means no limit
+          - key: max_idle_conns_per_host
+            type: int
+            envVar: LAKTA_MODULES__HTTP__CLIENT__<NAME>__NATIVE__MAX_IDLE_CONNS_PER_HOST
+            description: MaxIdleConnsPerHost, if non-zero, controls the maximum idle (keep-alive) connections to keep per-host. If zero, DefaultMaxIdleConnsPerHost is used
+          - key: max_conns_per_host
+            type: int
+            envVar: LAKTA_MODULES__HTTP__CLIENT__<NAME>__NATIVE__MAX_CONNS_PER_HOST
+            description: Optionally limits the total number of connections per host, including connections in the dialing, active, and idle states. On limit violation, dials will block
+          - key: idle_conn_timeout
+            type: time.Duration
+            envVar: LAKTA_MODULES__HTTP__CLIENT__<NAME>__NATIVE__IDLE_CONN_TIMEOUT
+            description: The maximum amount of time an idle (keep-alive) connection will remain idle before closing itself. Zero means no limit
+          - key: response_header_timeout
+            type: time.Duration
+            envVar: LAKTA_MODULES__HTTP__CLIENT__<NAME>__NATIVE__RESPONSE_HEADER_TIMEOUT
+            description: ResponseHeaderTimeout, if non-zero, specifies the amount of time to wait for a server's response headers after fully writing the request (including its body, if any). This time does not include the time to read the response body
+          - key: expect_continue_timeout
+            type: time.Duration
+            envVar: LAKTA_MODULES__HTTP__CLIENT__<NAME>__NATIVE__EXPECT_CONTINUE_TIMEOUT
+            description: 'ExpectContinueTimeout, if non-zero, specifies the amount of time to wait for a server''s first response headers after fully writing the request headers if the request has an "Expect: 100-continue" header. Zero means no timeout and causes the body to be sent immediately, without waiting for the server to approve. This time does not include the time to send the request header'
+          - key: max_response_header_bytes
+            type: int64
+            envVar: LAKTA_MODULES__HTTP__CLIENT__<NAME>__NATIVE__MAX_RESPONSE_HEADER_BYTES
+            description: Specifies a limit on how many response bytes are allowed in the server's response header
+          - key: write_buffer_size
+            type: int
+            envVar: LAKTA_MODULES__HTTP__CLIENT__<NAME>__NATIVE__WRITE_BUFFER_SIZE
+            description: Specifies the size of the write buffer used when writing to the transport. If zero, a default (currently 4KB) is used
+          - key: read_buffer_size
+            type: int
+            envVar: LAKTA_MODULES__HTTP__CLIENT__<NAME>__NATIVE__READ_BUFFER_SIZE
+            description: Specifies the size of the read buffer used when reading from the transport. If zero, a default (currently 4KB) is used
+          - key: force_attempt_http2
+            type: bool
+            envVar: LAKTA_MODULES__HTTP__CLIENT__<NAME>__NATIVE__FORCE_ATTEMPT_HTTP2
+            description: Controls whether HTTP/2 is enabled when a non-zero Dial, DialTLS, or DialContext func or TLSClientConfig is provided. By default, use of any those fields conservatively disables HTTP/2. To use a custom dialer or TLS config and still attempt HTTP/2 upgrades, set this to true
+          - key: http2
+            type: '*http.HTTP2Config'
+            description: Configures HTTP/2 connections
+            fields:
+              - key: max_concurrent_streams
+                type: int
+                envVar: LAKTA_MODULES__HTTP__CLIENT__<NAME>__NATIVE__HTTP2__MAX_CONCURRENT_STREAMS
+                description: Optionally specifies the number of concurrent streams that a client may have open at a time. If zero, MaxConcurrentStreams defaults to at least 100
+              - key: strict_max_concurrent_requests
+                type: bool
+                envVar: LAKTA_MODULES__HTTP__CLIENT__<NAME>__NATIVE__HTTP2__STRICT_MAX_CONCURRENT_REQUESTS
+                description: Controls whether an HTTP/2 server's concurrency limit should be respected across all connections to that server. If true, new requests sent when a connection's concurrency limit has been exceeded will block until an existing request completes. If false, an additional connection will be opened if all existing connections are at their limit
+              - key: max_decoder_header_table_size
+                type: int
+                envVar: LAKTA_MODULES__HTTP__CLIENT__<NAME>__NATIVE__HTTP2__MAX_DECODER_HEADER_TABLE_SIZE
+                description: Optionally specifies an upper limit for the size of the header compression table used for decoding headers sent by the peer. A valid value is less than 4MiB. If zero or invalid, a default value is used
+              - key: max_encoder_header_table_size
+                type: int
+                envVar: LAKTA_MODULES__HTTP__CLIENT__<NAME>__NATIVE__HTTP2__MAX_ENCODER_HEADER_TABLE_SIZE
+                description: Optionally specifies an upper limit for the header compression table used for sending headers to the peer. A valid value is less than 4MiB. If zero or invalid, a default value is used
+              - key: max_read_frame_size
+                type: int
+                envVar: LAKTA_MODULES__HTTP__CLIENT__<NAME>__NATIVE__HTTP2__MAX_READ_FRAME_SIZE
+                description: Optionally specifies the largest frame this endpoint is willing to read. A valid value is between 16KiB and 16MiB, inclusive. If zero or invalid, a default value is used
+              - key: max_receive_buffer_per_connection
+                type: int
+                envVar: LAKTA_MODULES__HTTP__CLIENT__<NAME>__NATIVE__HTTP2__MAX_RECEIVE_BUFFER_PER_CONNECTION
+                description: The maximum size of the flow control window for data received on a connection. A valid value is at least 64KiB and less than 4MiB. If invalid, a default value is used
+              - key: max_receive_buffer_per_stream
+                type: int
+                envVar: LAKTA_MODULES__HTTP__CLIENT__<NAME>__NATIVE__HTTP2__MAX_RECEIVE_BUFFER_PER_STREAM
+                description: The maximum size of the flow control window for data received on a stream (request). A valid value is less than 4MiB. If zero or invalid, a default value is used
+              - key: send_ping_timeout
+                type: time.Duration
+                envVar: LAKTA_MODULES__HTTP__CLIENT__<NAME>__NATIVE__HTTP2__SEND_PING_TIMEOUT
+                description: The timeout after which a health check using a ping frame will be carried out if no frame is received on a connection. If zero, no health check is performed
+              - key: ping_timeout
+                type: time.Duration
+                envVar: LAKTA_MODULES__HTTP__CLIENT__<NAME>__NATIVE__HTTP2__PING_TIMEOUT
+                description: The timeout after which a connection will be closed if a response to a ping is not received. If zero, a default of 15 seconds is used
+              - key: write_byte_timeout
+                type: time.Duration
+                envVar: LAKTA_MODULES__HTTP__CLIENT__<NAME>__NATIVE__HTTP2__WRITE_BYTE_TIMEOUT
+                description: The timeout after which a connection will be closed if no data can be written to it. The timeout begins when data is available to write, and is extended whenever any bytes are written
+              - key: permit_prohibited_cipher_suites
+                type: bool
+                envVar: LAKTA_MODULES__HTTP__CLIENT__<NAME>__NATIVE__HTTP2__PERMIT_PROHIBITED_CIPHER_SUITES
+                description: PermitProhibitedCipherSuites, if true, permits the use of cipher suites prohibited by the HTTP/2 spec
+    codeOnly:
+      - option: WithTransport
+        type: http.RoundTripper
+        description: 'Sends requests through rt instead of the module''s own http.Transport: a transport from another library, or a test double'
+      - option: WithSlot
+        type: lakta.ClientSlot, any
+        description: 'Appends to a slot, after the slot''s built-in and anything appended before; several entries in one slot run in that order. v is a Middleware (any func(http.RoundTripper) http.RoundTripper converts) or a constructor function: its parameters, besides an optional context.Context, are resolved from DI at Init, and its result is the Middleware, optionally followed by an error:'
   - category: http
     type: connect
     package: github.com/Vilsol/lakta/pkg/http/connect
@@ -774,7 +965,7 @@ modules:
         type: time.Duration
         default: 30s
         envVar: LAKTA_MODULES__HTTP__CONNECT_CLIENT__<NAME>__MAX_DEADLINE
-        description: 'Caps every call: the deadline is min(inbound remaining, MaxDeadline). Zero means no cap'
+        description: 'Caps every call: the deadline is min(inbound remaining, MaxDeadline). Zero means no cap. Applied by the deadline slot, inside the resilience slot, so it bounds each attempt of a retried call'
       - key: token_url
         type: string
         envVar: LAKTA_MODULES__HTTP__CONNECT_CLIENT__<NAME>__TOKEN_URL
@@ -797,6 +988,9 @@ modules:
       - option: WithTLSProvider
         type: func(ctx context.Context) (*tls.Config, error)
         description: Sets the client TLS config builder
+      - option: WithSlot
+        type: lakta.ClientSlot, any
+        description: 'Appends to a slot of the client pipeline, after the slot''s built-in and anything appended before; several entries in one slot run in that order. Slots run outer to inner in the order lakta.ClientSlot declares, whatever order the options are written in. v is a connect.Interceptor or a constructor function: its parameters, besides an optional context.Context, are resolved from DI at Init, and its result is the connect.Interceptor, optionally followed by an error:'
   - category: http
     type: fiber
     package: github.com/Vilsol/lakta/pkg/http/fiber
@@ -1501,10 +1695,18 @@ modules:
                 type: '*int'
                 envVar: LAKTA_MODULES__WORKERS__POOL__<NAME>__POOLS__<NAME>__QUEUE_SIZE
                 description: 'The pending-task queue capacity; zero means direct handoff to an idle worker. It is a pointer to keep zero apart from unset: pools are map entries, so WithDefaults fills an unset size (1024) instead of NewDefaultConfig'
+      - key: default_deadline
+        type: time.Duration
+        default: 0s
+        envVar: LAKTA_MODULES__WORKERS__POOL__<NAME>__DEFAULT_DEADLINE
+        description: 'Bounds how long a task may run: its context is cancelled after this long. Zero leaves tasks without a deadline'
     codeOnly:
       - option: WithPool
         type: string, pool.PoolConfig
         description: Registers a pool in code (code-only); config with the same name takes precedence
+      - option: WithSlot
+        type: lakta.Slot, any
+        description: 'Appends an entry to a slot of the pipeline every task runs through, after the slot''s defaults and earlier entries (code-only). v is a lakta.TaskMiddleware, or a constructor function returning one, optionally followed by an error: its parameters, besides an optional context.Context, are resolved from DI at Init'
   - category: workers
     type: scheduler
     package: github.com/Vilsol/lakta/pkg/workers/scheduler
@@ -1553,10 +1755,18 @@ modules:
                 reloadable: true
                 envVar: LAKTA_MODULES__WORKERS__SCHEDULER__<NAME>__JOBS__<NAME>__ENABLED
                 description: 'A pointer so a config entry can switch off a job the code registered: nil keeps it on, false means it is never registered'
+      - key: default_deadline
+        type: time.Duration
+        default: 0s
+        envVar: LAKTA_MODULES__WORKERS__SCHEDULER__<NAME>__DEFAULT_DEADLINE
+        description: 'Bounds how long a job run may take: its context is cancelled after this long. Zero leaves runs without a deadline'
     codeOnly:
       - option: WithJob
         type: string, string, any
         description: Registers a code-owned job. Seeds CodeJobs[name] with Schedule + Handler; the remaining JobSpec fields keep their zero defaults and config may override them by the same name
+      - option: WithSlot
+        type: lakta.Slot, any
+        description: 'Appends an entry to a slot of the pipeline every job run goes through, after the slot''s defaults and earlier entries (code-only). v is a lakta.TaskMiddleware, or a constructor function returning one, optionally followed by an error: its parameters, besides an optional context.Context, are resolved from DI at Init'
   - category: workflows
     type: temporal
     package: github.com/Vilsol/lakta/pkg/workflows/temporal
@@ -1873,3 +2083,12 @@ modules:
       - option: WithRegistrar
         type: any
         description: 'Adds a workflow/activity registrar (code-only). registrar is a function taking the worker.Worker, optionally a context.Context, and any number of dependencies resolved from DI; it may return an error:'
+      - option: WithSlot
+        type: lakta.Slot, any
+        description: Appends an entry to a slot of the activity pipeline, after the slot's defaults and earlier entries (code-only). v is a lakta.TaskMiddleware or a constructor of one, whose parameters are resolved from DI at Init. Slots run outer to inner in the order lakta.Slot declares, whatever order the options were written in
+      - option: WithWorkerInterceptor
+        type: any
+        description: Adds a native Temporal worker interceptor (code-only). v is an interceptor.WorkerInterceptor or a constructor of one, whose parameters are resolved from DI at Init. Interceptors run in the order given, inside the activity pipeline. This is the way to intercept workflows, which the pipeline (WithSlot) leaves alone
+      - option: WithClientInterceptor
+        type: any
+        description: Adds a native Temporal client interceptor (code-only). v is an interceptor.ClientInterceptor or a constructor of one, whose parameters are resolved from DI at Init. Interceptors run in the order given, inside the tracing interceptor

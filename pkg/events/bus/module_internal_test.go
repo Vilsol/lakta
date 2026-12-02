@@ -51,3 +51,11 @@ func TestValidateConfig_BufferSizeAtLeastOne(t *testing.T) {
 		testza.AssertContains(t, err.Error(), "modules.events.bus.default: buffer_size must be at least 1")
 	}
 }
+
+func TestValidateConfig_RejectsNegativeDeadline(t *testing.T) {
+	t.Parallel()
+
+	err := NewModule(func(c *Config) { c.DefaultDeadline = -1 }).ValidateConfig()
+	testza.AssertNotNil(t, err)
+	testza.AssertContains(t, err.Error(), "modules.events.bus.default: default_deadline must not be negative")
+}

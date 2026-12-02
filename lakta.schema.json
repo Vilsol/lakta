@@ -147,6 +147,15 @@
         "http": {
           "type": "object",
           "properties": {
+            "client": {
+              "type": "object",
+              "patternProperties": {
+                "^[A-Za-z0-9_-]+$": {
+                  "$ref": "#/$defs/http_client"
+                }
+              },
+              "additionalProperties": false
+            },
             "connect": {
               "type": "object",
               "patternProperties": {
@@ -696,6 +705,12 @@
           "type": "integer",
           "description": "The queue capacity for each async subscription",
           "default": 1024
+        },
+        "default_deadline": {
+          "type": "string",
+          "description": "Bounds how long an async handler may run on one event: its context is cancelled after this long. Zero leaves handlers without a deadline",
+          "default": "0s",
+          "pattern": "^([0-9]+(ns|us|µs|ms|s|m|h))+$"
         }
       },
       "additionalProperties": false
@@ -742,6 +757,12 @@
             }
           },
           "additionalProperties": false
+        },
+        "max_deadline": {
+          "type": "string",
+          "description": "Caps every unary call: it runs under the shorter of the caller's deadline and MaxDeadline. Zero means no cap. Streams are not capped",
+          "default": "30s",
+          "pattern": "^([0-9]+(ns|us|µs|ms|s|m|h))+$"
         },
         "target": {
           "type": "string",
@@ -901,6 +922,210 @@
         "component_version": {
           "type": "string",
           "description": "Represents the version of the component"
+        }
+      },
+      "additionalProperties": false
+    },
+    "http_client": {
+      "type": "object",
+      "properties": {
+        "base_url": {
+          "type": "string",
+          "description": "The upstream's base URL, e.g. https://api.example.com/v2. A request whose URL has no host is sent there, its path appended to the base path; a request with a host is sent as it is. Empty means every request carries a full URL"
+        },
+        "max_deadline": {
+          "type": "string",
+          "description": "Caps each attempt, reading the response body included: the deadline is min(caller's remaining, MaxDeadline). Zero means no cap",
+          "default": "30s",
+          "pattern": "^([0-9]+(ns|us|µs|ms|s|m|h))+$"
+        },
+        "native": {
+          "type": "object",
+          "description": "Sets the net/http Transport fields, by the snake_case name of the field: the connection pool, transport timeouts and TLS settings. A key left unset keeps the value of net/http's default transport",
+          "properties": {
+            "disable_compression": {
+              "type": "boolean",
+              "description": "DisableCompression, if true, prevents the Transport from requesting compression with an \"Accept-Encoding: gzip\" request header when the Request contains no existing Accept-Encoding value. If the Transport requests gzip on its own and gets a gzipped response, it's transparently decoded in the Response.Body. However, if the user explicitly requested gzip it is not automatically uncompressed"
+            },
+            "disable_keep_alives": {
+              "type": "boolean",
+              "description": "DisableKeepAlives, if true, disables HTTP keep-alives and will only use the connection to the server for a single HTTP request"
+            },
+            "expect_continue_timeout": {
+              "type": "string",
+              "description": "ExpectContinueTimeout, if non-zero, specifies the amount of time to wait for a server's first response headers after fully writing the request headers if the request has an \"Expect: 100-continue\" header. Zero means no timeout and causes the body to be sent immediately, without waiting for the server to approve. This time does not include the time to send the request header",
+              "pattern": "^([0-9]+(ns|us|µs|ms|s|m|h))+$"
+            },
+            "force_attempt_http2": {
+              "type": "boolean",
+              "description": "Controls whether HTTP/2 is enabled when a non-zero Dial, DialTLS, or DialContext func or TLSClientConfig is provided. By default, use of any those fields conservatively disables HTTP/2. To use a custom dialer or TLS config and still attempt HTTP/2 upgrades, set this to true"
+            },
+            "http2": {
+              "type": "object",
+              "description": "Configures HTTP/2 connections",
+              "properties": {
+                "max_concurrent_streams": {
+                  "type": "integer",
+                  "description": "Optionally specifies the number of concurrent streams that a client may have open at a time. If zero, MaxConcurrentStreams defaults to at least 100"
+                },
+                "max_decoder_header_table_size": {
+                  "type": "integer",
+                  "description": "Optionally specifies an upper limit for the size of the header compression table used for decoding headers sent by the peer. A valid value is less than 4MiB. If zero or invalid, a default value is used"
+                },
+                "max_encoder_header_table_size": {
+                  "type": "integer",
+                  "description": "Optionally specifies an upper limit for the header compression table used for sending headers to the peer. A valid value is less than 4MiB. If zero or invalid, a default value is used"
+                },
+                "max_read_frame_size": {
+                  "type": "integer",
+                  "description": "Optionally specifies the largest frame this endpoint is willing to read. A valid value is between 16KiB and 16MiB, inclusive. If zero or invalid, a default value is used"
+                },
+                "max_receive_buffer_per_connection": {
+                  "type": "integer",
+                  "description": "The maximum size of the flow control window for data received on a connection. A valid value is at least 64KiB and less than 4MiB. If invalid, a default value is used"
+                },
+                "max_receive_buffer_per_stream": {
+                  "type": "integer",
+                  "description": "The maximum size of the flow control window for data received on a stream (request). A valid value is less than 4MiB. If zero or invalid, a default value is used"
+                },
+                "permit_prohibited_cipher_suites": {
+                  "type": "boolean",
+                  "description": "PermitProhibitedCipherSuites, if true, permits the use of cipher suites prohibited by the HTTP/2 spec"
+                },
+                "ping_timeout": {
+                  "type": "string",
+                  "description": "The timeout after which a connection will be closed if a response to a ping is not received. If zero, a default of 15 seconds is used",
+                  "pattern": "^([0-9]+(ns|us|µs|ms|s|m|h))+$"
+                },
+                "send_ping_timeout": {
+                  "type": "string",
+                  "description": "The timeout after which a health check using a ping frame will be carried out if no frame is received on a connection. If zero, no health check is performed",
+                  "pattern": "^([0-9]+(ns|us|µs|ms|s|m|h))+$"
+                },
+                "strict_max_concurrent_requests": {
+                  "type": "boolean",
+                  "description": "Controls whether an HTTP/2 server's concurrency limit should be respected across all connections to that server. If true, new requests sent when a connection's concurrency limit has been exceeded will block until an existing request completes. If false, an additional connection will be opened if all existing connections are at their limit"
+                },
+                "write_byte_timeout": {
+                  "type": "string",
+                  "description": "The timeout after which a connection will be closed if no data can be written to it. The timeout begins when data is available to write, and is extended whenever any bytes are written",
+                  "pattern": "^([0-9]+(ns|us|µs|ms|s|m|h))+$"
+                }
+              },
+              "additionalProperties": false
+            },
+            "idle_conn_timeout": {
+              "type": "string",
+              "description": "The maximum amount of time an idle (keep-alive) connection will remain idle before closing itself. Zero means no limit",
+              "pattern": "^([0-9]+(ns|us|µs|ms|s|m|h))+$"
+            },
+            "max_conns_per_host": {
+              "type": "integer",
+              "description": "Optionally limits the total number of connections per host, including connections in the dialing, active, and idle states. On limit violation, dials will block"
+            },
+            "max_idle_conns": {
+              "type": "integer",
+              "description": "Controls the maximum number of idle (keep-alive) connections across all hosts. Zero means no limit"
+            },
+            "max_idle_conns_per_host": {
+              "type": "integer",
+              "description": "MaxIdleConnsPerHost, if non-zero, controls the maximum idle (keep-alive) connections to keep per-host. If zero, DefaultMaxIdleConnsPerHost is used"
+            },
+            "max_response_header_bytes": {
+              "type": "integer",
+              "description": "Specifies a limit on how many response bytes are allowed in the server's response header"
+            },
+            "read_buffer_size": {
+              "type": "integer",
+              "description": "Specifies the size of the read buffer used when reading from the transport. If zero, a default (currently 4KB) is used"
+            },
+            "response_header_timeout": {
+              "type": "string",
+              "description": "ResponseHeaderTimeout, if non-zero, specifies the amount of time to wait for a server's response headers after fully writing the request (including its body, if any). This time does not include the time to read the response body",
+              "pattern": "^([0-9]+(ns|us|µs|ms|s|m|h))+$"
+            },
+            "tls_client_config": {
+              "type": "object",
+              "description": "Specifies the TLS configuration to use with tls.Client. If nil, the default configuration is used. If non-nil, HTTP/2 support may not be enabled by default",
+              "properties": {
+                "cipher_suites": {
+                  "type": "array",
+                  "description": "A list of enabled TLS 1.0–1.2 cipher suites. The order of the list is ignored. Note that TLS 1.3 ciphersuites are not configurable",
+                  "items": {
+                    "type": "integer"
+                  }
+                },
+                "client_auth": {
+                  "type": "integer",
+                  "description": "Determines the server's policy for TLS Client Authentication. The default is NoClientCert"
+                },
+                "curve_preferences": {
+                  "type": "array",
+                  "description": "Contains a set of supported key exchange mechanisms. The name refers to elliptic curves for legacy reasons, see [CurveID]. The order of the list is ignored, and key exchange mechanisms are chosen from this list using an internal preference order. If empty, the default will be used",
+                  "items": {
+                    "type": "integer"
+                  }
+                },
+                "dynamic_record_sizing_disabled": {
+                  "type": "boolean",
+                  "description": "Disables adaptive sizing of TLS records. When true, the largest possible TLS record size is always used. When false, the size of TLS records may be adjusted in an attempt to improve latency"
+                },
+                "encrypted_client_hello_config_list": {
+                  "type": "array",
+                  "description": "A serialized ECHConfigList. If provided, clients will attempt to connect to servers using Encrypted Client Hello (ECH) using one of the provided ECHConfigs",
+                  "items": {
+                    "type": "integer"
+                  }
+                },
+                "insecure_skip_verify": {
+                  "type": "boolean",
+                  "description": "Controls whether a client verifies the server's certificate chain and host name. If InsecureSkipVerify is true, crypto/tls accepts any certificate presented by the server and any host name in that certificate. In this mode, TLS is susceptible to machine-in-the-middle attacks unless custom verification is used. This should be used only for testing or in combination with VerifyConnection or VerifyPeerCertificate"
+                },
+                "max_version": {
+                  "type": "integer",
+                  "description": "Contains the maximum TLS version that is acceptable"
+                },
+                "min_version": {
+                  "type": "integer",
+                  "description": "Contains the minimum TLS version that is acceptable"
+                },
+                "next_protos": {
+                  "type": "array",
+                  "description": "A list of supported application level protocols, in order of preference. If both peers support ALPN, the selected protocol will be one from this list, and the connection will fail if there is no mutually supported protocol. If NextProtos is empty or the peer doesn't support ALPN, the connection will succeed and ConnectionState.NegotiatedProtocol will be empty",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "prefer_server_cipher_suites": {
+                  "type": "boolean",
+                  "description": "A legacy field and has no effect"
+                },
+                "renegotiation": {
+                  "type": "integer",
+                  "description": "Controls what types of renegotiation are supported. The default, none, is correct for the vast majority of applications"
+                },
+                "server_name": {
+                  "type": "string",
+                  "description": "Used to verify the hostname on the returned certificates unless InsecureSkipVerify is given. It is also included in the client's handshake to support virtual hosting unless it is an IP address"
+                },
+                "session_tickets_disabled": {
+                  "type": "boolean",
+                  "description": "May be set to true to disable session ticket and PSK (resumption) support. Note that on clients, session ticket support is also disabled if ClientSessionCache is nil"
+                }
+              },
+              "additionalProperties": false
+            },
+            "tls_handshake_timeout": {
+              "type": "string",
+              "description": "Specifies the maximum amount of time to wait for a TLS handshake. Zero means no timeout",
+              "pattern": "^([0-9]+(ns|us|µs|ms|s|m|h))+$"
+            },
+            "write_buffer_size": {
+              "type": "integer",
+              "description": "Specifies the size of the write buffer used when writing to the transport. If zero, a default (currently 4KB) is used"
+            }
+          },
+          "additionalProperties": false
         }
       },
       "additionalProperties": false
@@ -1108,7 +1333,7 @@
         },
         "max_deadline": {
           "type": "string",
-          "description": "Caps every call: the deadline is min(inbound remaining, MaxDeadline). Zero means no cap",
+          "description": "Caps every call: the deadline is min(inbound remaining, MaxDeadline). Zero means no cap. Applied by the deadline slot, inside the resilience slot, so it bounds each attempt of a retried call",
           "default": "30s",
           "pattern": "^([0-9]+(ns|us|µs|ms|s|m|h))+$"
         },
@@ -1914,6 +2139,12 @@
     "workers_pool": {
       "type": "object",
       "properties": {
+        "default_deadline": {
+          "type": "string",
+          "description": "Bounds how long a task may run: its context is cancelled after this long. Zero leaves tasks without a deadline",
+          "default": "0s",
+          "pattern": "^([0-9]+(ns|us|µs|ms|s|m|h))+$"
+        },
         "pools": {
           "type": "object",
           "description": "Defines the named pools this module manages. Prefer snake_case pool names; hyphens cannot be overridden via environment variables",
@@ -1940,6 +2171,12 @@
     "workers_scheduler": {
       "type": "object",
       "properties": {
+        "default_deadline": {
+          "type": "string",
+          "description": "Bounds how long a job run may take: its context is cancelled after this long. Zero leaves runs without a deadline",
+          "default": "0s",
+          "pattern": "^([0-9]+(ns|us|µs|ms|s|m|h))+$"
+        },
         "jobs": {
           "type": "object",
           "description": "Holds config-declared job overlays. Prefer snake_case names; hyphens cannot be overridden via environment variables. Applied on config reload without a restart",

@@ -9,7 +9,6 @@ import (
 	"github.com/Vilsol/lakta/pkg/lakta"
 	"github.com/knadh/koanf/providers/confmap"
 	"github.com/knadh/koanf/v2"
-	oteltrace "go.opentelemetry.io/otel/trace"
 )
 
 const (
@@ -45,10 +44,11 @@ func TestValidateConfig_RejectsBadValues(t *testing.T) {
 		value any
 		want  string
 	}{
-		"unknown overlap":  {".jobs.report.overlap", "sometimes", modulePath + ".jobs.report.overlap must be one of skip, queue, allow"},
-		"negative jitter":  {".jobs.report.jitter", "-1s", modulePath + ".jobs.report: jitter must not be negative"},
-		"job timezone":     {".jobs.report.timezone", "Mars/Olympus", modulePath + ".jobs.report: invalid timezone"},
-		"default timezone": {".timezone", "Mars/Olympus", modulePath + ": invalid timezone"},
+		"unknown overlap":   {".jobs.report.overlap", "sometimes", modulePath + ".jobs.report.overlap must be one of skip, queue, allow"},
+		"negative jitter":   {".jobs.report.jitter", "-1s", modulePath + ".jobs.report: jitter must not be negative"},
+		"job timezone":      {".jobs.report.timezone", "Mars/Olympus", modulePath + ".jobs.report: invalid timezone"},
+		"default timezone":  {".timezone", "Mars/Olympus", modulePath + ": invalid timezone"},
+		"negative deadline": {".default_deadline", "-1s", modulePath + ": default_deadline must not be negative"},
 	}
 
 	for name, tt := range tests {
@@ -154,8 +154,7 @@ func TestOnReload_KeepsSettingsMadeInCode(t *testing.T) {
 
 	m := NewModule(func(c *Config) { c.Timezone = zone })
 
-	_, err := m.Init(context.Background(), lakta.Optional[oteltrace.TracerProvider]{})
-	testza.AssertNoError(t, err)
+	testza.AssertNoError(t, lakta.InitModule(lakta.NewContext(context.Background()), m))
 	t.Cleanup(func() { _ = m.Shutdown(context.Background()) })
 
 	// A reload whose config says nothing about the timezone must not reset it.

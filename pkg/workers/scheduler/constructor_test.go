@@ -92,7 +92,10 @@ func TestWithJob_LegacySignatureNeedsNothingFromDI(t *testing.T) {
 		return nil
 	}))
 
-	testza.AssertEqual(t, 0, len(m.Constructors()))
+	// Only the pipeline's built-ins are left, and none of them needs anything.
+	for _, constructor := range m.Constructors() {
+		testza.AssertEqual(t, 0, len(constructor.Dependencies()), constructor.Name())
+	}
 	testza.AssertNoError(t, lakta.NewRuntime(m).Validate())
 
 	testza.AssertNoError(t, initScheduler(t, testkit.NewHarness(t), m).RunNow("j"))

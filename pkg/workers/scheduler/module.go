@@ -14,12 +14,7 @@ import (
 	"github.com/go-co-op/gocron/v2" // verified v2.21.2
 	"github.com/knadh/koanf/v2"
 	"github.com/samber/oops"
-	oteltrace "go.opentelemetry.io/otel/trace"
-	nooptrace "go.opentelemetry.io/otel/trace/noop"
 )
-
-// tracerName identifies this module's tracer.
-const tracerName = "github.com/Vilsol/lakta/pkg/workers/scheduler"
 
 // Module wires a [Scheduler] into DI as an AsyncModule.
 type Module struct {
@@ -37,14 +32,18 @@ func NewModule(options ...Option) *Module {
 	return m
 }
 
-// Init builds the gocron scheduler, registers every merged job, and provides
-// the [Scheduler] to the injector so app modules can Register more jobs during
-// their own Init (topo-sort guarantees scheduler inits first when declared a dep).
-// The otel module always provides a TracerProvider (noop when disabled); the
-// tracer falls back to noop when otel is absent entirely.
-func (m *Module) Init(ctx context.Context, tp lakta.Optional[oteltrace.TracerProvider]) (*Scheduler, error) {
+// Init builds the task pipeline and the gocron scheduler, registers every
+// merged job, and provides the [Scheduler] to the injector so app modules can
+// Register more jobs during their own Init (topo-sort guarantees scheduler
+// inits first when declared a dep).
+func (m *Module) Init(ctx context.Context) (*Scheduler, error) {
 	if err := m.config.checkJobHandlers(); err != nil {
 		return nil, err
+	}
+
+	runner, err := lakta.BuildTaskRunner(ctx, m.config.Slots, &m.config)
+	if err != nil {
+		return nil, oops.Wrapf(err, "failed to build scheduler task pipeline")
 	}
 
 	loc, err := time.LoadLocation(m.config.Timezone)
@@ -57,14 +56,9 @@ func (m *Module) Init(ctx context.Context, tp lakta.Optional[oteltrace.TracerPro
 		return nil, oops.Wrapf(err, "failed to create scheduler")
 	}
 
-	var provider oteltrace.TracerProvider = nooptrace.NewTracerProvider()
-	if p, ok := tp.Get(); ok {
-		provider = p
-	}
-
 	m.sched = &Scheduler{
 		cron:     cron,
-		tracer:   provider.Tracer(tracerName),
+		runner:   runner,
 		instance: m.Name(),
 		defTZ:    m.config.Timezone,
 		runCtx:   context.WithoutCancel(ctx),
@@ -102,14 +96,15 @@ func (m *Module) StartAsync(_ context.Context) error {
 	return nil
 }
 
-// Constructors returns the WithJob handlers that take DI dependencies, in job-name order.
+// Constructors returns the WithJob handlers that take DI dependencies, in
+// job-name order, and the pipeline's slot constructors.
 func (m *Module) Constructors() []lakta.Constructor {
 	constructors := make([]lakta.Constructor, 0, len(m.config.jobBinders))
 	for _, name := range slices.Sorted(maps.Keys(m.config.jobBinders)) {
 		constructors = append(constructors, m.config.jobBinders[name])
 	}
 
-	return constructors
+	return append(constructors, m.config.Slots.Constructors()...)
 }
 
 // Shutdown stops gocron (blocks until in-flight jobs finish) raced against ctx,

@@ -111,24 +111,109 @@ modules:
 
 `time` must be at least `10s` (gRPC raises anything shorter to that) and `timeout` must be positive. The server disconnects a client that pings more often than its `min_time` allows, or that pings without an RPC in flight when the server does not permit it.
 
-## Interceptors and dial options
+## Client pipeline
 
-A client has no slot pipeline. Its interceptors run in the order they are given, the first one outermost, and the module always installs the otelgrpc client stats handler.
+Every call runs through the client's slots: named positions in a fixed outer to inner order, the same on every client module and independent of the order the options are written in. It is the outbound counterpart of the [request pipeline](/lakta/core-concepts/pipeline/); the slot names are `lakta.ClientSlot` constants in `pkg/lakta`.
 
-```go compile imports="github.com/Vilsol/lakta/pkg/grpc/client,github.com/Vilsol/lakta/pkg/resilience/grpc,google.golang.org/grpc"
+| Slot | Default on the gRPC client |
+|---|---|
+| `lakta.ClientSlotTelemetry` | The otelgrpc client stats handler (traces and metrics) |
+| `lakta.ClientSlotRequestID` | Forwards the request ID as `x-request-id` metadata |
+| `lakta.ClientSlotErrorMapping` | Empty |
+| `lakta.ClientSlotResilience` | Empty |
+| `lakta.ClientSlotDeadline` | Caps unary calls at `max_deadline` |
+| `lakta.ClientSlotAuth` | Empty |
+| `lakta.ClientSlotUser` | Empty; the innermost position |
+
+Resilience is outside deadline and auth, so every attempt of a retried call gets its own deadline and fresh credentials.
+
+| Option | Effect |
+|---|---|
+| `WithSlot(slot, v)` | Append `v` to the slot, after its default and anything appended before |
+| `ReplaceSlot(slot, vs...)` | Discard the slot's default and everything appended so far, and use `vs` instead; with no values the slot is empty |
+| `WithRequiredSlots(slots...)` | Fail `Init`, naming the slot, when a listed slot ends up empty |
+
+```go compile imports="github.com/Vilsol/lakta/pkg/grpc/client,github.com/Vilsol/lakta/pkg/lakta,github.com/Vilsol/lakta/pkg/resilience/grpc"
 grpcclient.NewModule(
     grpcclient.WithName("data"),
-    grpcclient.WithUnaryInterceptor(resgrpc.NewUnaryClientInterceptor("upstream")),
+    // Retry through the "upstream" policy; each attempt is capped by max_deadline.
+    grpcclient.WithSlot(lakta.ClientSlotResilience, resgrpc.NewClient("upstream")),
+    // A service outside your control should not see internal request IDs.
+    grpcclient.ReplaceSlot(lakta.ClientSlotRequestID),
+    grpcclient.WithRequiredSlots(lakta.ClientSlotResilience),
+)
+```
+
+### What a slot accepts
+
+`v` is native to grpc-go, or a constructor of something that is:
+
+- a `grpcclient.Interceptors` pair, the unary and stream halves of one concern (any struct with the same two fields converts; a nil half leaves that kind of call alone),
+- a `grpc.UnaryClientInterceptor` or a `grpc.StreamClientInterceptor` alone,
+- for `lakta.ClientSlotTelemetry`, a `stats.Handler`,
+- a function returning one of those, optionally followed by an `error`. Its parameters, besides an optional `context.Context`, are resolved from DI at `Init` and become dependencies of the module, so the module providing them may be listed anywhere. A constructor that returns nil adds nothing.
+
+Anything else panics at the call site, before anything starts.
+
+```go compile=decl
+import (
+    "context"
+
+    "google.golang.org/grpc"
+    "google.golang.org/grpc/metadata"
+
+    grpcclient "github.com/Vilsol/lakta/pkg/grpc/client"
+    "github.com/Vilsol/lakta/pkg/lakta"
+)
+
+type Tokens struct{ current func() string }
+
+// forwardToken has a *Tokens parameter, so the client module depends on whatever provides it.
+func forwardToken(tokens *Tokens) grpc.UnaryClientInterceptor {
+    return func(ctx context.Context, method string, req, reply any, cc *grpc.ClientConn, invoker grpc.UnaryInvoker, opts ...grpc.CallOption) error {
+        ctx = metadata.AppendToOutgoingContext(ctx, "authorization", "Bearer "+tokens.current())
+        return invoker(ctx, method, req, reply, cc, opts...)
+    }
+}
+
+func newDataClient() *grpcclient.Module {
+    return grpcclient.NewModule(
+        grpcclient.WithName("data"),
+        grpcclient.WithSlot(lakta.ClientSlotAuth, forwardToken),
+    )
+}
+```
+
+`WithUnaryInterceptor` and `WithStreamInterceptor` are shorthands that append to `lakta.ClientSlotUser`.
+
+### Telemetry
+
+grpc-go calls a `stats.Handler` from the transport, inside every interceptor. The default otelgrpc handler therefore records one span per attempt: a call retried by the resilience slot shows up as several client spans under the caller's span.
+
+### Request ID
+
+A call made while serving a request carries that request's ID (`lakta.RequestID(ctx)`) as `x-request-id` metadata, on unary and streaming calls, replacing one the caller put there, so a lakta server downstream logs the same ID. A context without a request ID sends nothing. `grpcclient.ReplaceSlot(lakta.ClientSlotRequestID)` turns it off.
+
+### Deadline
+
+`max_deadline` (default `30s`) caps every unary call: the call runs under the shorter of the caller's deadline and `max_deadline`, and a call without a deadline gets `max_deadline`. Because the slot is inside resilience, the cap bounds each attempt, not the retried call as a whole; bound the whole call with the caller's context or a `timeout` in the policy. `max_deadline: 0` removes the cap. Streaming calls are never capped: they are long-lived by design and bounded by the caller.
+
+### Errors
+
+The error mapping slot is empty: a call returns the downstream's gRPC status as it is. Returned bare from a gRPC handler, that status becomes the handler's own response, so a downstream `NOT_FOUND` reads as this service's `NOT_FOUND`. Wrap or translate downstream errors before returning them, or put an interceptor that does so in `lakta.ClientSlotErrorMapping`.
+
+## Dial options
+
+`WithDialOptions` passes `grpc.DialOption` values to `grpc.NewClient` after the module's own. It is the escape hatch for what the module does not model, such as a service config or default call options. Interceptors given this way run inside every slot.
+
+```go compile imports="github.com/Vilsol/lakta/pkg/grpc/client,google.golang.org/grpc"
+grpcclient.NewModule(
+    grpcclient.WithName("data"),
     grpcclient.WithDialOptions(grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(8<<20))),
 )
 ```
 
-- `WithUnaryInterceptor` and `WithStreamInterceptor` take a `grpc.UnaryClientInterceptor` or a `grpc.StreamClientInterceptor`, or a constructor returning one (optionally with an `error`). A constructor's parameters are resolved from DI at `Init` and become dependencies of the module, so the module providing them may be listed anywhere. `resgrpc.NewUnaryClientInterceptor` is such a constructor: it runs calls through a named [resilience policy](/lakta/modules/resilience/#grpc).
-- `WithDialOptions` passes `grpc.DialOption` values to `grpc.NewClient` after the module's own. It is the escape hatch for what the module does not model, such as a service config or default call options. The module has no [`native` block](/lakta/core-concepts/configuration/#the-native-block): grpc-go is configured through `grpc.DialOption` functions, not a struct, so there are no fields for configuration to name.
-
-## Request ID propagation
-
-A call made while serving a request carries that request's ID (`lakta.RequestID(ctx)`) as `x-request-id` metadata, on unary and streaming calls, so a lakta server downstream logs the same ID. A context without a request ID sends nothing. This is on by default. `grpcclient.WithRequestIDPropagation(false)` turns it off, for example for a service outside your control that should not see internal IDs.
+The module has no [`native` block](/lakta/core-concepts/configuration/#the-native-block): grpc-go is configured through `grpc.DialOption` functions, not a struct, so there are no fields for configuration to name.
 
 ## Configuration Reference
 

@@ -86,6 +86,7 @@ export default defineConfig({
 						{ label: 'Connect-RPC', slug: 'modules/connect' },
 						{ label: 'gRPC Server', slug: 'modules/grpc-server' },
 						{ label: 'gRPC Client', slug: 'modules/grpc-client' },
+						{ label: 'HTTP Client', slug: 'modules/http-client' },
 						{ label: 'Database (pgx)', slug: 'modules/database' },
 						{ label: 'Health Checks', slug: 'modules/health' },
 						{ label: 'Management Server', slug: 'modules/management' },

@@ -15,6 +15,7 @@ import (
 	pkg_grpc_client "github.com/Vilsol/lakta/pkg/grpc/client"
 	pkg_grpc_server "github.com/Vilsol/lakta/pkg/grpc/server"
 	pkg_health "github.com/Vilsol/lakta/pkg/health"
+	pkg_http_client "github.com/Vilsol/lakta/pkg/http/client"
 	pkg_http_connect "github.com/Vilsol/lakta/pkg/http/connect"
 	pkg_http_connect_client "github.com/Vilsol/lakta/pkg/http/connect/client"
 	pkg_http_fiber "github.com/Vilsol/lakta/pkg/http/fiber"
@@ -39,6 +40,7 @@ var defaultEntries = []reflectcfg.Entry{
 	reflectcfg.FromModule(pkg_grpc_client.NewModule(), pkg_grpc_client.NewDefaultConfig()),
 	reflectcfg.FromModule(pkg_grpc_server.NewModule(), pkg_grpc_server.NewDefaultConfig()),
 	reflectcfg.FromModule(pkg_health.NewModule(), pkg_health.NewDefaultConfig()),
+	reflectcfg.FromModule(pkg_http_client.NewModule(), pkg_http_client.NewDefaultConfig()),
 	reflectcfg.FromModule(pkg_http_connect.NewModule(), pkg_http_connect.NewDefaultConfig()),
 	reflectcfg.FromModule(pkg_http_connect_client.NewModule(), pkg_http_connect_client.NewDefaultConfig()),
 	reflectcfg.FromModule(pkg_http_fiber.NewModule(), pkg_http_fiber.NewDefaultConfig()),

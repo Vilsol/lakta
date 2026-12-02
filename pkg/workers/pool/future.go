@@ -1,10 +1,10 @@
 package pool
 
 import (
+	"cmp"
 	"context"
 
 	"github.com/samber/oops"
-	"github.com/sourcegraph/conc/panics"
 )
 
 // Future holds the eventual result of a task submitted via [SubmitResult].
@@ -17,27 +17,32 @@ type Future[T any] struct {
 // SubmitResult enqueues a task whose result the caller awaits via the
 // returned Future. Unlike Submit, the task keeps the submitter's live
 // context: cancellation propagates, and a task still queued when ctx is
-// cancelled is skipped. Panics surface as errors from Get.
+// cancelled is skipped. The task's error or panic passes through the pool's
+// pipeline like any other task's, so middleware sees the real outcome and the
+// boundary logs it, and Get returns what came out of the pipeline.
 func SubmitResult[T any](ctx context.Context, p *Pool, fn func(ctx context.Context) (T, error)) (*Future[T], error) {
 	f := &Future[T]{done: make(chan struct{})}
+	ran := false
 
 	err := p.enqueue(ctx, task{
 		ctx: ctx,
-		// Errors and panics are delivered through the future, so the task
-		// itself never returns an error for the pool to log.
 		run: func(taskCtx context.Context) error {
-			defer close(f.done)
+			ran = true
 			if err := taskCtx.Err(); err != nil {
-				f.err = oops.Wrapf(err, "task cancelled before execution")
-				return nil
+				return oops.Wrapf(err, "task cancelled before execution")
 			}
-			recovered := panics.Try(func() {
-				f.val, f.err = fn(taskCtx)
-			})
-			if recovered != nil {
-				f.err = oops.Errorf("task panicked: %s", recovered.String())
+
+			var err error
+			f.val, err = fn(taskCtx)
+
+			return err
+		},
+		done: func(err error) {
+			f.err = err
+			if !ran {
+				f.err = oops.Wrapf(cmp.Or(err, ErrTaskNotRun), "task refused by the pool's pipeline")
 			}
-			return nil
+			close(f.done)
 		},
 	})
 	if err != nil {

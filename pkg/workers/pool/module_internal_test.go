@@ -79,3 +79,11 @@ func TestPoolConfig_WithDefaults(t *testing.T) {
 	testza.AssertNoError(t, m.ValidateConfig())
 	testza.AssertEqual(t, 0, *m.config.Pools["emails"].WithDefaults().QueueSize)
 }
+
+func TestValidateConfig_RejectsNegativeDeadline(t *testing.T) {
+	t.Parallel()
+
+	err := NewModule(func(c *Config) { c.DefaultDeadline = -1 }).ValidateConfig()
+	testza.AssertNotNil(t, err)
+	testza.AssertContains(t, err.Error(), "modules.workers.pool.default: default_deadline must not be negative")
+}

@@ -49,6 +49,19 @@ type Config struct {
 	// Temporal worker, called in order with their dependencies resolved from DI.
 	Registrars []lakta.Constructor `code_only:"WithRegistrar" koanf:"-"`
 
+	// Slots is the pipeline every activity runs through: the built-in defaults
+	// plus whatever WithSlot and ReplaceSlot put there. Workflows do not run
+	// through it.
+	Slots lakta.Slots `code_only:"WithSlot" koanf:"-"`
+
+	// WorkerInterceptors are native Temporal worker interceptors, installed in
+	// the order given inside the activity pipeline.
+	WorkerInterceptors []lakta.Constructor `code_only:"WithWorkerInterceptor" koanf:"-"`
+
+	// ClientInterceptors are native Temporal client interceptors, installed in
+	// the order given inside the tracing interceptor.
+	ClientInterceptors []lakta.Constructor `code_only:"WithClientInterceptor" koanf:"-"`
+
 	// Enabled turns the worker on. When false no worker runs and Start just
 	// waits for shutdown; the lazy client is still registered so dependents
 	// start, and it connects only if something uses it.
@@ -80,6 +93,7 @@ func NewDefaultConfig() Config {
 		Name:       config.DefaultInstanceName,
 		Target:     "localhost:7233",
 		Registrars: make([]lakta.Constructor, 0),
+		Slots:      defaultSlots(),
 		Namespace:  "default",
 		Enabled:    true,
 
@@ -164,6 +178,7 @@ func (c *Config) ClientOptions(logger log.Logger, interceptors []interceptor.Cli
 	opts.Namespace = c.Namespace
 	opts.Logger = logger
 	opts.Interceptors = interceptors
+	opts.ContextPropagators = append(opts.ContextPropagators, requestIDPropagator{})
 	opts.ConnectionOptions.DialOptions = c.DialOptions()
 
 	return opts
@@ -211,4 +226,31 @@ func WithRegistrar(registrar any) Option {
 	}
 
 	return func(m *Config) { m.Registrars = append(m.Registrars, c) }
+}
+
+// WithWorkerInterceptor adds a native Temporal worker interceptor (code-only).
+// v is an interceptor.WorkerInterceptor or a constructor of one, whose
+// parameters are resolved from DI at Init. Interceptors run in the order given,
+// inside the activity pipeline. This is the way to intercept workflows, which
+// the pipeline (WithSlot) leaves alone.
+//
+// It panics if v is neither.
+func WithWorkerInterceptor(v any) Option {
+	constructor := lakta.ConstructorFor[interceptor.WorkerInterceptor]("temporal.WithWorkerInterceptor", v)
+	return func(m *Config) { m.WorkerInterceptors = append(m.WorkerInterceptors, constructor) }
+}
+
+// WithClientInterceptor adds a native Temporal client interceptor (code-only).
+// v is an interceptor.ClientInterceptor or a constructor of one, whose
+// parameters are resolved from DI at Init. Interceptors run in the order given,
+// inside the tracing interceptor.
+//
+// The SDK also installs on the worker, outside the activity pipeline, a client
+// interceptor that implements interceptor.WorkerInterceptor too: give such an
+// interceptor here only, not to WithWorkerInterceptor as well.
+//
+// It panics if v is neither.
+func WithClientInterceptor(v any) Option {
+	constructor := lakta.ConstructorFor[interceptor.ClientInterceptor]("temporal.WithClientInterceptor", v)
+	return func(m *Config) { m.ClientInterceptors = append(m.ClientInterceptors, constructor) }
 }

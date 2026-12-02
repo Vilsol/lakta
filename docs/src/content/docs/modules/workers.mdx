@@ -31,7 +31,7 @@ lakta.NewRuntime(
 
 ### Submitting tasks
 
-Take the `*pool.Registry` as a constructor parameter and look up a pool by name. `Submit` enqueues a fire-and-forget task: its context is detached from the submitter's cancellation but keeps its values, errors are logged, and panics are recovered.
+Take the `*pool.Registry` as a constructor parameter and look up a pool by name. `Submit` enqueues a fire-and-forget task: its context is detached from the submitter's cancellation but keeps its values. The task runs through the [task pipeline](#task-pipeline), which by default logs its error and recovers its panic.
 
 ```go compile=skip
 type Notifier struct {
@@ -53,7 +53,7 @@ func (n *Notifier) Send(ctx context.Context, msg Message) error {
 
 Register the constructor with `lakta.Provide(NewNotifier)`.
 
-To await a result, use the generic `SubmitResult`, which returns a `*Future[T]`. Unlike `Submit`, the task keeps the submitter's live context, so cancellation propagates and a still-queued task is skipped once ctx is cancelled.
+To await a result, use the generic `SubmitResult`, which returns a `*Future[T]`. Unlike `Submit`, the task keeps the submitter's live context, so cancellation propagates and a still-queued task is skipped once ctx is cancelled. Its error or panic passes through the pool's [pipeline](#task-pipeline) like any other task's, so middleware sees the real outcome and the failure is logged, and `Get` returns it. If a middleware ends the task without running it, `Get` returns that middleware's error, or `pool.ErrTaskNotRun` when it returned none.
 
 ```go compile=skip
 future, err := pool.SubmitResult(ctx, p, func(ctx context.Context) (Report, error) {
@@ -63,6 +63,8 @@ report, err := future.Get(ctx) // blocks until done or ctx is cancelled
 ```
 
 On shutdown the module drains every pool; `Submit` returns `pool.ErrPoolClosed` afterwards.
+
+A pool built directly with `pool.New`, outside the module, runs its tasks through `lakta.DefaultTaskRunner()`: request ID, failure log and panic recovery.
 
 ### Configuration Reference
 
@@ -109,7 +111,7 @@ A reloaded config that is invalid, or that has a `jobs` entry without a handler,
 
 Jobs added at runtime with `Scheduler.Register` are not described by config, so a reload neither changes nor removes them. For the same reason they cannot be overridden under `jobs`.
 
-The scheduler-wide `timezone` is not reloadable; a change to it takes effect after a restart.
+The scheduler-wide `timezone` and `default_deadline` are not reloadable; a change to either takes effect after a restart.
 
 ### Overlap policy
 
@@ -130,7 +132,7 @@ next, _ := sched.NextRun("cleanup")  // next scheduled fire
 jobs := sched.Jobs()                 // []JobInfo snapshot, sorted by name
 ```
 
-Each run is wrapped with optional jitter, an OpenTelemetry span, panic recovery, and structured logging. The span is named `scheduler.job` and carries `job.name` and `lakta.instance` (`lakta.InstanceAttribute`, the module's instance name). On shutdown the scheduler blocks until in-flight jobs finish, bounded by the shutdown timeout.
+Each run sleeps its jitter, if any, and then goes through the [task pipeline](#task-pipeline), which traces it, logs it and recovers its panic. Jobs registered at runtime with `Scheduler.Register` go through the same pipeline. On shutdown the scheduler blocks until in-flight jobs finish, bounded by the shutdown timeout.
 
 ### Configuration Reference
 
@@ -139,3 +141,50 @@ Each run is wrapped with optional jitter, an OpenTelemetry span, panic recovery,
 #### Code-only options
 
 <ModuleCodeOnly category="workers" type="scheduler" />
+
+## Task pipeline
+
+Every pool task and every job run goes through a pipeline of slots, the model the server transports use for requests: see [Pipeline](/lakta/core-concepts/pipeline/) for the slots and their order. An entry is a `lakta.TaskMiddleware`, and one middleware works in the pool, the scheduler and the [event bus](/lakta/modules/events/#delivery-pipeline). It receives a `lakta.Task` naming the work: `Kind` is `pool` or `job`, `Name` is the pool or the job, `Instance` is the module's instance name.
+
+What each slot holds by default; the slots not listed are empty:
+
+| Slot | Worker pool | Scheduler |
+|---|---|---|
+| `lakta.SlotTelemetry` | Empty | A `scheduler.job` span per run, carrying `job.name` and `lakta.instance` (`lakta.InstanceAttribute`), with error status when the run fails or panics. Empty when nothing provides a `TracerProvider` |
+| `lakta.SlotRequestID` | Keeps the submitter's request ID, so the task's log lines join that request's; generates one when there is none | A new request ID per run |
+| `lakta.SlotAccessLog` | Empty | Logs `finished task` per run with `kind`, `task`, `code` (`ok` or `error`) and `duration_ms` |
+| `lakta.SlotErrorBoundary` | Logs `task failed` with the error, or `task panicked` with the panic and its stack, each with `kind` and `task` | The same |
+| `lakta.SlotRecovery` | Turns a panic into an error for the boundary | The same |
+| `lakta.SlotDeadline` | Cancels the task's context after `default_deadline`; empty when that is zero, the default | The same, per run |
+
+The pool leaves telemetry and the access log empty because its tasks are high-volume and already carry the submitter's trace and logger. A job's jitter is slept before the pipeline, so it counts towards neither the span, the logged duration nor the deadline.
+
+Both modules take the same three options, and the slot order never depends on the order they are written in:
+
+- `WithSlot(slot, v)` appends an entry after the slot's default and earlier entries.
+- `ReplaceSlot(slot, vs...)` discards the default and earlier entries; with no values the slot is left empty.
+- `WithRequiredSlots(slots...)` fails `Init` when one of the slots ends up empty.
+
+`v` is a `lakta.TaskMiddleware`, or a constructor returning one whose parameters are resolved from DI at `Init`:
+
+```go compile=skip
+func Audit(log *AuditLog) lakta.TaskMiddleware {
+    return func(ctx context.Context, task lakta.Task, next func(context.Context) error) error {
+        err := next(ctx)
+        log.Record(ctx, task.Kind, task.Name, err)
+        return err
+    }
+}
+
+lakta.NewRuntime(
+    lakta.Provide(NewAuditLog),
+    pool.NewModule(pool.WithSlot(lakta.SlotUser, Audit)),
+    scheduler.NewModule(
+        scheduler.WithJob("cleanup", "@every 1h", cleanup),
+        scheduler.WithSlot(lakta.SlotUser, Audit),
+        scheduler.ReplaceSlot(lakta.SlotAccessLog), // no log line per finished run
+    ),
+)
+```
+
+The error that comes out of the pipeline is dropped: the boundary has logged it, and neither a submitted task nor a job run has a caller to return it to.

@@ -69,7 +69,7 @@ func build[T any](t *testing.T, constructor any) (T, error) { //nolint:ireturn /
 	return built, nil
 }
 
-func TestNewUnaryClientInterceptor_RetriesFailedCalls(t *testing.T) {
+func TestNewClient_RetriesFailedCalls(t *testing.T) {
 	t.Parallel()
 	reg := newRegistry(t, policy.WithPolicy(policyUpstream,
 		retrypolicy.NewBuilder[any]().WithMaxAttempts(2).Build(),
@@ -82,7 +82,7 @@ func TestNewUnaryClientInterceptor_RetriesFailedCalls(t *testing.T) {
 	go func() { _ = server.Serve(lis) }()
 	t.Cleanup(server.Stop)
 
-	interceptor, err := build[grpc.UnaryClientInterceptor](t, resgrpc.NewUnaryClientInterceptor(policyUpstream, resgrpc.WithRegistry(reg)))
+	interceptor, err := build[grpc.UnaryClientInterceptor](t, resgrpc.NewClient(policyUpstream, resgrpc.WithRegistry(reg)))
 	testza.AssertNoError(t, err)
 
 	conn, err := grpc.NewClient("passthrough:///bufnet",
@@ -108,7 +108,7 @@ func TestConstructors_UnknownPolicyErrors(t *testing.T) {
 	testza.AssertNotNil(t, err)
 	testza.AssertContains(t, err.Error(), policyMissing)
 
-	_, err = build[grpc.UnaryClientInterceptor](t, resgrpc.NewUnaryClientInterceptor(policyMissing, reg))
+	_, err = build[grpc.UnaryClientInterceptor](t, resgrpc.NewClient(policyMissing, reg))
 	testza.AssertNotNil(t, err)
 
 	_, err = build[tap.ServerInHandle](t, resgrpc.NewServerInHandle(policyMissing, reg))
@@ -125,7 +125,7 @@ func TestConstructors_DependOnTheRegistryUnlessGiven(t *testing.T) {
 
 	testza.AssertEqual(t, registry, lakta.ConstructorFor[resgrpc.Interceptors]("test", resgrpc.New(policyAPI)).Dependencies())
 	testza.AssertEqual(t, registry,
-		lakta.ConstructorFor[grpc.UnaryClientInterceptor]("test", resgrpc.NewUnaryClientInterceptor(policyAPI)).Dependencies())
+		lakta.ConstructorFor[grpc.UnaryClientInterceptor]("test", resgrpc.NewClient(policyAPI)).Dependencies())
 	testza.AssertEqual(t, registry, lakta.ConstructorFor[tap.ServerInHandle]("test", resgrpc.NewServerInHandle(policyAPI)).Dependencies())
 
 	given := resgrpc.New(policyAPI, resgrpc.WithRegistry(newRegistry(t)))

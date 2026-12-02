@@ -65,7 +65,7 @@ unsubscribe := bus.Subscribe(b, func(ctx context.Context, event OrderPlaced) err
 defer unsubscribe()
 ```
 
-Use `SubscribeAsync` to run the handler on a dedicated goroutine fed by a bounded FIFO queue. Handler errors are logged rather than returned to publishers. The handler context is detached from the publisher's cancellation but keeps its values (trace IDs, logger, injector):
+Use `SubscribeAsync` to run the handler on a dedicated goroutine fed by a bounded FIFO queue. Each delivery goes through the [delivery pipeline](#delivery-pipeline), which by default logs the handler's error and recovers its panic; neither reaches the publisher. The handler context is detached from the publisher's cancellation but keeps its values (trace IDs, logger, injector):
 
 ```go compile=skip
 unsubscribe := bus.SubscribeAsync(b, func(ctx context.Context, event OrderPlaced) error {
@@ -75,6 +75,48 @@ defer unsubscribe()
 ```
 
 Each async subscription's queue holds `buffer_size` events; it must be at least 1. When an async subscriber's queue is full, `Publish` blocks until space frees up or the context is done. Unsubscribing an async handler drains its already-queued events first.
+
+## Delivery pipeline
+
+Every delivery to a `SubscribeAsync` handler goes through a pipeline of slots, the model the server transports use for requests: see [Pipeline](/lakta/core-concepts/pipeline/) for the slots and their order. An entry is a `lakta.TaskMiddleware`, and one middleware works in the bus, the worker pool and the scheduler ([workers](/lakta/modules/workers/#task-pipeline)). It receives a `lakta.Task` naming the work: `Kind` is `event`, `Name` is the event's Go type (`orders.OrderPlaced`), `Instance` is the module's instance name.
+
+Handlers registered with `Subscribe` stay outside it. They run inside `Publish`, return their error to the publisher, and are covered by whatever pipeline the publisher is in: a request's or a job's.
+
+What each slot holds by default; the slots not listed are empty:
+
+| Slot | Default |
+|---|---|
+| `lakta.SlotRequestID` | Keeps the publisher's request ID, so the handler's log lines join that request's; generates one when there is none |
+| `lakta.SlotErrorBoundary` | Logs `task failed` with the error, or `task panicked` with the panic and its stack, each with `kind` and `task` |
+| `lakta.SlotRecovery` | Turns a panic into an error for the boundary |
+| `lakta.SlotDeadline` | Cancels the handler's context after `default_deadline`; empty when that is zero, the default |
+
+Telemetry and the access log are empty because deliveries are high-volume and already carry the publisher's trace and logger.
+
+Three options change the pipeline, and the slot order never depends on the order they are written in:
+
+- `bus.WithSlot(slot, v)` appends an entry after the slot's default and earlier entries.
+- `bus.ReplaceSlot(slot, vs...)` discards the default and earlier entries; with no values the slot is left empty.
+- `bus.WithRequiredSlots(slots...)` fails `Init` when one of the slots ends up empty.
+
+`v` is a `lakta.TaskMiddleware`, or a constructor returning one whose parameters are resolved from DI at `Init`:
+
+```go compile=skip
+func Audit(log *AuditLog) lakta.TaskMiddleware {
+    return func(ctx context.Context, task lakta.Task, next func(context.Context) error) error {
+        err := next(ctx)
+        log.Record(ctx, task.Kind, task.Name, err)
+        return err
+    }
+}
+
+lakta.NewRuntime(
+    lakta.Provide(NewAuditLog),
+    bus.NewModule(bus.WithSlot(lakta.SlotUser, Audit)),
+)
+```
+
+A bus built directly with `bus.NewBus`, outside the module, runs its async deliveries through `lakta.DefaultTaskRunner()`: request ID, failure log and panic recovery.
 
 ## Configuration Reference
 

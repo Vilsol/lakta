@@ -1,9 +1,11 @@
 ---
 title: Request Pipeline
-description: The slot model every server transport shares for telemetry, error rendering, limits, auth and validation.
+description: The slot model shared by server transports, background tasks and clients for telemetry, error handling, limits, deadlines and auth.
 ---
 
 Every server transport (`pkg/http/fiber`, `pkg/grpc/server`, `pkg/http/connect`) runs cross-cutting behaviour in **slots**: named positions in a fixed outer to inner order. The order is the same on all three and does not depend on the order options are written in, so auth always runs inside the error boundary and limits always run before auth.
+
+The same model covers the work a service starts itself and the calls it makes: see [Background tasks](#background-tasks) and [Outbound calls](#outbound-calls).
 
 The slot names and the list type live in `pkg/lakta` (`lakta.Slot`, `lakta.Slots`). Each transport re-exports the constants, so application code writes `fiberserver.SlotAuth`, `grpcserver.SlotAuth` or `connect.SlotAuth`.
 
@@ -243,6 +245,92 @@ func run() error {
 ```
 
 A handler can now return the driver's error as it is, and the caller gets a 404 or `NOT_FOUND` instead of an internal error. Mappers are asked in the order given; an error that already is an `*AppError` never reaches them. The mapped error keeps the original as its cause unless the mapper set one.
+
+## Background tasks
+
+Work a service starts itself has no transport around it: a scheduled job, a function handed to a worker pool, an event delivered to an asynchronous handler, a workflow activity. The modules that run such work put the same slots around it, with the same three options, and one entry type for all of them:
+
+```go compile=skip
+type TaskMiddleware func(ctx context.Context, task lakta.Task, next func(context.Context) error) error
+```
+
+`lakta.Task` says what is running: its `Kind` (`lakta.TaskJob`, `TaskPool`, `TaskEvent` or `TaskActivity`), its `Name` (the job, the pool, the event type, the activity) and the module `Instance`. A middleware is written once and used wherever it is needed:
+
+```go compile imports="context,github.com/Vilsol/lakta/pkg/events/bus,github.com/Vilsol/lakta/pkg/lakta,github.com/Vilsol/lakta/pkg/workers/pool,github.com/Vilsol/lakta/pkg/workers/scheduler,github.com/Vilsol/lakta/pkg/workflows/temporal"
+audit := func(ctx context.Context, task lakta.Task, next func(context.Context) error) error {
+    err := next(ctx)
+    // record task.Kind, task.Name and err
+    return err
+}
+
+scheduler.NewModule(scheduler.WithSlot(lakta.SlotUser, audit))
+pool.NewModule(pool.WithSlot(lakta.SlotUser, audit))
+bus.NewModule(bus.WithSlot(lakta.SlotUser, audit))
+temporal.NewModule(temporal.WithSlot(lakta.SlotUser, audit))
+```
+
+As on a server, an entry may instead be a constructor returning the middleware, with its parameters resolved from DI. Task modules use the `lakta.Slot` constants directly; the slots that only make sense for a request (`SlotAuth`, `SlotAuthz`, `SlotValidate`) are empty and stay available.
+
+| Slot | Scheduler | Worker pool | Event bus | Temporal activities |
+|---|---|---|---|---|
+| `SlotTelemetry` | a span per run | | | the SDK's tracing interceptor, outside the pipeline |
+| `SlotRequestID` | a new ID per run | the submitter's ID, or a new one | the publisher's ID, or a new one | the ID of the request that started the workflow, or a new one |
+| `SlotAccessLog` | `finished task` per run | | | |
+| `SlotErrorBoundary` | `task failed` or `task panicked` with the cause | the same | the same | empty: the SDK logs the failure |
+| `SlotRecovery` | panic to an error | panic to an error | panic to an error | empty: the SDK recovers |
+| `SlotDeadline` | `default_deadline` | `default_deadline` | `default_deadline` | empty: activities have their own timeouts |
+
+A task has no caller to render an error for, so its boundary logs the failure with its cause and hands the error back to the module. The request ID is what ties a task's log lines to the request that caused it: a handler that submits a pool task, publishes an event or starts a workflow passes its ID along, and work nothing started gets a fresh one from `lakta.NewRequestID`.
+
+Two kinds of work are deliberately outside this pipeline. A synchronous event handler runs inside `Publish` and returns its error to the publisher, so the publisher's own pipeline already covers it. Workflow code must be deterministic, so no general middleware can run around it; temporal's native interceptors do that (`temporal.WithWorkerInterceptor`).
+
+Details per module: [scheduler and worker pool](/lakta/modules/workers/#task-pipeline), [event bus](/lakta/modules/events/#delivery-pipeline), [temporal](/lakta/modules/temporal/#activity-pipeline).
+
+## Outbound calls
+
+The calls a service makes have a pipeline of their own, with a shorter list of slots (`lakta.ClientSlot`) and the same three options on every client module:
+
+| Slot | Meant for |
+|---|---|
+| `ClientSlotTelemetry` | Tracing and metrics |
+| `ClientSlotRequestID` | Forwarding the request identifier to the callee |
+| `ClientSlotErrorMapping` | Turning the callee's failure into the error the caller sees |
+| `ClientSlotResilience` | Retries, circuit breakers |
+| `ClientSlotDeadline` | Bounding one attempt |
+| `ClientSlotAuth` | Credentials for one attempt |
+| `ClientSlotUser` | Anything application-specific; the innermost position |
+
+The order carries a rule that is easy to get wrong by hand: resilience is outside the deadline and the credentials, so every attempt of a retried call gets its own deadline and a fresh token.
+
+```go compile imports="github.com/Vilsol/lakta/pkg/grpc/client,github.com/Vilsol/lakta/pkg/http/client,github.com/Vilsol/lakta/pkg/http/connect/client,github.com/Vilsol/lakta/pkg/lakta,github.com/Vilsol/lakta/pkg/resilience/connect,github.com/Vilsol/lakta/pkg/resilience/grpc,github.com/Vilsol/lakta/pkg/resilience/http"
+grpcclient.NewModule(
+    grpcclient.WithSlot(lakta.ClientSlotResilience, resgrpc.NewClient("billing")),
+)
+
+connectclient.NewModule(
+    connectclient.WithSlot(lakta.ClientSlotResilience, resconnect.NewClient("billing")),
+)
+
+httpclient.NewModule(
+    httpclient.WithSlot(lakta.ClientSlotResilience, reshttp.NewClient("billing")),
+)
+```
+
+An entry is native to the client's library, or a constructor returning one: a `grpcclient.Interceptors` pair or a single gRPC client interceptor, a `connect.Interceptor`, or an `httpclient.Middleware` (`func(http.RoundTripper) http.RoundTripper`).
+
+| Slot | gRPC client | Connect client | HTTP client |
+|---|---|---|---|
+| `ClientSlotTelemetry` | otelgrpc stats handler | otelconnect interceptor | otelhttp transport |
+| `ClientSlotRequestID` | `x-request-id` metadata | `X-Request-Id` | `X-Request-Id` |
+| `ClientSlotErrorMapping` | | downstream errors become `UNAVAILABLE` or `INTERNAL` | |
+| `ClientSlotResilience` | | | |
+| `ClientSlotDeadline` | `max_deadline` on unary calls | `max_deadline` | `max_deadline` |
+| `ClientSlotAuth` | | the token chosen per call | |
+| `ClientSlotUser` | | | |
+
+With these defaults a request ID accepted by any server transport follows every call the handler makes, and a call without a deadline of its own is cut off after `max_deadline` (30 seconds unless configured).
+
+Details per module: [gRPC client](/lakta/modules/grpc-client/#client-pipeline), [Connect client](/lakta/modules/connect/#client-pipeline), [HTTP client](/lakta/modules/http-client/#pipeline).
 
 ## Writing an add-on
 

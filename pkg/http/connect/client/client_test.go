@@ -29,6 +29,7 @@ import (
 const (
 	procedure       = "/test.Svc/Echo"
 	streamProcedure = "/test.Svc/Stream"
+	requestID       = "0195f2c4-7a3e-7c1b-9d2f-3b6a5e4d2c10"
 )
 
 type downstream struct {
@@ -89,19 +90,28 @@ func newEnv(t *testing.T, serverPath string) *env {
 
 func (e *env) client(t *testing.T, opts ...connectclient.Option) *connectclient.Client {
 	t.Helper()
+	return e.clientIn(t, testkit.NewHarness(t), opts...)
+}
+
+// clientIn initializes a client module against h, whose DI the slot
+// constructors resolve their parameters from.
+func (e *env) clientIn(t *testing.T, h *testkit.Harness, opts ...connectclient.Option) *connectclient.Client {
+	t.Helper()
+	m := e.module(opts...)
+	testza.AssertNil(t, lakta.InitModule(h.Ctx(), m))
+	return m.Client()
+}
+
+func (e *env) module(opts ...connectclient.Option) *connectclient.Module {
 	caller := e.api.Issue("caller")
-	opts = append([]connectclient.Option{
+	return connectclient.NewModule(append([]connectclient.Option{
 		func(c *connectclient.Config) {
 			c.BaseURL = e.server.URL
 		},
 		connectclient.WithTLSProvider(func(context.Context) (*tls.Config, error) {
 			return caller.ClientTLS(e.api.ID("server")), nil
 		}),
-	}, opts...)
-	m := connectclient.NewModule(opts...)
-	h := testkit.NewHarness(t)
-	testza.AssertNil(t, lakta.InitModule(h.Ctx(), m))
-	return m.Client()
+	}, opts...)...)
 }
 
 func call(ctx context.Context, c *connectclient.Client) error {
@@ -184,8 +194,10 @@ func TestPropagatesRequestIDAndVerifiedClientIP(t *testing.T) {
 	e := newEnv(t, "server")
 
 	ctx := connectmod.WithClientIP(userCtx(t, "tok"), netip.MustParseAddr("203.0.113.9"))
+	ctx = lakta.WithRequestID(ctx, requestID)
 	testza.AssertNil(t, call(connectclient.AsUser(ctx), e.client(t)))
 	testza.AssertEqual(t, "203.0.113.9", e.down.last().Get("X-Client-IP"))
+	testza.AssertEqual(t, requestID, e.down.last().Get(connectmod.RequestIDHeader))
 }
 
 func TestDeadlineCappedAtMax(t *testing.T) {

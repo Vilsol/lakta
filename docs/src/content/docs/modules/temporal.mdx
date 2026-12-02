@@ -122,6 +122,65 @@ func (s *WorkflowServer) StartOrderWorkflow(ctx context.Context, req *v1.StartOr
 
 The client is lazy, so holding it does not require Temporal to be reachable at startup.
 
+## Activity pipeline
+
+Every activity, local activities included, runs through a pipeline of slots. It is the model the server transports use, with the same three options: see [Request Pipeline](/lakta/core-concepts/pipeline/). An entry is a `lakta.TaskMiddleware`, the middleware type shared by everything that runs background work, or a constructor of one whose parameters are resolved from DI:
+
+```go compile=skip
+func Audit(log *AuditLog) lakta.TaskMiddleware {
+    return func(ctx context.Context, task lakta.Task, next func(context.Context) error) error {
+        err := next(ctx)
+        log.Record(ctx, task.Name, err) // task.Kind is lakta.TaskActivity, task.Name the activity type
+        return err
+    }
+}
+
+temporal.NewModule(
+    temporal.WithRegistrar(register),
+    temporal.WithSlot(lakta.SlotUser, Audit),
+    temporal.ReplaceSlot(lakta.SlotRequestID),      // empty a default
+    temporal.WithRequiredSlots(lakta.SlotUser),     // Init fails if the slot ends up empty
+)
+```
+
+Slots run outer to inner in the order `lakta.Slot` declares, whatever order the options are written in. The error a middleware returns is the one Temporal receives, so return the activity's error unchanged unless you mean to change how it is retried.
+
+The Temporal worker already does part of what the other task-running modules need a slot for, so only one slot is filled by default:
+
+| Slot | Default | Why |
+|------|---------|-----|
+| `SlotTelemetry` | empty | Tracing is a native interceptor, outside the pipeline. |
+| `SlotRequestID` | `lakta.TaskRequestID()` | Keeps the request ID that came with the workflow (below), otherwise generates one. |
+| `SlotErrorBoundary` | empty | The worker logs a failed activity itself, through the lakta logger: `Activity error.` with `WorkflowID`, `RunID`, `ActivityType`, `Attempt` and the cause as `Error`. |
+| `SlotRecovery` | empty | The worker recovers an activity panic, logs `Activity panic.` with the stack and reports it as Temporal's `PanicError`, which retry policies can name. |
+| `SlotDeadline` | empty | Activity timeouts (`StartToCloseTimeout` and the others) already bound the run. |
+
+The worker's failure line is not written with the activity's context, so it has no `request_id`. Add `temporal.WithSlot(lakta.SlotErrorBoundary, lakta.TaskFailureLog())` for a line that has it; each failure is then logged twice. Adding `lakta.TaskRecovery()` to `SlotRecovery` turns a panic into an ordinary error before the worker sees it, which loses the `PanicError` type.
+
+### Workflows are not in the pipeline
+
+Workflow code is replayed from history and has to be deterministic. Middleware that logs, reads the clock, takes a lock or calls another service would run again on every replay and can break the workflow, so the pipeline wraps activities only. To intercept workflows, use a native worker interceptor, whose workflow side is written against `workflow.Context`.
+
+### Native interceptors
+
+`WithWorkerInterceptor` and `WithClientInterceptor` take a Temporal `interceptor.WorkerInterceptor` or `interceptor.ClientInterceptor`, or a constructor of one whose parameters are resolved from DI. Each may be given several times; interceptors run in the order given.
+
+```go compile=skip
+temporal.NewModule(
+    temporal.WithRegistrar(register),
+    temporal.WithWorkerInterceptor(NewWorkflowMetrics),  // func(meter metric.Meter) interceptor.WorkerInterceptor
+    temporal.WithClientInterceptor(tenantHeaders),
+)
+```
+
+On the worker the order, outer to inner, is: the OpenTelemetry tracing interceptor, the activity pipeline, then yours. On the client it is tracing, then yours. The SDK also installs on the worker any client interceptor that implements `interceptor.WorkerInterceptor` too (one embedding `interceptor.InterceptorBase`), outside the activity pipeline. Give such an interceptor to `WithClientInterceptor` only; in both options it would run twice.
+
+### Request ID across a workflow
+
+The module's client carries the [request ID](/lakta/core-concepts/pipeline/) of the call that starts a workflow in a Temporal header (`lakta-request-id`). The worker restores it in the workflow and passes it on to the workflow's activities and child workflows, where `lakta.RequestID(ctx)` returns it and `slox` log lines carry it as `request_id`. A request that starts a workflow and the activities that workflow runs, possibly days later and on another service using this module, therefore share one ID.
+
+A workflow started without the header (by a schedule, the CLI or a client not built by this module) has nothing to pass on, so each of its activities gets a newly generated ID. The ID is not added to lines written with `workflow.GetLogger`.
+
 ## Lazy connection and readiness
 
 `Init` never contacts Temporal: it builds a lazy client and checks the registrars on a throwaway worker. It takes `*slog.Logger`, the OpenTelemetry tracer and meter providers and `*health.Health` from DI when a module provides them. Without them it uses the context logger and the global providers, and registers no readiness check. `Start` keeps trying to start the worker with backoff (1 s doubling to 30 s), so the service stays live while Temporal is down.

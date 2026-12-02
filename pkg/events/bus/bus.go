@@ -3,12 +3,11 @@ package bus
 import (
 	"context"
 	"errors"
-	"log/slog"
 	"reflect"
 	"slices"
 	"sync"
 
-	"github.com/Vilsol/slox"
+	"github.com/Vilsol/lakta/pkg/lakta"
 	"github.com/samber/oops"
 )
 
@@ -21,6 +20,10 @@ type Bus struct {
 	subs       map[reflect.Type][]*subscription
 	bufferSize int
 	closed     bool
+
+	// runner and instance apply to async deliveries only.
+	runner   lakta.TaskRunner
+	instance string
 }
 
 // Handler processes a published event.
@@ -33,6 +36,8 @@ type queuedEvent struct {
 
 type subscription struct {
 	invoke   func(ctx context.Context, event any) error
+	runner   lakta.TaskRunner // async subscriptions only
+	task     lakta.Task       // async subscriptions only
 	queue    chan queuedEvent // nil for sync subscriptions
 	stop     chan struct{}
 	done     chan struct{}
@@ -43,14 +48,22 @@ type subscription struct {
 var ErrBusClosed = errors.New("event bus is closed")
 
 // NewBus creates a new event bus. A bufferSize of 0 or less uses the default
-// async queue capacity.
+// async queue capacity. Its async deliveries run through
+// [lakta.DefaultTaskRunner]; the bus of a [Module] runs them through the
+// module's pipeline instead.
 func NewBus(bufferSize int) *Bus {
+	return newBus(bufferSize, lakta.DefaultTaskRunner(), "")
+}
+
+func newBus(bufferSize int, runner lakta.TaskRunner, instance string) *Bus {
 	if bufferSize <= 0 {
 		bufferSize = defaultBufferSize
 	}
 	return &Bus{
 		subs:       make(map[reflect.Type][]*subscription),
 		bufferSize: bufferSize,
+		runner:     runner,
+		instance:   instance,
 	}
 }
 
@@ -90,8 +103,9 @@ func (b *Bus) Close(ctx context.Context) error {
 }
 
 // Subscribe registers fn to run synchronously in the publisher's goroutine.
-// Handler errors are joined into Publish's return value. The returned
-// function unsubscribes.
+// Handler errors are joined into Publish's return value. The handler does not
+// go through the bus's pipeline: it runs inside whatever pipeline the
+// publisher is in. The returned function unsubscribes.
 func Subscribe[T any](bus *Bus, fn Handler[T]) func() {
 	return bus.add(reflect.TypeFor[T](), &subscription{
 		invoke: invoker(fn),
@@ -99,20 +113,28 @@ func Subscribe[T any](bus *Bus, fn Handler[T]) func() {
 }
 
 // SubscribeAsync registers fn to run on a dedicated goroutine fed by a bounded
-// FIFO queue. Handler errors are logged, not returned to publishers. The
-// handler context is detached from the publisher's cancellation but keeps its
-// values (trace IDs, logger, injector). The returned function unsubscribes,
-// draining already-queued events first.
+// FIFO queue. Each delivery is a task in the bus's pipeline, which by default
+// logs the handler's error and recovers its panic; neither reaches the
+// publisher. The handler context is detached from the publisher's
+// cancellation but keeps its values (trace IDs, logger, injector). The
+// returned function unsubscribes, draining already-queued events first.
 func SubscribeAsync[T any](bus *Bus, fn Handler[T]) func() {
+	topic := reflect.TypeFor[T]()
+
 	sub := &subscription{
-		invoke: invoker(fn),
+		// A panic is left to the pipeline's recovery slot, which keeps its stack.
+		invoke: func(ctx context.Context, event any) error {
+			return fn(ctx, event.(T)) //nolint:forcetypeassert // registry is keyed by T
+		},
+		runner: bus.runner,
+		task:   lakta.Task{Kind: lakta.TaskEvent, Name: topic.String(), Instance: bus.instance},
 		queue:  make(chan queuedEvent, bus.bufferSize),
 		stop:   make(chan struct{}),
 		done:   make(chan struct{}),
 	}
 	go sub.run()
 
-	remove := bus.add(reflect.TypeFor[T](), sub)
+	remove := bus.add(topic, sub)
 	return func() {
 		remove()
 		sub.shutdown()
@@ -186,12 +208,10 @@ func (s *subscription) run() {
 }
 
 func (s *subscription) deliver(q queuedEvent) {
-	if err := s.invoke(q.ctx, q.event); err != nil {
-		slox.Error(q.ctx, "async event handler failed",
-			slog.String("event_type", reflect.TypeOf(q.event).String()),
-			slog.Any("error", err),
-		)
-	}
+	// The pipeline's boundary has logged a failure; there is no publisher left to return it to.
+	_ = s.runner.RunGuarded(q.ctx, s.task, func(ctx context.Context) error {
+		return s.invoke(ctx, q.event)
+	})
 }
 
 func (s *subscription) signalStop() {
@@ -203,6 +223,7 @@ func (s *subscription) shutdown() {
 	<-s.done
 }
 
+// invoker adapts a synchronous handler, whose panic becomes an error for the publisher.
 func invoker[T any](fn Handler[T]) func(ctx context.Context, event any) error {
 	return func(ctx context.Context, event any) error {
 		return callHandler(ctx, fn, event.(T)) //nolint:forcetypeassert // registry is keyed by T

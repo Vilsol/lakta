@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/Vilsol/lakta/pkg/config"
+	"github.com/Vilsol/lakta/pkg/lakta"
 	"github.com/samber/oops"
 )
 
@@ -25,7 +26,8 @@ type Config struct {
 	BaseURL string `koanf:"base_url" required:"true"`
 
 	// MaxDeadline caps every call: the deadline is min(inbound remaining,
-	// MaxDeadline). Zero means no cap.
+	// MaxDeadline). Zero means no cap. Applied by the deadline slot, inside the
+	// resilience slot, so it bounds each attempt of a retried call.
 	MaxDeadline time.Duration `koanf:"max_deadline"`
 
 	// TokenURL, ClientID and ClientSecretFile configure AsService
@@ -41,11 +43,20 @@ type Config struct {
 
 	// TLSProvider builds the client TLS config during Init (e.g. spiffe.ClientTLS(serverID)).
 	TLSProvider func(ctx context.Context) (*tls.Config, error) `code_only:"WithTLSProvider" koanf:"-"`
+
+	// Slots is the client pipeline: the built-in defaults plus whatever
+	// WithSlot and ReplaceSlot put there (code-only).
+	Slots lakta.ClientSlots `code_only:"WithSlot" koanf:"-"`
 }
 
 // NewDefaultConfig returns default configuration.
 func NewDefaultConfig() Config {
-	return Config{Name: config.DefaultInstanceName, MaxDeadline: defaultMaxDeadline, TokenTimeout: defaultTokenTimeout}
+	return Config{
+		Name:         config.DefaultInstanceName,
+		MaxDeadline:  defaultMaxDeadline,
+		TokenTimeout: defaultTokenTimeout,
+		Slots:        defaultSlots(),
+	}
 }
 
 // Validate checks the rules that span fields: a TLS provider needs an https

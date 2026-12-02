@@ -11,4 +11,16 @@
 //	connectclient.WithToken(ctx, raw)  // an explicit token (tools, smoke tests)
 //
 // A call without a choice fails before dialing.
+//
+// Each of those behaviours except the client IP is the default of one slot of
+// the client pipeline (lakta.ClientSlot): telemetry, request ID, error
+// mapping, deadline and auth, in that order, with the empty resilience slot
+// between error mapping and deadline so each retry attempt gets its own
+// deadline and credentials. WithSlot adds to a slot, ReplaceSlot replaces or
+// empties one and WithRequiredSlots fails Init when one is empty:
+//
+//	connectclient.NewModule(
+//		connectclient.WithSlot(lakta.ClientSlotResilience, resconnect.NewClient("upstream")),
+//		connectclient.ReplaceSlot(lakta.ClientSlotErrorMapping),
+//	)
 package connectclient

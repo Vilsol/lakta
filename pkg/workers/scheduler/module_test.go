@@ -317,11 +317,12 @@ func TestScheduler_PanicRecoveryIsolatesFailure(t *testing.T) {
 	)
 
 	testza.AssertNoError(t, sched.RunNow("boom"))
-	waitUntil(t, func() bool { return spy.contains("panicked") }, "panic logged")
+	waitUntil(t, func() bool { return spy.contains(taskPanicked) }, "panic logged")
 
 	testza.AssertNoError(t, sched.RunNow("ok")) // scheduler survives the panic
 	waitFor(t, okRan)
-	testza.AssertTrue(t, spy.contains("panicked"))
+	testza.AssertEqual(t, lakta.TaskJob, spy.attr(taskPanicked, "kind"))
+	testza.AssertEqual(t, "boom", spy.attr(taskPanicked, "task"))
 }
 
 // --- helpers ---
@@ -390,11 +391,12 @@ func jobNames(infos []scheduler.JobInfo) []string {
 }
 
 type logSpy struct {
-	mu   sync.Mutex
-	msgs []string
+	mu    sync.Mutex
+	msgs  []string
+	attrs map[string]map[string]string // by message; the last record wins
 }
 
-func newLogSpy() *logSpy { return &logSpy{} }
+func newLogSpy() *logSpy { return &logSpy{attrs: make(map[string]map[string]string)} }
 
 func (s *logSpy) Enabled(context.Context, slog.Level) bool { return true }
 
@@ -402,7 +404,22 @@ func (s *logSpy) Handle(_ context.Context, r slog.Record) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.msgs = append(s.msgs, r.Message)
+
+	attrs := make(map[string]string)
+	r.Attrs(func(a slog.Attr) bool {
+		attrs[a.Key] = a.Value.String()
+		return true
+	})
+	s.attrs[r.Message] = attrs
+
 	return nil
+}
+
+// attr returns an attribute of the last record logged with msg.
+func (s *logSpy) attr(msg, key string) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.attrs[msg][key]
 }
 
 func (s *logSpy) WithAttrs([]slog.Attr) slog.Handler { return s }

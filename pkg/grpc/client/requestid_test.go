@@ -72,7 +72,14 @@ func startMetadataServer(t *testing.T) (string, *metadataServer) {
 func healthClient(t *testing.T, addr string, options ...grpcclient.Option) healthpb.HealthClient { //nolint:ireturn // grpc client is inherently an interface
 	t.Helper()
 
-	h := testkit.NewHarness(t)
+	return healthClientIn(t, testkit.NewHarness(t), addr, options...)
+}
+
+// healthClientIn initializes a client module against h, whose DI the slot
+// constructors resolve their parameters from.
+func healthClientIn(t *testing.T, h *testkit.Harness, addr string, options ...grpcclient.Option) healthpb.HealthClient { //nolint:ireturn // as above
+	t.Helper()
+
 	m := grpcclient.NewModule(append([]grpcclient.Option{
 		func(c *grpcclient.Config) {
 			c.Target = addr
@@ -150,11 +157,11 @@ func TestGRPCClient_RequestIDReplacesTheCallersMetadata(t *testing.T) {
 	testza.AssertEqual(t, []string{"acme"}, seen.Get("x-tenant"))
 }
 
-func TestGRPCClient_RequestIDPropagationCanBeTurnedOff(t *testing.T) {
+func TestGRPCClient_ReplacingTheRequestIDSlotStopsForwarding(t *testing.T) {
 	t.Parallel()
 
 	addr, service := startMetadataServer(t)
-	client := healthClient(t, addr, grpcclient.WithRequestIDPropagation(false))
+	client := healthClient(t, addr, grpcclient.ReplaceSlot(lakta.ClientSlotRequestID))
 	ctx := lakta.WithRequestID(t.Context(), upstreamRequestID)
 
 	_, err := client.Check(ctx, &healthpb.HealthCheckRequest{})

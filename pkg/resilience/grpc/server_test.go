@@ -1,6 +1,7 @@
 package resgrpc_test
 
 import (
+	"context"
 	"errors"
 	"testing"
 	"time"
@@ -79,12 +80,20 @@ func TestWithTapHandle_PolicyModuleListedAfterTheServer(t *testing.T) {
 	testza.AssertEqual(t, codes.ResourceExhausted, status.Code(err))
 }
 
-func TestClientWithUnaryInterceptor_PolicyModuleListedAfterTheClient(t *testing.T) {
+func TestClientSlot_PolicyModuleListedAfterTheClient(t *testing.T) {
 	t.Parallel()
 
 	upstream := &flakyHealthServer{}
 	server := grpcserver.NewModule(local, grpcserver.WithService(&grpchealth.Health_ServiceDesc, upstream))
 	testkit.NewRuntimeHarness(t, server)
+
+	// Innermost, so it sees every attempt the policy makes.
+	var deadlines []time.Time
+	attempts := func(ctx context.Context, method string, req, reply any, cc *grpc.ClientConn, invoker grpc.UnaryInvoker, opts ...grpc.CallOption) error {
+		deadline, _ := ctx.Deadline()
+		deadlines = append(deadlines, deadline)
+		return invoker(ctx, method, req, reply, cc, opts...)
+	}
 
 	clients := make(chan grpchealth.HealthClient, 1)
 	client := grpcclient.NewModule(
@@ -93,7 +102,8 @@ func TestClientWithUnaryInterceptor_PolicyModuleListedAfterTheClient(t *testing.
 			c.Insecure = true
 		},
 		grpcclient.WithClient(grpchealth.NewHealthClient),
-		grpcclient.WithUnaryInterceptor(resgrpc.NewUnaryClientInterceptor(policyUpstream)),
+		grpcclient.WithUnaryInterceptor(attempts),
+		grpcclient.WithSlot(lakta.ClientSlotResilience, resgrpc.NewClient(policyUpstream)),
 	)
 	testkit.NewRuntimeHarness(t, client,
 		policy.NewModule(policy.WithPolicy(policyUpstream, retrypolicy.NewBuilder[any]().WithMaxAttempts(2).Build())),
@@ -107,6 +117,11 @@ func TestClientWithUnaryInterceptor_PolicyModuleListedAfterTheClient(t *testing.
 	testza.AssertNoError(t, err)
 	testza.AssertEqual(t, grpchealth.HealthCheckResponse_SERVING, resp.GetStatus())
 	testza.AssertEqual(t, int32(2), upstream.calls.Load())
+
+	// The client's deadline slot is inside the policy: one deadline per attempt.
+	testza.AssertLen(t, deadlines, 2)
+	testza.AssertFalse(t, deadlines[0].IsZero())
+	testza.AssertTrue(t, deadlines[1].After(deadlines[0]))
 }
 
 func TestWithSlot_MissingPolicyModuleFailsValidate(t *testing.T) {
@@ -115,6 +130,6 @@ func TestWithSlot_MissingPolicyModuleFailsValidate(t *testing.T) {
 	server := grpcserver.NewModule(grpcserver.WithSlot(grpcserver.SlotLimits, resgrpc.New(policyAPI)))
 	testza.AssertTrue(t, errors.Is(lakta.NewRuntime(server).Validate(), lakta.ErrUnmetDependency))
 
-	client := grpcclient.NewModule(grpcclient.WithUnaryInterceptor(resgrpc.NewUnaryClientInterceptor(policyUpstream)))
+	client := grpcclient.NewModule(grpcclient.WithSlot(lakta.ClientSlotResilience, resgrpc.NewClient(policyUpstream)))
 	testza.AssertTrue(t, errors.Is(lakta.NewRuntime(client).Validate(), lakta.ErrUnmetDependency))
 }

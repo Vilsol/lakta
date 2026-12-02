@@ -4,6 +4,8 @@ import (
 	"context"
 
 	"github.com/Vilsol/lakta/pkg/config"
+	"github.com/Vilsol/lakta/pkg/lakta"
+	"github.com/samber/oops"
 )
 
 // Module provides an in-process typed event [Bus] via DI.
@@ -22,10 +24,23 @@ func NewModule(options ...Option) *Module {
 	return m
 }
 
-// Init creates the bus and provides it to the injector.
-func (m *Module) Init() *Bus {
-	m.bus = NewBus(m.config.BufferSize)
-	return m.bus
+// Init builds the async delivery pipeline, creates the bus and provides it to
+// the injector.
+func (m *Module) Init(ctx context.Context) (*Bus, error) {
+	runner, err := lakta.BuildTaskRunner(ctx, m.config.Slots, &m.config)
+	if err != nil {
+		return nil, oops.Wrapf(err, "failed to build event bus task pipeline")
+	}
+
+	m.bus = newBus(m.config.BufferSize, runner, m.Name())
+
+	return m.bus, nil
+}
+
+// Constructors returns the pipeline's slot constructors, so what they take
+// from DI is a declared dependency of the module.
+func (m *Module) Constructors() []lakta.Constructor {
+	return m.config.Slots.Constructors()
 }
 
 // Shutdown closes the bus, draining queued async events.

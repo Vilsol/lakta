@@ -41,11 +41,11 @@ func TestDialOptions_DefaultNoTransportCreds(t *testing.T) {
 	t.Parallel()
 
 	// Default config has no transport credentials; DialOptions returns only the
-	// stats handler and keepalive options.
+	// keepalive option (the stats handler belongs to the telemetry slot).
 	c := grpcclient.NewConfig()
 	opts, err := c.DialOptions()
 	testza.AssertNil(t, err)
-	testza.AssertEqual(t, 2, len(opts))
+	testza.AssertEqual(t, 1, len(opts))
 }
 
 func TestDialOptions_InsecureAddsTransportCreds(t *testing.T) {
@@ -54,7 +54,7 @@ func TestDialOptions_InsecureAddsTransportCreds(t *testing.T) {
 	c := grpcclient.NewConfig(func(c *grpcclient.Config) { c.Insecure = true })
 	opts, err := c.DialOptions()
 	testza.AssertNil(t, err)
-	testza.AssertEqual(t, 3, len(opts))
+	testza.AssertEqual(t, 2, len(opts))
 }
 
 func TestDialOptions_BadTLSCAFileErrors(t *testing.T) {

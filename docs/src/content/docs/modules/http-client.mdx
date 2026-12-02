@@ -1,0 +1,246 @@
+---
+title: HTTP Client
+description: A plain *http.Client for third-party HTTP APIs, with telemetry, request ID, a deadline cap and a slot pipeline for retries and credentials.
+---
+
+import ModuleConfig from '../../../components/ModuleConfig.astro';
+import ModuleCodeOnly from '../../../components/ModuleCodeOnly.astro';
+
+`pkg/http/client` (`httpclient`) provides a `*http.Client` for calls to plain HTTP APIs: a payment provider, a geocoder, an internal REST service. Every request made through it gets a client span and metrics, the current request ID, and a deadline, and the same [slot pipeline](/lakta/core-concepts/pipeline/) as the gRPC and Connect clients takes retries, credentials and anything else.
+
+The module registers the standard library's `*http.Client`, not a type of its own, so it can be handed to any SDK that accepts one.
+
+## Setup
+
+One module instance per upstream:
+
+```go compile=skip
+lakta.NewRuntime(
+    config.NewModule(
+        config.WithConfigDirs(".", "./config"),
+        config.WithArgs(os.Args[1:]),
+    ),
+    tint.NewModule(),
+    slog.NewModule(),
+    otel.NewModule(),
+    httpclient.NewModule(),
+    lakta.Provide(NewBilling),
+)
+```
+
+```yaml
+modules:
+  http:
+    client:
+      default:
+        base_url: "https://api.billing.example/v2"
+        max_deadline: 10s
+```
+
+Take the client as a constructor parameter:
+
+```go compile=decl imports="context,net/http"
+type Billing struct {
+    client *http.Client
+}
+
+func NewBilling(client *http.Client) *Billing {
+    return &Billing{client: client}
+}
+
+func (b *Billing) Invoice(ctx context.Context, id string) (*http.Response, error) {
+    // No host: the request goes to base_url, here https://api.billing.example/v2/invoices/<id>.
+    req, err := http.NewRequestWithContext(ctx, http.MethodGet, "/invoices/"+id, nil)
+    if err != nil {
+        return nil, err
+    }
+
+    return b.client.Do(req)
+}
+```
+
+Pass the context of the request being served to `http.NewRequestWithContext`. The request ID, the trace and the caller's deadline all travel on it.
+
+## Several upstreams
+
+Give each instance a name with `httpclient.WithName` and its own config block. Each registers its `*http.Client` under that name, so a constructor takes `lakta.Instances[*http.Client]` and picks one:
+
+```go compile=decl imports="net/http,github.com/Vilsol/lakta/pkg/lakta"
+type Gateways struct {
+    billing  *http.Client
+    geocoder *http.Client
+}
+
+func NewGateways(clients lakta.Instances[*http.Client]) (*Gateways, error) {
+    billing, err := clients.Get("billing")
+    if err != nil {
+        return nil, err
+    }
+
+    geocoder, err := clients.Get("geocoder")
+    if err != nil {
+        return nil, err
+    }
+
+    return &Gateways{billing: billing, geocoder: geocoder}, nil
+}
+```
+
+A plain `*http.Client` parameter resolves to the only instance, or to the one named `default`. See [Multi-instance Modules](/lakta/core-concepts/multi-instance/).
+
+## Base URL
+
+`base_url` is optional. When it is set, a request whose URL has no host is sent to it, with the request's path appended to the base URL's path and the request's query kept. With `base_url: https://api.example.com/v2`, a request for `/users?page=2` goes to `https://api.example.com/v2/users?page=2`.
+
+A request that names a host is sent as it is, so the same client can follow an absolute link the API returned. Without `base_url` every request needs a full URL.
+
+The URL is resolved before the pipeline runs, so every slot, the span and the metrics see the URL the request is really sent to.
+
+## Deadline
+
+`max_deadline` (default `30s`) caps each attempt: its deadline is the caller's remaining time or `max_deadline`, whichever is sooner. The cap covers reading the response body, not only the wait for the headers, so close the body as usual and raise the cap (or set it to `0`, no cap) for an instance that downloads large files or reads a long-lived stream.
+
+## Pipeline
+
+The client runs the client slots (`lakta.ClientSlot`) outer to inner around the transport. The order is fixed and does not depend on the order options are written in.
+
+| Slot | Default | What belongs there |
+|---|---|---|
+| `lakta.ClientSlotTelemetry` | `otelhttp` transport: a client span and the HTTP client metrics per call, trace context in the request headers. Uses the providers of the [otel module](/lakta/modules/otel/) when it is present, the global ones otherwise | Tracing and metrics |
+| `lakta.ClientSlotRequestID` | Sets `X-Request-Id` to `lakta.RequestID(ctx)` when the context has one and the request does not set the header itself | Forwarding the request identifier |
+| `lakta.ClientSlotErrorMapping` | empty | Turning the upstream's failure into the error the caller sees |
+| `lakta.ClientSlotResilience` | empty | Retries, circuit breakers, hedging |
+| `lakta.ClientSlotDeadline` | The `max_deadline` cap; empty when `max_deadline` is `0` | Bounding one attempt |
+| `lakta.ClientSlotAuth` | empty | Credentials for one attempt |
+| `lakta.ClientSlotUser` | empty | Anything application-specific; the innermost position |
+
+Resilience is outside the deadline and auth slots, so every retry attempt gets a deadline of its own and fresh credentials. Telemetry is outside resilience, so one call is one span however many attempts it takes.
+
+A slot entry is an `httpclient.Middleware`, the usual `func(http.RoundTripper) http.RoundTripper`. Any function of that shape is accepted, so a transport from another library fits without an adapter. The three options are the same as on every other pipeline:
+
+| Option | Effect |
+|---|---|
+| `httpclient.WithSlot(slot, v)` | Append `v` to the slot, after its default and anything appended before. Several entries in one slot run in the order given |
+| `httpclient.ReplaceSlot(slot, vs...)` | Discard the slot's default and everything appended so far, and use `vs` instead; with no values the slot is empty |
+| `httpclient.WithRequiredSlots(slots...)` | Fail `Init`, naming the slot, when a listed slot ends up empty |
+
+`v` is a `Middleware`, or a constructor function returning one (optionally with an `error`). A constructor's parameters are resolved from DI at `Init` and become dependencies of the module, so the module providing them may be listed anywhere.
+
+```go compile imports="github.com/Vilsol/lakta/pkg/http/client,github.com/Vilsol/lakta/pkg/lakta"
+httpclient.NewModule(
+    httpclient.WithName("partner"),
+    // The partner must not see internal request IDs.
+    httpclient.ReplaceSlot(lakta.ClientSlotRequestID),
+    // Refuse to start without credentials.
+    httpclient.WithRequiredSlots(lakta.ClientSlotAuth),
+)
+```
+
+### Credentials
+
+An entry in `lakta.ClientSlotAuth` runs once per attempt. A `RoundTripper` must not modify the request it is given, so set headers on a clone. `httpclient.RoundTripperFunc` turns a function into an `http.RoundTripper`:
+
+```go compile=decl imports="net/http,os,github.com/Vilsol/lakta/pkg/http/client,github.com/Vilsol/lakta/pkg/lakta"
+// apiKey adds the upstream's API key to every attempt.
+func apiKey(key string) httpclient.Middleware {
+    return func(next http.RoundTripper) http.RoundTripper {
+        return httpclient.RoundTripperFunc(func(req *http.Request) (*http.Response, error) {
+            out := req.Clone(req.Context())
+            out.Header.Set("X-Api-Key", key)
+
+            return next.RoundTrip(out)
+        })
+    }
+}
+
+var billing = httpclient.NewModule(
+    httpclient.WithName("billing"),
+    httpclient.WithSlot(lakta.ClientSlotAuth, apiKey(os.Getenv("BILLING_API_KEY"))),
+)
+```
+
+When the credential comes from another module, pass a constructor and take it as a parameter:
+
+```go compile=decl imports="net/http,github.com/Vilsol/lakta/pkg/http/client,github.com/Vilsol/lakta/pkg/lakta"
+type Secrets struct{ BillingKey string }
+
+var billing = httpclient.NewModule(
+    httpclient.WithName("billing"),
+    httpclient.WithSlot(lakta.ClientSlotAuth, func(secrets *Secrets) httpclient.Middleware {
+        return func(next http.RoundTripper) http.RoundTripper {
+            return httpclient.RoundTripperFunc(func(req *http.Request) (*http.Response, error) {
+                out := req.Clone(req.Context())
+                out.Header.Set("X-Api-Key", secrets.BillingKey)
+
+                return next.RoundTrip(out)
+            })
+        }
+    }),
+)
+```
+
+The pipeline also runs for every redirect the client follows, so an auth entry for a client that may be redirected to another host should check `req.URL.Host` before it adds a secret.
+
+### Resilience
+
+`pkg/resilience/http` (`reshttp`) runs each call through a named [resilience policy](/lakta/modules/resilience/):
+
+```go compile imports="github.com/Vilsol/lakta/pkg/http/client,github.com/Vilsol/lakta/pkg/lakta,github.com/Vilsol/lakta/pkg/resilience/http"
+httpclient.NewModule(
+    httpclient.WithName("billing"),
+    httpclient.WithSlot(lakta.ClientSlotResilience, reshttp.NewClient("billing")),
+)
+```
+
+```yaml
+modules:
+  resilience:
+    policy:
+      default:
+        policies:
+          billing:
+            retry:
+              max_attempts: 3
+              delay: 100ms
+              max_delay: 2s
+            circuit_breaker:
+              failure_threshold: 5
+              delay: 30s
+```
+
+`reshttp.NewClient` returns a constructor that takes the `*policy.Registry` from DI, so the policy module may be listed anywhere; `reshttp.WithRegistry(reg)` binds a registry explicitly instead. A policy name the registry does not know fails the client module's `Init`.
+
+- **What counts as a failure:** an error from the transport (connection refused, the attempt's deadline exceeded), and a response with status `429` or `5xx` other than `501`. Everything else, `4xx` included, is a result the policy leaves alone.
+- **Retries repeat the request whatever its method.** Attach a retry policy only to an instance whose calls are safe to repeat, or keep non-idempotent calls on a separate instance without one.
+- **Request bodies are sent again on each attempt.** A body net/http can rewind itself (`strings.Reader`, `bytes.Reader`, `bytes.Buffer`) is rewound; any other body is read into memory first.
+- **When the policy gives up on a failed response, the caller gets that last response**, exactly as it would without the policy, and decides what a `503` means. A rejection by the policy itself reaches the caller as the policy's error: test for it with `errors.Is(err, circuitbreaker.ErrOpen)`, `ratelimiter.ErrExceeded` or `timeout.ErrExceeded`.
+- **The delay between attempts is the policy's.** A `Retry-After` header is not consulted.
+
+## Transport
+
+The module builds its own `http.Transport`, starting from the settings of net/http's default transport (proxy from the environment, HTTP/2, 100 idle connections, 90s idle timeout). The [`native` block](/lakta/core-concepts/configuration/#the-native-block) sets any of its plain-data fields by the snake_case name of the field:
+
+```yaml
+modules:
+  http:
+    client:
+      billing:
+        base_url: "https://api.billing.example/v2"
+        native:
+          max_idle_conns_per_host: 32     # net/http keeps 2 per host by default
+          response_header_timeout: 5s
+```
+
+`max_idle_conns_per_host` is worth raising for an instance that sends many concurrent requests to one upstream: with the default of 2, every further connection is closed after use instead of being reused.
+
+`httpclient.WithTransport(rt)` replaces the transport with any `http.RoundTripper`: a transport from another library, or a test double. The pipeline still runs around it. The `native` block does not reach such a transport, so setting both is a configuration error at startup.
+
+Idle connections are closed when the runtime shuts down.
+
+## Configuration Reference
+
+<ModuleConfig category="http" type="client" />
+
+### Code-only options
+
+<ModuleCodeOnly category="http" type="client" />

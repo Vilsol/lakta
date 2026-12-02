@@ -9,7 +9,6 @@ import (
 	"github.com/Vilsol/lakta/pkg/config"
 	"github.com/Vilsol/lakta/pkg/lakta"
 	"github.com/samber/oops"
-	"go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/credentials/insecure"
@@ -19,6 +18,7 @@ import (
 const (
 	defaultKeepaliveTime    = 30 * time.Second
 	defaultKeepaliveTimeout = 20 * time.Second
+	defaultMaxDeadline      = 30 * time.Second
 
 	// grpc-go raises a shorter client ping interval to this.
 	minKeepaliveTime = 10 * time.Second
@@ -41,6 +41,11 @@ type Config struct {
 	// Keepalive configures HTTP/2 keepalive pings.
 	Keepalive Keepalive `koanf:"keepalive"`
 
+	// MaxDeadline caps every unary call: it runs under the shorter of the
+	// caller's deadline and MaxDeadline. Zero means no cap. Streams are not
+	// capped.
+	MaxDeadline time.Duration `koanf:"max_deadline"`
+
 	// TLS configures file-path based transport security (client cert for mutual
 	// TLS, CA bundle to verify the server). Ignored if Insecure or Credentials is set.
 	TLS config.TLS `koanf:"tls"`
@@ -52,16 +57,10 @@ type Config struct {
 	// ClientRegistrars contains a list of functions to register typed gRPC clients with a client connection during setup.
 	ClientRegistrars []ClientRegistrar `code_only:"WithClient" koanf:"-"`
 
-	// UnaryInterceptors wrap every unary call, the first one outermost (code-only).
-	UnaryInterceptors []lakta.Constructor `code_only:"WithUnaryInterceptor" koanf:"-"`
-
-	// StreamInterceptors wrap every streaming call, the first one outermost (code-only).
-	StreamInterceptors []lakta.Constructor `code_only:"WithStreamInterceptor" koanf:"-"`
-
-	// PropagateRequestID sends the ID of the request being served
-	// (lakta.RequestID) on every outgoing call as x-request-id metadata. On by
-	// default (code-only).
-	PropagateRequestID bool `code_only:"WithRequestIDPropagation" koanf:"-"`
+	// Slots is the client pipeline: the built-in defaults plus whatever
+	// WithSlot, ReplaceSlot, WithUnaryInterceptor and WithStreamInterceptor put
+	// there (code-only).
+	Slots lakta.ClientSlots `code_only:"WithSlot" koanf:"-"`
 
 	// ExtraDialOptions are passed to grpc.NewClient after the module's own (code-only).
 	ExtraDialOptions []grpc.DialOption `code_only:"WithDialOptions" koanf:"-"`
@@ -108,8 +107,9 @@ func NewDefaultConfig() Config {
 			Time:    defaultKeepaliveTime,
 			Timeout: defaultKeepaliveTimeout,
 		},
-		ClientRegistrars:   make([]ClientRegistrar, 0),
-		PropagateRequestID: true,
+		MaxDeadline:      defaultMaxDeadline,
+		ClientRegistrars: make([]ClientRegistrar, 0),
+		Slots:            defaultSlots(),
 	}
 }
 
@@ -150,13 +150,10 @@ func (c *Config) KeepaliveParams() keepalive.ClientParameters {
 }
 
 // DialOptions returns grpc.DialOption slice for creating a client connection.
-// The interceptors and the WithDialOptions extras are not among them: the
+// The slot pipeline and the WithDialOptions extras are not among them: the
 // module builds the former from DI at Init and appends the latter last.
 func (c *Config) DialOptions() ([]grpc.DialOption, error) {
-	opts := []grpc.DialOption{
-		grpc.WithStatsHandler(otelgrpc.NewClientHandler()),
-		grpc.WithKeepaliveParams(c.KeepaliveParams()),
-	}
+	opts := []grpc.DialOption{grpc.WithKeepaliveParams(c.KeepaliveParams())}
 
 	creds, err := c.GetCredentials()
 	if err != nil {
@@ -193,38 +190,28 @@ func WithClient[T any](constructor func(grpc.ClientConnInterface) T) Option {
 	}
 }
 
-// WithUnaryInterceptor appends a unary client interceptor (code-only);
-// interceptors run in the order given, the first one outermost. interceptor is
-// either a grpc.UnaryClientInterceptor or a constructor returning one
-// (optionally with an error), whose parameters are resolved from DI at Init:
-//
-//	grpcclient.WithUnaryInterceptor(resgrpc.NewUnaryClientInterceptor("upstream"))
+// WithUnaryInterceptor appends a unary client interceptor to
+// lakta.ClientSlotUser, the innermost slot (code-only); entries there run in
+// the order given. interceptor is either a grpc.UnaryClientInterceptor or a
+// constructor returning one (optionally with an error), whose parameters are
+// resolved from DI at Init. For any other slot use WithSlot.
 func WithUnaryInterceptor(interceptor any) Option {
 	constructor := lakta.ConstructorFor[grpc.UnaryClientInterceptor]("grpcclient.WithUnaryInterceptor", interceptor)
-	return func(m *Config) { m.UnaryInterceptors = append(m.UnaryInterceptors, constructor) }
+	return func(m *Config) { m.Slots.Append(lakta.ClientSlotUser, constructor) }
 }
 
-// WithStreamInterceptor appends a stream client interceptor (code-only). Like
-// WithUnaryInterceptor it also accepts a constructor.
+// WithStreamInterceptor appends a stream client interceptor to
+// lakta.ClientSlotUser (code-only). Like WithUnaryInterceptor it also accepts
+// a constructor.
 func WithStreamInterceptor(interceptor any) Option {
 	constructor := lakta.ConstructorFor[grpc.StreamClientInterceptor]("grpcclient.WithStreamInterceptor", interceptor)
-	return func(m *Config) { m.StreamInterceptors = append(m.StreamInterceptors, constructor) }
-}
-
-// WithRequestIDPropagation turns forwarding of the current request ID on or
-// off (code-only). It is on by default: a call made while serving a request
-// carries that request's ID as x-request-id metadata, replacing one the caller
-// put there, so a lakta server downstream logs the same ID. Turn it off for a
-// service outside your control that should not see internal IDs:
-//
-//	grpcclient.WithRequestIDPropagation(false)
-func WithRequestIDPropagation(enabled bool) Option {
-	return func(m *Config) { m.PropagateRequestID = enabled }
+	return func(m *Config) { m.Slots.Append(lakta.ClientSlotUser, constructor) }
 }
 
 // WithDialOptions passes options straight to grpc.NewClient, after the
 // module's own (code-only): the escape hatch for what the module does not
-// model, such as a service config or default call options.
+// model, such as a service config or default call options. Interceptors given
+// this way run inside every slot.
 func WithDialOptions(opts ...grpc.DialOption) Option {
 	return func(m *Config) { m.ExtraDialOptions = append(m.ExtraDialOptions, opts...) }
 }

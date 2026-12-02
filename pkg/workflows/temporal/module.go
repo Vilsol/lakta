@@ -4,6 +4,7 @@ import (
 	"context"
 	"log/slog"
 	"reflect"
+	"slices"
 	"sync/atomic"
 	"time"
 
@@ -46,7 +47,9 @@ type Module struct {
 	config Config
 	client client.Client
 
-	tracing interceptor.Interceptor
+	// workerInterceptors is built once at Init so the probe and every worker
+	// started later get the same list.
+	workerInterceptors []interceptor.WorkerInterceptor
 
 	// startWorker starts a worker; onFatal is called if Temporal stops it on its
 	// own later (e.g. the namespace was deleted).
@@ -84,9 +87,10 @@ func (m *Module) Provides() []reflect.Type {
 	}
 }
 
-// Constructors returns the registrars, whose dependencies the module needs.
+// Constructors returns the registrars, the activity pipeline entries and the
+// native interceptors, whose dependencies the module needs.
 func (m *Module) Constructors() []lakta.Constructor {
-	return m.config.Registrars
+	return slices.Concat(m.config.Registrars, m.config.Slots.Constructors(), m.config.ClientInterceptors, m.config.WorkerInterceptors)
 }
 
 // Init builds the lazy client and checks that the registrars succeed on a
@@ -108,14 +112,21 @@ func (m *Module) Init(
 	if err != nil {
 		return oops.Wrapf(err, "failed to create tracing interceptor")
 	}
-	m.tracing = tracing
+
+	// Tracing is given to the client only: the SDK installs a client interceptor
+	// that is also a worker interceptor on every worker of that client, ahead of
+	// the worker's own, and would run it twice if it were in both lists.
+	clientInterceptors, err := buildInterceptors(ctx, []interceptor.ClientInterceptor{tracing}, m.config.ClientInterceptors)
+	if err != nil {
+		return err
+	}
 
 	clientLogger := slox.From(ctx)
 	if l, ok := logger.Get(); ok {
 		clientLogger = l
 	}
 
-	m.client, err = client.NewLazyClient(m.config.ClientOptions(clientLogger, []interceptor.ClientInterceptor{tracing}))
+	m.client, err = client.NewLazyClient(m.config.ClientOptions(clientLogger, clientInterceptors))
 	if err != nil {
 		return oops.Wrapf(err, "failed to create Temporal client")
 	}
@@ -129,7 +140,12 @@ func (m *Module) Init(
 		return nil
 	}
 
-	probe := worker.New(m.client, m.config.TaskQueue, m.config.WorkerOptions(ctx, []interceptor.WorkerInterceptor{tracing}))
+	if err := m.buildWorkerInterceptors(ctx); err != nil {
+		m.client.Close()
+		return err
+	}
+
+	probe := worker.New(m.client, m.config.TaskQueue, m.config.WorkerOptions(ctx, m.workerInterceptors))
 	for _, registrar := range m.config.Registrars {
 		if _, err := registrar.Call(ctx, probe); err != nil {
 			m.client.Close()
@@ -143,6 +159,40 @@ func (m *Module) Init(
 	}
 
 	return nil
+}
+
+// buildWorkerInterceptors puts the activity pipeline first, so the native
+// interceptors run inside it.
+func (m *Module) buildWorkerInterceptors(ctx context.Context) error {
+	runner, err := lakta.BuildTaskRunner(ctx, m.config.Slots)
+	if err != nil {
+		return oops.Wrapf(err, "failed to build activity pipeline")
+	}
+
+	pipeline := &activityPipeline{runner: runner, instance: m.Name()}
+	m.workerInterceptors, err = buildInterceptors(ctx, []interceptor.WorkerInterceptor{pipeline}, m.config.WorkerInterceptors)
+
+	return err
+}
+
+// buildInterceptors appends what the constructors return to the built-in
+// interceptors; a constructor returning nil adds nothing.
+func buildInterceptors[T any](ctx context.Context, interceptors []T, constructors []lakta.Constructor) ([]T, error) {
+	for _, constructor := range constructors {
+		values, err := constructor.Call(ctx)
+		if err != nil {
+			return nil, oops.Wrapf(err, "failed to construct temporal interceptor")
+		}
+
+		if len(values) == 0 {
+			continue
+		}
+		if built, ok := lakta.As[T](values[0]); ok {
+			interceptors = append(interceptors, built)
+		}
+	}
+
+	return interceptors, nil
 }
 
 func (m *Module) registerTelemetry(mp lakta.Optional[otelmetric.MeterProvider], h lakta.Optional[*health.Health]) error {
@@ -269,7 +319,7 @@ func (m *Module) healthLoop(ctx context.Context) {
 }
 
 func (m *Module) defaultStartWorker(ctx context.Context, onFatal func(error)) (stopper, error) { //nolint:ireturn // narrow internal interface
-	opts := m.config.WorkerOptions(ctx, []interceptor.WorkerInterceptor{m.tracing})
+	opts := m.config.WorkerOptions(ctx, m.workerInterceptors)
 	opts.OnFatalError = onFatal
 	w := worker.New(m.client, m.config.TaskQueue, opts)
 	for _, registrar := range m.config.Registrars {
