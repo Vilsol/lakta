@@ -13,6 +13,7 @@ import (
 
 	"connectrpc.com/connect"
 	"github.com/MarvinJWendt/testza"
+	"github.com/Vilsol/lakta/pkg/auth/authz"
 	authconnect "github.com/Vilsol/lakta/pkg/auth/connect"
 	"github.com/Vilsol/lakta/pkg/auth/verifier"
 	"github.com/Vilsol/lakta/pkg/config"
@@ -65,6 +66,14 @@ func streamDeadline(ctx context.Context, _ *connect.Request[wrapperspb.StringVal
 	return s.Send(wrapperspb.String(msg)) //nolint:wrapcheck // test double
 }
 
+func testService(_ context.Context, opts []connect.HandlerOption) (string, http.Handler) {
+	mux := http.NewServeMux()
+	mux.Handle(privateRPC, connect.NewUnaryHandler(privateRPC, whoami, opts...))
+	mux.Handle(publicRPC, connect.NewUnaryHandler(publicRPC, whoami, opts...))
+	mux.Handle(streamRPC, connect.NewServerStreamHandler(streamRPC, streamDeadline, opts...))
+	return "/test.Svc/", mux
+}
+
 type env struct {
 	base string
 	jwks *testkit.JWKS
@@ -103,13 +112,7 @@ func startModules(t *testing.T, jwksUp bool, extra []lakta.Module, authOpts ...c
 			c.Host = "127.0.0.1"
 			c.Port = 0
 		},
-		connectmod.WithService(func(_ context.Context, opts []connect.HandlerOption) (string, http.Handler) {
-			mux := http.NewServeMux()
-			mux.Handle(privateRPC, connect.NewUnaryHandler(privateRPC, whoami, opts...))
-			mux.Handle(publicRPC, connect.NewUnaryHandler(publicRPC, whoami, opts...))
-			mux.Handle(streamRPC, connect.NewServerStreamHandler(streamRPC, streamDeadline, opts...))
-			return "/test.Svc/", mux
-		}),
+		connectmod.WithService(testService),
 	}, authOpts...)...)
 
 	testkit.NewRuntimeHarness(t, append([]lakta.Module{
@@ -130,9 +133,12 @@ func startModules(t *testing.T, jwksUp bool, extra []lakta.Module, authOpts ...c
 	return &env{base: "http://" + testkit.WaitForAddr(t, server).String(), jwks: jwks, logs: logs}
 }
 
+func claims(jwks *testkit.JWKS) map[string]any {
+	return map[string]any{"iss": jwks.IssuerURL("qms-internal"), "aud": audience, "sub": "user-1", "sid": "sess-1", "typ": "Bearer"}
+}
+
 func (e *env) token(opts ...testkit.TokenOption) string {
-	claims := map[string]any{"iss": e.jwks.IssuerURL("qms-internal"), "aud": audience, "sub": "user-1", "sid": "sess-1", "typ": "Bearer"}
-	return e.jwks.Sign(claims, opts...)
+	return e.jwks.Sign(claims(e.jwks), opts...)
 }
 
 func call(t *testing.T, base, procedure, token string) (string, error) {
@@ -154,7 +160,7 @@ func TestNew_MissingRegistryFailsValidate(t *testing.T) {
 
 	for name, opt := range map[string]connectmod.Option{
 		"slot":       connectmod.WithSlot(connectmod.SlotAuth, authconnect.New()),
-		"authorizer": authconnect.WithAuthorizer(&fakeAuthorizer{}),
+		"authorizer": authconnect.WithAuthorizer(authz.Rules{}),
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -173,10 +179,9 @@ func TestNew_WithRegistryNeedsNoVerifierModule(t *testing.T) {
 	testza.AssertNil(t, lakta.NewRuntime(m).Validate())
 }
 
-// A handler mounted by hand, outside any lakta module: the plain interceptor,
-// and the module's error boundary rendering what it returns.
-func TestInterceptor_OnAPlainHandler(t *testing.T) {
-	t.Parallel()
+// plainRegistry is a verifier registry built without a runtime.
+func plainRegistry(t *testing.T) (*testkit.JWKS, *verifier.Registry) {
+	t.Helper()
 
 	jwks := testkit.NewJWKS(t)
 	h := testkit.NewHarness(t)
@@ -186,7 +191,16 @@ func TestInterceptor_OnAPlainHandler(t *testing.T) {
 	})
 	testza.AssertNoError(t, lakta.InitModule(h.Ctx(), m))
 	t.Cleanup(func() { _ = m.Shutdown(h.Ctx()) })
-	reg := lakta.MustInvoke[*verifier.Registry](h.Ctx())
+
+	return jwks, lakta.MustInvoke[*verifier.Registry](h.Ctx())
+}
+
+// A handler mounted by hand, outside any lakta module: the plain interceptor,
+// and the module's error boundary rendering what it returns.
+func TestInterceptor_OnAPlainHandler(t *testing.T) {
+	t.Parallel()
+
+	jwks, reg := plainRegistry(t)
 
 	opts := connect.WithInterceptors(
 		connectmod.NewErrorBoundary(nil),
@@ -205,7 +219,7 @@ func TestInterceptor_OnAPlainHandler(t *testing.T) {
 	testza.AssertNil(t, err)
 	testza.AssertEqual(t, "anonymous", got)
 
-	tok := jwks.Sign(map[string]any{"iss": jwks.IssuerURL("qms-internal"), "aud": audience, "sub": "user-1", "sid": "sess-1"})
+	tok := jwks.Sign(claims(jwks))
 	got, err = call(t, srv.URL, privateRPC, tok)
 	testza.AssertNil(t, err)
 	testza.AssertEqual(t, "user-1|sess-1|"+tok, got)

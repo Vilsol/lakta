@@ -121,6 +121,10 @@ The request ID is in the request context and on the context logger as `request_i
 
 In the access log, `procedure` is the method and the route pattern as registered (`GET /users/:id`), or the path when no route matches it, and `code` is the HTTP status sent, including one the error handler rendered. Requests to the module's own `health_path` route are not logged.
 
+Middleware in a slot runs before routing reaches the request's own route, so `c.Route()` is not that route there. `fiberserver.Procedure(c)` names it the way the access log does: the method and the pattern of the first route registered for that method that matches the path. It reports `false` when no route serves the request. A `HEAD` request for a pattern that has a `GET` route is named as that `GET`, so a rule keyed by `GET /users/:id` covers both; the access log keeps the method the request came with.
+
+`WithMountedHook` receives the procedures the routers registered at the end of `Init`, each once (for example to check that every route carries an authorization rule). A hook error fails `Init`. Middleware added with `app.Use`, the module's own health route and a `HEAD` route whose pattern has a `GET` route are not listed. Routes registered after `Init`, such as those of an app mounted with `app.Use`, are not known to the hook.
+
 `default_deadline` bounds handlers that watch `c.Context()`: one that returns the context's error after the deadline passed is answered 504 (`DEADLINE_EXCEEDED`) by the error handler. A handler that ignores its context runs on. A handler that returns the context's error because the client went away is answered 499 (`CANCELED`). HTTP clients send no deadline of their own, so there is no `max_deadline` key, and the health route is exempt.
 
 ```yaml
@@ -248,7 +252,7 @@ Validation rejects what Fiber would silently replace or ignore: `host` must be a
 
 ## Health endpoint
 
-The module takes `*health.Health` as an optional dependency at `Init`. When `health_path` is set, it serves that registry on the path. With `health_path` set and no health module in the runtime, `Init` fails.
+The module takes `*health.Health` as an optional dependency at `Init`. When `health_path` is set, it serves that registry on the path, for `GET` and `HEAD`. With `health_path` set and no health module in the runtime, `Init` fails.
 
 The route is registered during `Init`, between `SlotRecovery` and `SlotLimits` and ahead of every router:
 

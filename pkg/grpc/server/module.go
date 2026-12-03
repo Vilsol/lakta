@@ -170,6 +170,13 @@ func (m *Module) Init(ctx context.Context, h lakta.Optional[*health.Health]) err
 	}
 	m.addrPort = addrPort
 
+	mounted := m.config.mounted()
+	for _, hook := range m.config.MountedHooks {
+		if err := hook(ctx, mounted); err != nil {
+			return oops.Wrapf(err, "mounted-service hook failed")
+		}
+	}
+
 	return nil
 }
 

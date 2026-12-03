@@ -1,12 +1,12 @@
 ---
 title: Auth (JWT)
-description: Multi-issuer JWT verification with auth-slot add-ons for fiber, gRPC and Connect.
+description: Multi-issuer JWT verification and per-procedure authorization, with add-ons for fiber, gRPC and Connect.
 ---
 
 import ModuleConfig from '../../../components/ModuleConfig.astro';
 import ModuleCodeOnly from '../../../components/ModuleCodeOnly.astro';
 
-`pkg/auth/verifier` verifies bearer JWTs against one or more trusted issuers and provides a `*verifier.Registry` into DI. The add-ons `pkg/auth/fiber` (`authfiber`), `pkg/auth/grpc` (`authgrpc`) and `pkg/auth/connect` (`authconnect`) fill the auth [slot](/lakta/core-concepts/pipeline/) of a server module: they verify the token of every request and stash a `*verifier.Principal` in the request context. Each also comes as a [plain middleware or interceptor](#without-a-server-module), for one route group or a server that is not a lakta module.
+`pkg/auth/verifier` verifies bearer JWTs against one or more trusted issuers and provides a `*verifier.Registry` into DI. The add-ons `pkg/auth/fiber` (`authfiber`), `pkg/auth/grpc` (`authgrpc`) and `pkg/auth/connect` (`authconnect`) fill the auth [slot](/lakta/core-concepts/pipeline/) of a server module: they verify the token of every request and stash a `*verifier.Principal` in the request context. With an [authorizer](#authorization) they fill the authz slot as well, and decide per procedure what the caller must hold. Each also comes as a [plain middleware or interceptor](#without-a-server-module), for one route group or a server that is not a lakta module.
 
 ## Setup
 
@@ -204,9 +204,280 @@ func newApp(reg *verifier.Registry) *fiber.App {
 }
 ```
 
+## Authorization
+
+The auth slot establishes who is calling. Whether that caller may call this procedure is decided one slot further in, in `SlotAuthz`, by an `authz.Authorizer` from `pkg/auth/authz`:
+
+```go compile=decl
+import "context"
+
+type Authorizer interface {
+    // nil allows the call; an AppError refuses it.
+    Authorize(ctx context.Context, procedure string) error
+}
+```
+
+The built-in authorizer is `authz.Rules`: a table from procedure to what its caller must hold, written in code next to the wiring. Each add-on has a `WithAuthorizer(v, opts...)` option that puts an authorizer on its server, and one table can serve all three transports:
+
+```go compile=decl imports="github.com/Vilsol/lakta/pkg/auth/authz,github.com/Vilsol/lakta/pkg/auth/connect,github.com/Vilsol/lakta/pkg/auth/fiber,github.com/Vilsol/lakta/pkg/auth/grpc,github.com/Vilsol/lakta/pkg/grpc/server,github.com/Vilsol/lakta/pkg/http/connect,github.com/Vilsol/lakta/pkg/http/fiber"
+func rules() authz.Rules {
+    return authz.Rules{
+        // gRPC and Connect
+        "/notes.v1.NoteService/Get":    authz.AnyScope("notes:read"),
+        "/notes.v1.NoteService/Create": authz.AllScopes("notes:read", "notes:write"),
+        "/notes.v1.NoteService/Delete": authz.Role("admin"),
+        "/notes.v1.NoteService/Ping":   authz.Public(),
+        "/notes.v1.AuditService/*":     authz.Role("auditor"),
+
+        // fiber
+        "GET /notes/:id":    authz.AnyScope("notes:read"),
+        "POST /notes":       authz.AllScopes("notes:read", "notes:write"),
+        "DELETE /notes/:id": authz.Role("admin"),
+        "GET /ping":         authz.Public(),
+        "GET /audit/*":      authz.Role("auditor"),
+    }
+}
+
+func newHTTPServer() *fiberserver.Module {
+    return fiberserver.NewModule(
+        authfiber.WithAuthorizer(rules()),
+        fiberserver.WithRequiredSlots(fiberserver.SlotAuth, fiberserver.SlotAuthz),
+    )
+}
+
+func newGRPCServer() *grpcserver.Module {
+    return grpcserver.NewModule(
+        authgrpc.WithAuthorizer(rules()),
+        grpcserver.WithRequiredSlots(grpcserver.SlotAuth, grpcserver.SlotAuthz),
+    )
+}
+
+func newConnectServer() *connect.Module {
+    return connect.NewModule(
+        authconnect.WithAuthorizer(rules()),
+        connect.WithRequiredSlots(connect.SlotAuth, connect.SlotAuthz),
+    )
+}
+```
+
+`WithAuthorizer` is the whole wiring. It:
+
+- appends the add-on's `New(opts...)` to `SlotAuth`, so there is no separate `WithSlot(SlotAuth, ...)` to write, and `opts` are the options `New` takes;
+- appends a check to `SlotAuthz` that calls `Authorize` before the handler, for unary and streaming calls alike;
+- has the authorizer checked at startup against everything the server serves: see [Every procedure needs a rule](#every-procedure-needs-a-rule).
+
+What the two slots already hold stays and runs first.
+
+With the table above, a call without a token is rejected by the auth slot with 401 / `UNAUTHENTICATED`, as before. A caller whose token lacks what the rule asks for gets 403 / `PERMISSION_DENIED` with the opaque message `permission denied`. What was missing is the error's cause: it is logged with the failed request (`caller holds none of the scopes [notes:read]`) and never sent.
+
+### Rules
+
+| Rule | Allows |
+|---|---|
+| `authz.Public()` | any call, with or without a token |
+| `authz.Authenticated()` | any caller with a valid token |
+| `authz.AnyScope(scopes...)` | a caller holding at least one of the scopes |
+| `authz.AllScopes(scopes...)` | a caller holding every one of the scopes |
+| `authz.Role(roles...)` | a caller holding at least one of the roles |
+| `authz.Func(fn)` | a caller for whom `fn(ctx, principal)` returns nil |
+
+Scopes and roles are read from the token's `scope_claim` and `roles_claim`. `authz.Func` is for what the others cannot say, such as a claim of your own:
+
+```go compile imports="context,errors,github.com/Vilsol/lakta/pkg/auth/authz,github.com/Vilsol/lakta/pkg/auth/verifier"
+_ = authz.Rules{
+    "/notes.v1.NoteService/Export": authz.Func(func(_ context.Context, p *verifier.Principal) error {
+        if p.Claims["plan"] != "enterprise" {
+            return errors.New("export needs the enterprise plan")
+        }
+        return nil
+    }),
+}
+```
+
+The error `fn` returns is the logged reason and the caller is told `permission denied`. When `fn` returns an [`AppError`](/lakta/modules/errors/) of its own, that is what the caller gets.
+
+### Naming a procedure
+
+A key names a procedure the way `WithPublic` and the access log do:
+
+| Transport | Key | Example |
+|---|---|---|
+| Fiber | the method and the route pattern as registered, group prefixes included | `GET /notes/:id` |
+| gRPC | the full RPC method | `/notes.v1.NoteService/Get` |
+| Connect | the full RPC procedure | `/notes.v1.NoteService/Get` |
+
+A key ending in `/*` stands for every procedure under that prefix: `/notes.v1.AuditService/*` is every RPC of the service, `GET /audit/*` is every `GET` route below `/audit`. The exact key wins over a prefix, and a longer prefix over a shorter one, so a prefix can set the default for a service and single keys the exceptions:
+
+```go compile imports="github.com/Vilsol/lakta/pkg/auth/authz"
+_ = authz.Rules{
+    "/notes.v1.NoteService/*":      authz.AnyScope("notes:read"),
+    "/notes.v1.NoteService/Delete": authz.Role("admin"),
+}
+```
+
+On fiber the method is part of the key, so `GET /audit/*` says nothing about `POST /audit/export`.
+
+### Every procedure needs a rule
+
+A procedure no key matches is refused. So that this is found at deploy and not by a caller, a server given a `Rules` table refuses to start while it serves a procedure without a rule. `Init` fails with every such procedure named:
+
+```text
+no authorization rule for: /notes.v1.NoteService/Archive, /notes.v1.NoteService/List (add a rule for each, or authz.Authenticated() / authz.Public() to say so explicitly)
+```
+
+There is no implicit default: a procedure open to every signed-in caller says `authz.Authenticated()`, and one open to everyone says `authz.Public()`.
+
+What is checked is what passes through the authz slot:
+
+- The module's own health endpoint needs no rule. The fiber [health route](/lakta/modules/http/#health-endpoint) and the gRPC [health service](/lakta/modules/grpc-server/#health-service) bypass the auth and authz slots. A health service the application registers itself is a service like any other and needs one, usually `authz.Public()`.
+- On Connect, a handler mounted with `WithUnprotectedHandler` is outside the slots: the table is neither asked about it nor applied to it.
+- On fiber, a request no route names is not a procedure: the authz slot answers it 404 itself and never passes it on, so nothing runs without a rule. That includes a handler mounted with `app.Use` (static files, a sub-app): mount it on a route, such as `app.Get("/static/*", ...)`, and give that route a rule.
+
+A key for a procedure the server does not serve is not an error, which is what lets one table be shared between servers.
+
+### Public rules
+
+`authz.Public()` opens a procedure in both slots. The authorizer allows it without a caller, and `WithAuthorizer` passes the table's public procedures to the auth slot as its [`WithPublic`](#public-procedures), so no token is asked for. A call that does carry a token is still verified there and rejected if the token is invalid.
+
+A `WithPublic` among `opts` replaces what the table tells the auth slot:
+
+```go compile=decl imports="github.com/Vilsol/lakta/pkg/auth/authz,github.com/Vilsol/lakta/pkg/auth/connect,github.com/Vilsol/lakta/pkg/http/connect"
+func newConnectServer(rules authz.Rules) *connect.Module {
+    return connect.NewModule(
+        authconnect.WithAuthorizer(rules, authconnect.WithPublic(func(string) bool { return false })),
+    )
+}
+```
+
+Every call then needs a token, including the ones the table marks public.
+
+### A custom authorizer
+
+Anything with an `Authorize` method is an authorizer, so the decision can be delegated to a policy engine. `WithAuthorizer` accepts a constructor in place of a value; its parameters are resolved from DI at `Init`, which also makes the server module depend on whatever provides them:
+
+```go compile=decl
+import (
+    "context"
+    "fmt"
+
+    "github.com/Vilsol/lakta/pkg/auth/authz"
+    authconnect "github.com/Vilsol/lakta/pkg/auth/connect"
+    "github.com/Vilsol/lakta/pkg/auth/verifier"
+    apperrors "github.com/Vilsol/lakta/pkg/errors"
+    "github.com/Vilsol/lakta/pkg/http/connect"
+)
+
+// PolicyClient is the application's client for its policy engine, provided
+// with lakta.Provide.
+type PolicyClient struct{}
+
+func (*PolicyClient) Allowed(ctx context.Context, subject, procedure string) (bool, error) {
+    return false, nil
+}
+
+type policyAuthorizer struct{ client *PolicyClient }
+
+func NewPolicyAuthorizer(client *PolicyClient) authz.Authorizer {
+    return policyAuthorizer{client: client}
+}
+
+func (a policyAuthorizer) Authorize(ctx context.Context, procedure string) error {
+    p, ok := verifier.PrincipalFrom(ctx)
+    if !ok {
+        return apperrors.Unauthenticated("authentication required")
+    }
+
+    allowed, err := a.client.Allowed(ctx, p.Subject, procedure)
+    if err != nil {
+        return apperrors.Unavailable("authorization is unavailable").WithCause(err)
+    }
+    if !allowed {
+        return apperrors.PermissionDenied("permission denied").WithCause(fmt.Errorf("policy refuses %s to %s", procedure, p.Subject))
+    }
+
+    return nil
+}
+
+func newConnectServer() *connect.Module {
+    return connect.NewModule(
+        authconnect.WithAuthorizer(NewPolicyAuthorizer),
+        connect.WithRequiredSlots(connect.SlotAuth, connect.SlotAuthz),
+    )
+}
+```
+
+The authorizer is built once and shared by the auth slot, the authz slot and the startup check. It reads the caller with `verifier.PrincipalFrom(ctx)` and returns the error the caller should see; the error boundary renders it like any other `AppError`.
+
+Two optional interfaces give a custom authorizer what `Rules` has. Without them there is no startup check and every procedure needs a token:
+
+| Interface | Method | Effect |
+|---|---|---|
+| `authz.Coverage` | `Covers(ctx, procedures []string) error` | called once at `Init` with every procedure that passes through the authz slot; an error fails startup |
+| `authz.PublicProcedures` | `IsPublic(procedure string) bool` | the auth slot lets these procedures through without a token |
+
+### Checks that depend on the resource
+
+An authorizer sees the procedure and the caller, not the request. "May delete notes" is a rule; "may delete *this* note" depends on the note and belongs in the handler, after it is loaded. The guards are for that: `authgrpc.RequireScope` and `authgrpc.RequireRole` inside a gRPC handler, the `authfiber.Require*` handlers on a fiber route, or the principal itself on any transport:
+
+```go compile=skip
+func (s *NoteServer) Update(ctx context.Context, req *notesv1.UpdateRequest) (*notesv1.Note, error) {
+    note, err := s.notes.Get(ctx, req.GetId())
+    if err != nil {
+        return nil, err
+    }
+
+    // The table already asked for notes:write; a locked note needs more.
+    if note.Locked {
+        if err := authgrpc.RequireRole(ctx, "editor"); err != nil {
+            return nil, err
+        }
+    }
+    // ...
+}
+```
+
+The guards also remain the way to authorize on a server that has no authorizer.
+
+### Requiring the slots
+
+A nil `v` adds nothing, which is what an authorizer left out by a refactor or built only under some configuration amounts to. `WithRequiredSlots(SlotAuth, SlotAuthz)` turns that into a failed `Init` instead of a server that authorizes nothing. On Connect it also refuses a handler mounted outside the slots without `WithUnprotectedHandler`. See [required slots](/lakta/core-concepts/pipeline/#required-slots).
+
+A constructor that returns nil is different: `Init` fails, as it does when the authz slot is replaced after `WithAuthorizer`. In both cases the authentication half would be in place without the authorization that was asked for.
+
+### Authorizing without a server module
+
+Like authentication, the check comes in a [plain form](#without-a-server-module) that takes a ready authorizer and returns the library's own type:
+
+| Add-on | Plain form | Returns |
+|---|---|---|
+| `authfiber` | `AuthorizerMiddleware(a)` | `fiber.Handler` |
+| `authgrpc` | `AuthzUnaryServerInterceptor(a)`, `AuthzStreamServerInterceptor(a)` | `grpc.UnaryServerInterceptor`, `grpc.StreamServerInterceptor` |
+| `authconnect` | `AuthzInterceptor(a)` | `connect.Interceptor` |
+
+It goes inside the authentication middleware or interceptor, which sets the caller it reads. Nothing tells a plain form what the server serves, so there is no startup check: a procedure without a rule is refused when it is called.
+
+```go compile=decl
+import (
+    connectrpc "connectrpc.com/connect"
+
+    "github.com/Vilsol/lakta/pkg/auth/authz"
+    authconnect "github.com/Vilsol/lakta/pkg/auth/connect"
+    "github.com/Vilsol/lakta/pkg/auth/verifier"
+    "github.com/Vilsol/lakta/pkg/http/connect"
+)
+
+func handlerOptions(reg *verifier.Registry, rules authz.Rules) connectrpc.HandlerOption {
+    return connectrpc.WithInterceptors(
+        connect.NewErrorBoundary(nil),
+        authconnect.Interceptor(reg, authconnect.WithPublic(rules.IsPublic)),
+        authconnect.AuthzInterceptor(rules),
+    )
+}
+```
+
 ## Protecting fiber routes
 
-The auth slot authenticates; per-route guards authorize. `RequireScope`, `RequireRole`, `RequireAny` and `RequireAll` are `fiber.Handler`s that answer 403 when the principal lacks what the route asks for and 401 when there is no principal. Put them in front of the handler:
+The auth slot authenticates. Where the server has no [authorizer](#authorization), or a check [depends on the request](#checks-that-depend-on-the-resource), per-route guards authorize. `RequireScope`, `RequireRole`, `RequireAny` and `RequireAll` are `fiber.Handler`s that answer 403 when the principal lacks what the route asks for and 401 when there is no principal. Put them in front of the handler:
 
 ```go compile=decl
 import (
@@ -229,7 +500,7 @@ func createItem(c fiber.Ctx) error { return c.SendStatus(fiber.StatusCreated) }
 
 ## Protecting gRPC methods
 
-`authgrpc.New` covers unary and streaming RPCs. Enforce fine-grained access inside handlers with `authgrpc.RequireScope` / `authgrpc.RequireRole`, which return `PERMISSION_DENIED` when the principal lacks the scope or role and `UNAUTHENTICATED` when there is no principal:
+`authgrpc.New` covers unary and streaming RPCs. Per-procedure rules belong to an [authorizer](#authorization); enforce access that depends on the request inside handlers with `authgrpc.RequireScope` / `authgrpc.RequireRole`, which return `PERMISSION_DENIED` when the principal lacks the scope or role and `UNAUTHENTICATED` when there is no principal:
 
 ```go compile=skip
 func (s *MyServer) DeleteThing(ctx context.Context, req *pb.DeleteThingRequest) (*pb.DeleteThingResponse, error) {
@@ -269,34 +540,7 @@ connect.NewModule(
 
 Handlers read the `*verifier.Principal` (with `Session` from `sid` and the self-redacting `Raw` token for forwarding) via `verifier.PrincipalFrom(ctx)`; `authconnect.RawToken(ctx)` and `authconnect.Session(ctx)` are shortcuts. On top of the error boundary's log line, every rejection emits a `security_event` log line with the internal reason (`missing`, `expired`, `audience`, ...); the wire error stays an opaque `UNAUTHENTICATED`. Streams are cancelled when the token expires.
 
-### With an authorizer
-
-An `authconnect.Authorizer` supplies the authz slot and learns which services are mounted. The interface is:
-
-```go compile=decl
-import (
-    "context"
-
-    "github.com/Vilsol/lakta/pkg/http/connect"
-)
-
-type Authorizer interface {
-    // Slot returns what goes into SlotAuthz, as for connect.WithSlot: an
-    // interceptor, or a constructor returning one. It must wrap streaming handlers too.
-    Slot() any
-    Mounted(ctx context.Context, services []connect.MountedService) error
-}
-```
-
-`authconnect.WithAuthorizer(a, opts...)` wires it in one option: it appends `authconnect.New(opts...)` to `SlotAuth`, appends `a.Slot()` to `SlotAuthz` and adds `a.Mounted` as a [mounted-service hook](/lakta/modules/connect/#mounted-services). What those slots already hold stays and runs first. When `a` also has `IsPublic(procedure string) bool`, those procedures accept calls without a token; a `WithPublic` in `opts` overrides it. A nil `a` adds nothing, so add `connect.WithRequiredSlots(connect.SlotAuth, connect.SlotAuthz)`: a missing authorizer, or a handler mounted outside the slots, then fails `Init`:
-
-```go compile=skip
-connect.NewModule(
-    authconnect.WithAuthorizer(authorizer),
-    connect.WithRequiredSlots(connect.SlotAuth, connect.SlotAuthz),
-    connect.WithService(registrar),
-)
-```
+An [authorizer](#authorization) is wired with `authconnect.WithAuthorizer`, which fills this slot too.
 
 ### Lazy keys and readiness
 

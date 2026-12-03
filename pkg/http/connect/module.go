@@ -96,6 +96,7 @@ func (m *Module) Init(ctx context.Context, profile lakta.Optional[config.Profile
 	}
 
 	var unchained []string
+	chained := make(map[string]bool, len(registrars))
 	for _, reg := range registrars {
 		applied := false
 		probed := append([]connect.Interceptor{appliedProbe{applied: &applied}}, chain...)
@@ -103,12 +104,14 @@ func (m *Module) Init(ctx context.Context, profile lakta.Optional[config.Profile
 		path, h := reg(ctx, m.config.handlerOptions(probed))
 		mux.Handle(path, h)
 		paths = append(paths, path)
-		if !applied {
+		if applied {
+			chained[path] = true
+		} else {
 			unchained = append(unchained, path)
 		}
 	}
 
-	mounted, unresolved := resolveMounted(paths)
+	mounted, unresolved := resolveMounted(paths, chained)
 	unchained = withoutEmptyServices(unchained, mounted)
 	if m.config.chainRequired {
 		if err := m.checkChained(slices.Sorted(maps.Keys(handlers)), unresolved, unchained); err != nil {

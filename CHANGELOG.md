@@ -32,6 +32,15 @@ covered step by step, with every removed option and renamed symbol, in the
   the gRPC and Connect clients).
 - New modules `pkg/http/client` (an `*http.Client` per instance), `pkg/resilience/http` and
   `pkg/resilience/connect`.
+- Authorization on every server transport. The new module `pkg/auth/authz` has the
+  `authz.Authorizer` interface and `authz.Rules`, a table from procedure to what its caller
+  must hold (`Public`, `Authenticated`, `AnyScope`, `AllScopes`, `Role`, `Func`).
+  `authfiber.WithAuthorizer`, `authgrpc.WithAuthorizer` and `authconnect.WithAuthorizer` take
+  an authorizer or a constructor of one and fill the auth and authz slots from it; a server
+  given a rule table fails to start while it serves a procedure without a rule.
+  `grpcserver.WithMountedHook` and `fiberserver.WithMountedHook` report what a server serves
+  and `connect.MountedService.Chained` whether the slots run for a mounted service;
+  `authconnect.AuthzInterceptor` and its gRPC and fiber counterparts are the plain forms.
 - gRPC keepalive settings, `default_deadline` on the gRPC and fiber servers and `max_deadline`
   on the gRPC server, `grpcserver.WithServerOptions`, `grpcserver.WithTapHandle` and
   `grpcclient.WithDialOptions`.
@@ -63,6 +72,9 @@ covered step by step, with every removed option and renamed symbol, in the
   `resfiber`, `resgrpc`, `valfiber` and `valgrpc` (import paths unchanged) and are built with
   `New(opts...)` for a slot. `connect.WithSlot` appends instead of replacing, `connect.SlotOtel`
   is `SlotTelemetry`, `connect.RequestID` is `lakta.RequestID`.
+- **Breaking:** `authconnect.Authorizer` is replaced by `authz.Authorizer`: an authorizer
+  implements `Authorize(ctx, procedure)` instead of supplying an interceptor (`Slot`) and a
+  hook (`Mounted`), and `authconnect.WithAuthorizer` takes one or a constructor of one.
 - **Breaking:** fiber and gRPC servers render errors, validate requests, assign request IDs
   and (fiber) write an access log by default; their handlers receive the real request context.
   The gRPC access and failure logs and the scheduler, pool and bus failure logs have new

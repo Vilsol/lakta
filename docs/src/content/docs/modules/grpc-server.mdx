@@ -174,6 +174,45 @@ OpenTelemetry instruments gRPC through a `stats.Handler`, not an interceptor. It
 
 `WithRequiredSlots` fails `Init` unless each listed slot covers both unary and streaming RPCs. A slot that holds only a unary interceptor does not count as filled.
 
+### Mounted hook
+
+`WithMountedHook` registers a function that runs at the end of `Init` and receives every service the server serves, sorted by name. It lets what sits in a slot check itself against the server before any call arrives. An error from a hook fails `Init`.
+
+```go compile=decl
+import (
+    "context"
+    "fmt"
+
+    grpcserver "github.com/Vilsol/lakta/pkg/grpc/server"
+)
+
+// limitsCover fails startup while a served procedure has no rate limit.
+func limitsCover(limits map[string]int) grpcserver.MountedHook {
+    return func(_ context.Context, services []grpcserver.MountedService) error {
+        for _, service := range services {
+            if service.Exempt {
+                continue
+            }
+            for _, procedure := range service.Procedures() {
+                if _, ok := limits[procedure]; !ok {
+                    return fmt.Errorf("no rate limit for %s", procedure)
+                }
+            }
+        }
+        return nil
+    }
+}
+
+func newServer(limits map[string]int) *grpcserver.Module {
+    return grpcserver.NewModule(grpcserver.WithMountedHook(limitsCover(limits)))
+}
+```
+
+- `Descriptor` is the service's `*grpc.ServiceDesc`. `Procedures()` lists its full method names, `/pkg.Service/Method`, as `info.FullMethod` gives them: unary methods, then streams.
+- `Exempt` is true for the module's own [health service](#health-service) only. Its calls bypass the limits, deadline, auth and authz slots, so nothing in those slots sees its procedures.
+
+`authgrpc.WithAuthorizer` uses this hook to fail startup when a served procedure has no authorization rule; see [Auth](/lakta/modules/auth/).
+
 ### Server options and tap handle
 
 `WithServerOptions` passes `grpc.ServerOption` values to `grpc.NewServer` after the module's own. It is the escape hatch for what the module does not model, such as message size limits. The module has no [`native` block](/lakta/core-concepts/configuration/#the-native-block): grpc-go is configured through `grpc.ServerOption` functions, not a struct, so there are no fields for configuration to name. Interceptors belong in slots: one installed here with `grpc.UnaryInterceptor` runs before the request context is joined with the runtime context.

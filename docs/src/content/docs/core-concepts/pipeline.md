@@ -195,6 +195,8 @@ Each transport seeds some slots. Everything else is empty until an option fills 
 | `SlotValidate` | struct validator behind `c.Bind()` | protovalidate on request messages | protovalidate on request messages |
 | `SlotUser` | | | |
 
+`SlotAuth` and `SlotAuthz` have no built-in; the auth add-ons fill them. `authfiber.New()`, `authgrpc.New()` or `authconnect.New()` in `SlotAuth` verifies the caller's token. The add-on's `WithAuthorizer` fills both slots from one authorizer, such as a rule table, and fails startup while a served procedure has no rule: see [Authorization](/lakta/modules/auth/#authorization).
+
 Transport-specific details are on the module pages: [HTTP (Fiber)](/lakta/modules/http/#request-pipeline), [gRPC server](/lakta/modules/grpc-server/#interceptor-pipeline), [Connect](/lakta/modules/connect/#interceptors).
 
 ## How errors are rendered

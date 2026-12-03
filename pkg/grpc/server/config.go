@@ -79,6 +79,9 @@ type Config struct {
 	// ServerOptions are passed to grpc.NewServer after the module's own (code-only).
 	ServerOptions []grpc.ServerOption `code_only:"WithServerOptions" koanf:"-"`
 
+	// MountedHooks receive the served services at the end of Init (code-only).
+	MountedHooks []MountedHook `code_only:"WithMountedHook" koanf:"-"`
+
 	// requiredSlots repeats what Slots.Require was given: Slots only checks that
 	// a slot is filled, the module also checks that both RPC kinds are covered.
 	requiredSlots []Slot

@@ -285,19 +285,22 @@ func TestWithPublic_MatchesTheRouteTheRequestReaches(t *testing.T) {
 	api.Get("/open", whoami)
 	api.Post("/open", whoami)
 
-	for path, want := range map[string]int{
-		"/api/users/42":  fiber.StatusOK,
-		"/api/users/me":  fiber.StatusUnauthorized,
-		"/api/open":      fiber.StatusOK,
-		"/api/nowhere":   fiber.StatusUnauthorized,
-		"/api/users/1/x": fiber.StatusUnauthorized,
-	} {
-		status, _ := do(t, app, path, "")
-		testza.AssertEqual(t, want, status, path)
+	for range 2 {
+		for path, want := range map[string]int{
+			"/api/users/42":  fiber.StatusOK,
+			"/api/users/me":  fiber.StatusUnauthorized,
+			"/api/open":      fiber.StatusOK,
+			"/api/nowhere":   fiber.StatusUnauthorized,
+			"/api/users/1/x": fiber.StatusUnauthorized,
+		} {
+			status, _ := do(t, app, path, "")
+			testza.AssertEqual(t, want, status, path)
+		}
 	}
 
-	// Asked once per route, not per request.
-	testza.AssertEqual(t, []string{"GET /api/users/me", "GET /api/users/:id", "GET /api/open", "POST /api/open"}, withMethods(asked, "GET", "POST"))
+	// Asked once per procedure, not per request.
+	slices.Sort(asked)
+	testza.AssertEqual(t, []string{"GET /api/open", "GET /api/users/:id", "GET /api/users/me"}, asked)
 
 	// A token still authenticates on a public route, and a bad one is refused.
 	status, body := do(t, app, "/api/open", token(t, nil, nil))
@@ -311,17 +314,6 @@ func TestWithPublic_MatchesTheRouteTheRequestReaches(t *testing.T) {
 	status, _ = do(t, app, "/late", "")
 	testza.AssertEqual(t, fiber.StatusUnauthorized, status)
 	testza.AssertContains(t, asked, "GET /late")
-}
-
-func withMethods(procedures []string, methods ...string) []string {
-	var out []string
-	for _, procedure := range procedures {
-		method, _, _ := strings.Cut(procedure, " ")
-		if slices.Contains(methods, method) {
-			out = append(out, procedure)
-		}
-	}
-	return out
 }
 
 // The verifier module is listed after the fiber module: the slot constructor's

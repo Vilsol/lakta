@@ -6,6 +6,7 @@ use (
 	.
 	./cmd
 	./examples/microservices
+	./pkg/auth/authz
 	./pkg/auth/connect
 	./pkg/auth/fiber
 	./pkg/auth/grpc
@@ -47,6 +48,7 @@ replace github.com/Vilsol/lakta v0.0.6 => .
 
 // Modules added after the last tag; drop each line once it is tagged.
 replace (
+	github.com/Vilsol/lakta/pkg/auth/authz v0.5.1 => ./pkg/auth/authz
 	github.com/Vilsol/lakta/pkg/auth/connect v0.4.1 => ./pkg/auth/connect
 	github.com/Vilsol/lakta/pkg/auth/spiffe v0.4.1 => ./pkg/auth/spiffe
 	github.com/Vilsol/lakta/pkg/http/client v0.5.1 => ./pkg/http/client

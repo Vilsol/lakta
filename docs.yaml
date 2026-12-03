@@ -571,6 +571,9 @@ modules:
       - option: WithServerOptions
         type: '...grpc.ServerOption'
         description: 'Passes options straight to grpc.NewServer, after the module''s own (code-only). It is the escape hatch for what the module does not model, such as message size limits. Interceptors belong in slots: one installed here with grpc.UnaryInterceptor runs before the request context is joined with the runtime''s'
+      - option: WithMountedHook
+        type: grpcserver.MountedHook
+        description: Registers a hook that receives the served services, sorted by name (code-only)
   - category: health
     type: health
     package: github.com/Vilsol/lakta/pkg/health
@@ -1267,6 +1270,9 @@ modules:
       - option: WithRouter
         type: any
         description: 'Adds a router function, invoked during Init in registration order (code-only), after the slot pipeline is in place: middleware a router adds with app.Use or on a group runs inside it. The router takes the *fiber.App, optionally a context.Context, and any further parameters are resolved from DI; it may return an error:'
+      - option: WithMountedHook
+        type: fiberserver.MountedHook
+        description: 'Registers a hook that receives the procedures the app serves, each once: every route the routers registered, without middleware added with app.Use and without the module''s own health route, which no slot from limits inwards sees. A HEAD route whose pattern has a GET route is that GET''s procedure (see Procedure) and is not listed. Routes registered after Init, such as those of an app mounted with app.Use, are not known yet'
   - category: http
     type: management
     package: github.com/Vilsol/lakta/pkg/http/management

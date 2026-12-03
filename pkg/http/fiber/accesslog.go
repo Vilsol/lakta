@@ -4,7 +4,6 @@ import (
 	"context"
 	"log/slog"
 	"strings"
-	"sync/atomic"
 	"time"
 
 	errfiber "github.com/Vilsol/lakta/pkg/errors/fiber"
@@ -37,8 +36,6 @@ func unlogged(h fiber.Handler) fiber.Handler {
 // reading. Telemetry still records them. A health route the application
 // registers itself is logged like any other.
 func newAccessLog() fiber.Handler {
-	patterns := &routePatterns{}
-
 	return func(c fiber.Ctx) error {
 		ctx, start := c.Context(), time.Now()
 
@@ -48,7 +45,7 @@ func newAccessLog() fiber.Handler {
 		case c.Locals(unloggedRoute{}) != nil:
 			return err //nolint:wrapcheck // handler errors must reach fiber's error handler unchanged
 		case err == nil:
-			patterns.logFinished(ctx, c, start)
+			logFinished(ctx, c, start)
 			return nil
 		}
 
@@ -56,7 +53,7 @@ func newAccessLog() fiber.Handler {
 		// it runs once the error has left the pipeline: atBoundary writes
 		// the line then. Rendering here instead would hide the error from the
 		// slots further out.
-		c.Locals(pendingAccessLog{}, func() { patterns.logFinished(ctx, c, start) })
+		c.Locals(pendingAccessLog{}, func() { logFinished(ctx, c, start) })
 
 		return err //nolint:wrapcheck // handler errors must reach fiber's error handler unchanged
 	}
@@ -70,7 +67,6 @@ func atBoundary(render fiber.ErrorHandler) fiber.ErrorHandler {
 	if render == nil {
 		render = fiber.DefaultErrorHandler
 	}
-	patterns := &routePatterns{}
 
 	return func(c fiber.Ctx, err error) error {
 		// The outer slots have put their own context back by now, and it
@@ -87,7 +83,7 @@ func atBoundary(render fiber.ErrorHandler) fiber.ErrorHandler {
 			level = slog.LevelError
 		}
 		slox.Log(c.Context(), level, "http request failed",
-			slog.String("procedure", c.Method()+" "+patterns.of(c)),
+			slog.String("procedure", c.Method()+" "+routePattern(c)),
 			slog.Int("code", status),
 			slog.String("error_code", string(errfiber.Code(c))),
 			slog.Any("error", err))
@@ -100,49 +96,29 @@ func atBoundary(render fiber.ErrorHandler) fiber.ErrorHandler {
 	}
 }
 
-// routePatterns names the route of a request by its pattern as registered, so
-// the procedure's cardinality stays bounded. A request a slot answered before
-// routing got to its route (shed, unauthenticated) has no matched route yet:
-// the pattern is then the first one registered for the method that matches
-// the path, which is the route it was heading for.
-type routePatterns struct {
-	table atomic.Pointer[patternTable]
-}
-
-type patternTable struct {
-	handlers uint32
-	config   fiber.Config
-	byMethod map[string][]string
-}
-
-func (r *routePatterns) logFinished(ctx context.Context, c fiber.Ctx, start time.Time) {
+func logFinished(ctx context.Context, c fiber.Ctx, start time.Time) {
 	slox.Info(ctx, "finished http request",
-		slog.String("procedure", c.Method()+" "+r.of(c)),
+		slog.String("procedure", c.Method()+" "+routePattern(c)),
 		slog.Int("code", c.Response().StatusCode()),
 		slog.Int64("duration_ms", time.Since(start).Milliseconds()))
 }
 
-func (r *routePatterns) of(c fiber.Ctx) string {
+// routePattern names the route of a request by its pattern as registered, so
+// the procedure's cardinality stays bounded. It is the pattern Procedure gave
+// the slots when one of them asked. A request a slot answered before routing
+// got to its route (shed, unauthenticated) has no matched route yet: the
+// pattern is then the one of the route it was heading for.
+func routePattern(c fiber.Ctx) string {
+	if route, ok := c.Locals(procedureLocal{}).(*procedureRoute); ok && route != nil {
+		return route.pattern
+	}
+
 	if c.Matched() {
 		return c.Route().Path
 	}
 
-	app := c.App()
-
-	// Rebuilt when routes were registered since: the handler count only grows.
-	table := r.table.Load()
-	if table == nil || table.handlers != app.HandlersCount() {
-		table = &patternTable{handlers: app.HandlersCount(), config: app.Config(), byMethod: make(map[string][]string)}
-		for _, route := range app.GetRoutes(true) {
-			table.byMethod[route.Method] = append(table.byMethod[route.Method], route.Path)
-		}
-		r.table.Store(table)
-	}
-
-	for _, pattern := range table.byMethod[c.Method()] {
-		if fiber.RoutePatternMatch(c.Path(), pattern, table.config) {
-			return pattern
-		}
+	if route := routeOf(c); route != nil {
+		return route.pattern
 	}
 
 	// fiber reuses the path's memory for the next request; a log handler may keep the record longer.

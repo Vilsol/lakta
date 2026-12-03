@@ -23,6 +23,8 @@ type Constructor struct {
 	supplied   []reflect.Type
 	out        []reflect.Type
 	returnsErr bool
+	// then, when set, turns the first result into what the constructor yields.
+	then func(v any) (any, error)
 }
 
 // NewConstructor wraps fn. supplied lists parameter types the caller passes to
@@ -190,7 +192,47 @@ func (c Constructor) invoke(ctx context.Context, resolved []reflect.Value, suppl
 		out[i] = r.Interface()
 	}
 
-	return out, nil
+	if c.then == nil {
+		return out, nil
+	}
+	if len(out) == 0 || isNil(out[0]) {
+		return nil, nil
+	}
+
+	mapped, err := c.then(out[0])
+	if err != nil {
+		return nil, oops.With("constructor", c.name).Wrapf(err, "constructor %s failed", c.name)
+	}
+
+	return []any{mapped}, nil
+}
+
+// MapConstructor returns a constructor with c's name and parameters that
+// yields fn applied to c's first result. An option taking "a T or a
+// constructor of T" uses it to turn the T into what its module runs (an
+// interceptor around an authorizer, say), while the runtime still sees the
+// dependencies of the constructor the application wrote. When c yields
+// nothing or nil, fn is not called and the result yields nothing either.
+func MapConstructor[T, U any](c Constructor, fn func(T) (U, error)) Constructor {
+	name, previous := c.name, c.then
+
+	c.out = []reflect.Type{reflect.TypeFor[U]()}
+	c.then = func(v any) (any, error) {
+		if previous != nil {
+			var err error
+			if v, err = previous(v); err != nil || isNil(v) {
+				return nil, err
+			}
+		}
+
+		typed, ok := As[T](v)
+		if !ok {
+			return nil, oops.Errorf("%s returned a %T, not a %v", name, v, reflect.TypeFor[T]())
+		}
+		return fn(typed)
+	}
+
+	return c
 }
 
 // dependenciesOf returns the deduplicated required parameter types of all

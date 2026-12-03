@@ -257,3 +257,52 @@ func TestConstructor_NoDependenciesRunsWithoutDI(t *testing.T) {
 	testza.AssertNil(t, err)
 	testza.AssertEqual(t, []any{"ok"}, out)
 }
+
+func TestMapConstructor_KeepsTheDependenciesAndMapsTheResult(t *testing.T) {
+	t.Parallel()
+
+	base := lakta.NewConstructor(func(repo *ctorRepo) *ctorService { return &ctorService{repo: repo} })
+	mapped := lakta.MapConstructor(base, func(svc *ctorService) (string, error) { return "service on " + svc.repo.dsn, nil })
+
+	testza.AssertEqual(t, base.Name(), mapped.Name())
+	testza.AssertEqual(t, base.Dependencies(), mapped.Dependencies())
+	testza.AssertEqual(t, []reflect.Type{reflect.TypeFor[string]()}, mapped.Provides())
+
+	h := testkit.NewHarness(t)
+	testkit.WithValue(h, &ctorRepo{dsn: "pg"})
+
+	results, err := mapped.Call(h.Ctx())
+	testza.AssertNil(t, err)
+	testza.AssertEqual(t, []any{"service on pg"}, results)
+
+	// Mapping again composes.
+	twice := lakta.MapConstructor(mapped, func(s string) (int, error) { return len(s), nil })
+	results, err = twice.Call(h.Ctx())
+	testza.AssertNil(t, err)
+	testza.AssertEqual(t, []any{len("service on pg")}, results)
+}
+
+func TestMapConstructor_NilYieldsNothingAndAnErrorNamesTheConstructor(t *testing.T) {
+	t.Parallel()
+
+	called := false
+	nothing := lakta.MapConstructor(
+		lakta.NewConstructor(func() *ctorService { return nil }),
+		func(*ctorService) (string, error) { called = true; return "x", nil },
+	)
+
+	results, err := nothing.Call(lakta.NewContext(t.Context()))
+	testza.AssertNil(t, err)
+	testza.AssertLen(t, results, 0)
+	testza.AssertFalse(t, called)
+
+	failing := lakta.MapConstructor(
+		lakta.NewConstructor(func() *ctorService { return &ctorService{} }),
+		func(*ctorService) (string, error) { return "", errors.New("no rules") },
+	)
+
+	_, err = failing.Call(lakta.NewContext(t.Context()))
+	testza.AssertNotNil(t, err)
+	testza.AssertContains(t, err.Error(), failing.Name())
+	testza.AssertContains(t, err.Error(), "no rules")
+}

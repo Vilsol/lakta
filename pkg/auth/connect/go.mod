@@ -6,9 +6,11 @@ require (
 	connectrpc.com/connect v1.20.0
 	github.com/MarvinJWendt/testza v0.5.2
 	github.com/Vilsol/lakta v0.5.1
+	github.com/Vilsol/lakta/pkg/auth/authz v0.5.1
 	github.com/Vilsol/lakta/pkg/auth/verifier v0.5.1
 	github.com/Vilsol/lakta/pkg/http/connect v0.5.1
 	github.com/Vilsol/lakta/pkg/testkit v0.5.1
+	github.com/samber/oops v1.23.0
 	google.golang.org/protobuf v1.36.11
 )
 
@@ -65,7 +67,6 @@ require (
 	github.com/samber/do/v2 v2.1.0 // indirect
 	github.com/samber/go-type-to-string v1.8.0 // indirect
 	github.com/samber/lo v1.53.0 // indirect
-	github.com/samber/oops v1.23.0 // indirect
 	github.com/segmentio/asm v1.2.1 // indirect
 	github.com/sergi/go-diff v1.4.0 // indirect
 	github.com/sourcegraph/conc v0.3.0 // indirect

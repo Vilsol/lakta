@@ -94,7 +94,9 @@ func (m *Module) Init(ctx context.Context, h lakta.Optional[*health.Health]) (*R
 		if !ok {
 			return nil, oops.Errorf("failed to get health instance: health_path is set but no *health.Health is provided")
 		}
-		app.Get(m.config.HealthPath, unlogged(adaptor.HTTPHandlerFunc(instance.HandlerFunc)))
+		// HEAD is registered here too: the HEAD route fiber adds for a GET
+		// route at startup would come after the inner slots.
+		app.Add([]string{fiber.MethodGet, fiber.MethodHead}, m.config.HealthPath, unlogged(adaptor.HTTPHandlerFunc(instance.HandlerFunc)))
 	}
 
 	for _, handler := range pipe.inner {
@@ -104,6 +106,13 @@ func (m *Module) Init(ctx context.Context, h lakta.Optional[*health.Health]) (*R
 	for _, router := range m.config.Routers {
 		if _, err = router.Call(ctx, app); err != nil {
 			return nil, oops.Wrapf(err, "failed to register routes")
+		}
+	}
+
+	mounted := m.config.mountedRoutes(app)
+	for _, hook := range m.config.MountedHooks {
+		if err = hook(ctx, mounted); err != nil {
+			return nil, oops.Wrapf(err, "mounted-route hook failed")
 		}
 	}
 

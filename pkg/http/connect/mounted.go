@@ -12,6 +12,10 @@ import (
 type MountedService struct {
 	Path       string
 	Descriptor protoreflect.ServiceDescriptor
+	// Chained reports whether the interceptor slots run for the service's
+	// RPCs: true for a WithService registrar that used the handler options it
+	// was given, false for a WithHandler or WithUnprotectedHandler mount.
+	Chained bool
 }
 
 // MountedHook runs in Init after every service is mounted (interceptors are
@@ -26,8 +30,8 @@ func WithMountedHook(fn MountedHook) Option {
 
 // resolveMounted maps mux paths ("/pkg.Service/") to service descriptors from
 // the global registry; paths that are not protobuf services are returned as
-// unresolved.
-func resolveMounted(paths []string) ([]MountedService, []string) {
+// unresolved. chained holds the paths whose handlers took the slot chain.
+func resolveMounted(paths []string, chained map[string]bool) ([]MountedService, []string) {
 	services := make([]MountedService, 0, len(paths))
 	var unresolved []string
 	for _, path := range paths {
@@ -46,7 +50,7 @@ func resolveMounted(paths []string) ([]MountedService, []string) {
 			unresolved = append(unresolved, path)
 			continue
 		}
-		services = append(services, MountedService{Path: path, Descriptor: sd})
+		services = append(services, MountedService{Path: path, Descriptor: sd, Chained: chained[path]})
 	}
 	return services, unresolved
 }

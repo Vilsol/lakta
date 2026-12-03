@@ -5,6 +5,7 @@ go 1.26.4
 require (
 	github.com/MarvinJWendt/testza v0.5.2
 	github.com/Vilsol/lakta v0.5.1
+	github.com/Vilsol/lakta/pkg/auth/authz v0.5.1
 	github.com/Vilsol/lakta/pkg/auth/verifier v0.5.1
 	github.com/Vilsol/lakta/pkg/errors/grpc v0.5.1
 	github.com/Vilsol/lakta/pkg/grpc v0.5.1

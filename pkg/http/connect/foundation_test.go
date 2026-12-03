@@ -437,6 +437,25 @@ func TestMountedHook_ReceivesServiceDescriptors(t *testing.T) {
 	testza.AssertEqual(t, "/test.v1.EchoService/", got[0].Path)
 	testza.AssertEqual(t, "test.v1.EchoService", string(got[0].Descriptor.FullName()))
 	testza.AssertEqual(t, 2, got[0].Descriptor.Methods().Len())
+	testza.AssertTrue(t, got[0].Chained)
+}
+
+func TestMountedHook_ServiceMountedAsHandlerIsNotChained(t *testing.T) {
+	t.Parallel()
+
+	var got []connectmod.MountedService
+	m := connectmod.NewModule(
+		connectmod.WithUnprotectedHandler(testv1connect.NewEchoServiceHandler(behaviorServer{})),
+		connectmod.WithMountedHook(func(_ context.Context, services []connectmod.MountedService) error {
+			got = services
+			return nil
+		}),
+	)
+	testza.AssertNil(t, lakta.InitModule(testkit.NewHarness(t).Ctx(), m))
+
+	testza.AssertEqual(t, 1, len(got))
+	testza.AssertEqual(t, "/test.v1.EchoService/", got[0].Path)
+	testza.AssertFalse(t, got[0].Chained)
 }
 
 func TestMountedHook_ErrorFailsInit(t *testing.T) {

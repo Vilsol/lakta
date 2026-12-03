@@ -1,0 +1,113 @@
+package authgrpc
+
+import (
+	"context"
+
+	"github.com/Vilsol/lakta/pkg/auth/authz"
+	grpcserver "github.com/Vilsol/lakta/pkg/grpc/server"
+	"github.com/Vilsol/lakta/pkg/lakta"
+	"github.com/samber/oops"
+	"google.golang.org/grpc"
+)
+
+const withAuthorizer = "authgrpc.WithAuthorizer"
+
+// WithAuthorizer makes v decide who may call what on the server. v is an
+// authz.Authorizer, such as an authz.Rules table, or a constructor returning
+// one whose parameters are resolved from DI at Init; it is built once.
+//
+//	grpcserver.NewModule(
+//		grpcserver.WithService(&notesv1.NoteService_ServiceDesc, NewNoteServer),
+//		authgrpc.WithAuthorizer(authz.Rules{
+//			"/notes.v1.NoteService/Get":    authz.AnyScope("notes:read"),
+//			"/notes.v1.NoteService/Delete": authz.Role("admin"),
+//			"/notes.v1.NoteService/Ping":   authz.Public(),
+//		}),
+//	)
+//
+// It appends New(opts...) to SlotAuth, with WithPublic set first from the
+// authorizer's IsPublic when it is an authz.PublicProcedures, so opts can
+// override it. It appends to SlotAuthz an entry that asks the authorizer
+// before every unary and streaming call. What those slots already hold stays
+// and runs first. When the authorizer is an authz.Coverage, Init fails unless
+// it covers every procedure the server serves; the module's own health
+// service bypasses both slots and is not asked about.
+//
+// A nil v adds nothing; combine with grpcserver.WithRequiredSlots so a
+// missing authorizer fails Init. A constructor that
+// returns nil fails Init, as does replacing the authz slot afterwards:
+// authentication without the authorization that was asked for is never
+// what was meant.
+func WithAuthorizer(v any, opts ...Option) grpcserver.Option {
+	// Panics on a v of the wrong shape here, at the call site.
+	source := lakta.ConstructorFor[authz.Authorizer](withAuthorizer, v)
+	if len(source.Provides()) == 0 {
+		return func(*grpcserver.Config) {}
+	}
+
+	return func(c *grpcserver.Config) {
+		// One per server: the authz entry builds it at Init, the public check
+		// and the coverage hook read it afterwards.
+		built := new(authz.Authorizer)
+
+		public := WithPublic(func(procedure string) bool {
+			p, ok := (*built).(authz.PublicProcedures)
+			return ok && p.IsPublic(procedure)
+		})
+
+		grpcserver.WithSlot(grpcserver.SlotAuth, New(append([]Option{public}, opts...)...))(c)
+		c.Slots.Append(grpcserver.SlotAuthz, lakta.MapConstructor(source, func(a authz.Authorizer) (Interceptors, error) {
+			*built = a
+			return Interceptors{Unary: AuthzUnaryServerInterceptor(a), Stream: AuthzStreamServerInterceptor(a)}, nil
+		}))
+		grpcserver.WithMountedHook(func(ctx context.Context, services []grpcserver.MountedService) error {
+			// Authentication is in place by now; running on without the
+			// authorization that was asked for would be the worst outcome.
+			if *built == nil {
+				return oops.Errorf("%s: no authorizer was built: its constructor returned nil, or the authz slot was replaced after it", withAuthorizer)
+			}
+
+			coverage, ok := (*built).(authz.Coverage)
+			if !ok {
+				return nil
+			}
+
+			var procedures []string
+			for _, service := range services {
+				if !service.Exempt {
+					procedures = append(procedures, service.Procedures()...)
+				}
+			}
+
+			return oops.Wrapf(coverage.Covers(ctx, procedures), "the authorizer does not cover the grpc server")
+		})(c)
+	}
+}
+
+// AuthzUnaryServerInterceptor asks a whether the caller may make the call
+// before the handler runs, and returns its refusal unchanged. The procedure
+// it asks about is the full RPC method, "/pkg.Service/Method".
+//
+// It is the plain form of what WithAuthorizer puts in SlotAuthz, for a
+// grpc.Server built by hand. It belongs inside UnaryServerInterceptor, which
+// sets the caller the authorizer reads, and like it needs
+// errgrpc.UnaryServerInterceptor outside to render the refusal.
+func AuthzUnaryServerInterceptor(a authz.Authorizer) grpc.UnaryServerInterceptor {
+	return func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
+		if err := a.Authorize(ctx, info.FullMethod); err != nil {
+			return nil, err //nolint:wrapcheck // the authorizer returns a renderable AppError; must pass through unwrapped
+		}
+		return handler(ctx, req)
+	}
+}
+
+// AuthzStreamServerInterceptor is AuthzUnaryServerInterceptor for streaming
+// RPCs: it asks once, before the handler runs.
+func AuthzStreamServerInterceptor(a authz.Authorizer) grpc.StreamServerInterceptor {
+	return func(srv any, ss grpc.ServerStream, info *grpc.StreamServerInfo, handler grpc.StreamHandler) error {
+		if err := a.Authorize(ss.Context(), info.FullMethod); err != nil {
+			return err //nolint:wrapcheck // the authorizer returns a renderable AppError; must pass through unwrapped
+		}
+		return handler(srv, ss)
+	}
+}

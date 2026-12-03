@@ -748,6 +748,60 @@ connect.NewModule(
 )
 ```
 
+### Authorizers on Connect
+
+`authconnect.Authorizer` is gone. An authorizer is now an `authz.Authorizer` from the new module `pkg/auth/authz`, the same interface on fiber, gRPC and Connect. It answers for one call instead of supplying an interceptor and a mounted-service hook.
+
+Before:
+
+```go compile=skip
+type Authorizer interface {
+    Slot() func(ctx context.Context) (connectrpc.Interceptor, error)
+    Mounted(ctx context.Context, services []connect.MountedService) error
+}
+
+// scopes maps a procedure to the scope its caller needs; "" is public.
+type authorizer struct{ scopes map[string]string }
+
+func (a *authorizer) Slot() func(ctx context.Context) (connectrpc.Interceptor, error) {
+    return func(context.Context) (connectrpc.Interceptor, error) { return &scopeInterceptor{scopes: a.scopes}, nil }
+}
+
+func (a *authorizer) Mounted(_ context.Context, services []connect.MountedService) error {
+    // fail for an RPC of a mounted service that has no entry in a.scopes
+}
+
+func (a *authorizer) IsPublic(procedure string) bool { return a.scopes[procedure] == "" }
+
+connect.NewModule(authconnect.WithAuthorizer(&authorizer{scopes: scopes}))
+```
+
+After, when the authorizer was a table of scopes or roles, the built-in `authz.Rules` replaces it together with its interceptor and its coverage check:
+
+```go compile=decl imports="github.com/Vilsol/lakta/pkg/auth/authz,github.com/Vilsol/lakta/pkg/auth/connect,github.com/Vilsol/lakta/pkg/http/connect"
+func newServer() *connect.Module {
+    return connect.NewModule(
+        authconnect.WithAuthorizer(authz.Rules{
+            "/notes.v1.NoteService/Get":    authz.AnyScope("notes:read"),
+            "/notes.v1.NoteService/Delete": authz.Role("admin"),
+            "/notes.v1.NoteService/Ping":   authz.Public(),
+        }),
+        connect.WithRequiredSlots(connect.SlotAuth, connect.SlotAuthz),
+    )
+}
+```
+
+An authorizer that decides some other way keeps its own type and changes its methods:
+
+| v0.5.1 | v0.6 |
+|---|---|
+| `Slot()` returning an interceptor factory | `Authorize(ctx, procedure) error`: nil allows the call, an `AppError` refuses it. The add-on supplies the interceptor, for unary and streaming RPCs |
+| `Mounted(ctx, services)` | optional `Covers(ctx, procedures []string) error` (`authz.Coverage`), called once at `Init` with the full name of every RPC that passes through the slots; an error fails startup |
+| `IsPublic(procedure) bool` | unchanged; the interface is now named `authz.PublicProcedures` |
+| `authconnect.WithAuthorizer(a, opts...)` taking an `Authorizer` | takes an `authz.Authorizer`, or a constructor returning one whose parameters come from DI |
+
+`Covers` receives procedure names, not descriptors, and leaves out services mounted with `WithHandler` or `WithUnprotectedHandler`, which the slots never see. An authorizer that read the descriptors, for example to take its rules from method options, adds its own `connect.WithMountedHook` next to `WithAuthorizer`. See [Authorization](/lakta/modules/auth/#authorization).
+
 ### Limits
 
 The resilience add-ons take the policy name first and the registry from DI, and go in the limits slot.
@@ -1485,7 +1539,7 @@ Import paths are unchanged. Only the package name changed, so an import that alr
 | `github.com/Vilsol/lakta/pkg/validation/fiber` | `fiber` | `valfiber` |
 | `github.com/Vilsol/lakta/pkg/validation/grpc` | `grpc` | `valgrpc` |
 
-New modules, to `go get` when first used: `pkg/http/client` (`httpclient`), `pkg/resilience/connect` (`resconnect`), `pkg/resilience/http` (`reshttp`).
+New modules, to `go get` when first used: `pkg/auth/authz` (`authz`), `pkg/http/client` (`httpclient`), `pkg/resilience/connect` (`resconnect`), `pkg/resilience/http` (`reshttp`).
 
 ### Renamed and replaced symbols
 
@@ -1506,6 +1560,7 @@ New modules, to `go get` when first used: `pkg/http/client` (`httpclient`), `pkg
 | `apperrors.New("MY_CODE", msg)` | a canonical constructor with `.WithReason("MY_CODE")` |
 | `connect.WithSlot(slot, factory)` to replace a built-in | `connect.ReplaceSlot(slot, factory)` |
 | `authconnect.WithPublicProcedures(fn)` | `authconnect.WithPublic(fn)` |
+| `authconnect.Authorizer` (`Slot`, `Mounted`) | `authz.Authorizer` (`Authorize`), or the `authz.Rules` table; see [Authorizers on Connect](#authorizers-on-connect) |
 | `authfiber.New(reg, name)` | `authfiber.New(opts...)` in `SlotAuth` |
 | `authfiber.Optional(reg, name)` | `authfiber.New(authfiber.WithOptional())` |
 | `authgrpc.NewUnaryServerInterceptor(reg, name)`, `authgrpc.NewStreamServerInterceptor(reg, name)` | `authgrpc.New(opts...)` in `SlotAuth` |

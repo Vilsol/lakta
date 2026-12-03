@@ -36,7 +36,8 @@ A pass over every switch worth flipping before a Lakta service takes real traffi
 
 - [ ] **Debug/actuator endpoints are disabled, authed, or absent** — pprof and config dumps do not belong on the public internet
 - [ ] **Every server module requires its auth slot** — `WithRequiredSlots(SlotAuth)` on each fiber, gRPC and Connect module (plus `SlotAuthz` where an authorizer is used) makes startup fail when the slot ends up empty, instead of serving unauthenticated ([request pipeline](/lakta/core-concepts/pipeline/#required-slots))
-- [ ] **Public procedures are an explicit list** — the auth slot denies by default; review what `WithPublic` lets through on each transport rather than opting individual routes in ([auth](/lakta/modules/auth/#public-procedures))
+- [ ] **Public procedures are an explicit list** — the auth slot denies by default; review what `WithPublic`, or `authz.Public()` in a rule table, lets through on each transport rather than opting individual routes in ([auth](/lakta/modules/auth/#public-procedures))
+- [ ] **Every procedure has an authorization rule** — with `WithAuthorizer` and an `authz.Rules` table, startup fails while the server serves a procedure no rule covers; review which procedures the table leaves at `authz.Authenticated()` ([authorization](/lakta/modules/auth/#every-procedure-needs-a-rule))
 - [ ] **Nothing is mounted outside the pipeline by accident** — on Connect, required slots refuse a plain `WithHandler`; anything meant to be outside is declared with `WithUnprotectedHandler` ([Connect](/lakta/modules/connect/#required-slots))
 
 ## Last

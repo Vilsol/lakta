@@ -3,9 +3,9 @@
 //
 //	connect.WithSlot(connect.SlotAuth, authconnect.New(authconnect.WithPublic(isPublic)))
 //
-// or, with an authorizer that fills the authz slot too, WithAuthorizer.
-// Interceptor is the same check as a plain connect.Interceptor, for a handler
-// that is not mounted on a lakta module.
+// or, with an authz.Authorizer that fills the authz slot too, WithAuthorizer.
+// Interceptor and AuthzInterceptor are the same checks as plain
+// connect.Interceptors, for a handler that is not mounted on a lakta module.
 //
 // A missing token passes only for public procedures; an invalid token is
 // always rejected. Rejections are opaque UNAUTHENTICATED errors and emit a

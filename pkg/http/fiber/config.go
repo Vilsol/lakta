@@ -116,6 +116,9 @@ type Config struct {
 	// Routers are the router functions that register routes on the Fiber
 	// application, invoked during Init in registration order.
 	Routers []lakta.Constructor `code_only:"WithRouter" koanf:"-"`
+
+	// MountedHooks receive the procedures the routers registered at the end of Init.
+	MountedHooks []MountedHook `code_only:"WithMountedHook" koanf:"-"`
 }
 
 // TrustProxyConfig selects the proxies whose forwarding headers are believed.

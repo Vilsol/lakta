@@ -5,14 +5,17 @@ go 1.26.4
 require (
 	github.com/MarvinJWendt/testza v0.5.2
 	github.com/Vilsol/lakta v0.5.1
+	github.com/Vilsol/lakta/pkg/auth/authz v0.5.1
 	github.com/Vilsol/lakta/pkg/auth/verifier v0.5.1
 	github.com/Vilsol/lakta/pkg/errors/fiber v0.5.1
 	github.com/Vilsol/lakta/pkg/http/fiber v0.5.1
 	github.com/Vilsol/lakta/pkg/testkit v0.5.1
 	github.com/gofiber/fiber/v3 v3.4.0
+	github.com/hellofresh/health-go/v5 v5.5.5
 	github.com/knadh/koanf/providers/confmap v1.0.0
 	github.com/knadh/koanf/v2 v2.3.5
 	github.com/lestrrat-go/jwx/v3 v3.2.0
+	github.com/samber/oops v1.23.0
 )
 
 require (
@@ -39,7 +42,6 @@ require (
 	github.com/gofiber/utils/v2 v2.2.0 // indirect
 	github.com/google/uuid v1.6.0 // indirect
 	github.com/gookit/color v1.6.1 // indirect
-	github.com/hellofresh/health-go/v5 v5.5.5 // indirect
 	github.com/klauspost/compress v1.19.0 // indirect
 	github.com/klauspost/cpuid/v2 v2.3.0 // indirect
 	github.com/knadh/koanf/maps v0.1.2 // indirect
@@ -68,7 +70,6 @@ require (
 	github.com/samber/do/v2 v2.1.0 // indirect
 	github.com/samber/go-type-to-string v1.8.0 // indirect
 	github.com/samber/lo v1.53.0 // indirect
-	github.com/samber/oops v1.23.0 // indirect
 	github.com/segmentio/asm v1.2.1 // indirect
 	github.com/sergi/go-diff v1.4.0 // indirect
 	github.com/sourcegraph/conc v0.3.0 // indirect

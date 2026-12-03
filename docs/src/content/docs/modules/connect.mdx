@@ -153,7 +153,7 @@ With `WithTLSProvider` (for example `spiffe.ServerTLS()`), the server requires c
 
 ### Mounted services
 
-`WithMountedHook` receives the descriptors of every mounted protobuf service at the end of `Init` (for example to check that every RPC carries an authorization rule). A hook error fails `Init`. Paths that are not protobuf services are not passed to hooks; with required slots they fail `Init` instead.
+`WithMountedHook` receives the descriptors of every mounted protobuf service at the end of `Init` (for example to check that every RPC carries an authorization rule). A hook error fails `Init`. Paths that are not protobuf services are not passed to hooks; with required slots they fail `Init` instead. Each `MountedService` says whether it is `Chained`, that is, whether the slots run for its calls: a service mounted with `WithHandler` or `WithUnprotectedHandler` is not, so an [authorizer](/lakta/modules/auth/#authorization) needs no rule for it.
 
 ## Outbound client
 

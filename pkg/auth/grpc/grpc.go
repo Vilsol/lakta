@@ -10,6 +10,11 @@
 // A missing token passes only for public procedures; an invalid token is
 // always rejected. Every failure is an AppError that the error boundary
 // renders as an opaque Unauthenticated/PermissionDenied status.
+//
+// WithAuthorizer adds authorization on top: one authz.Authorizer, such as an
+// authz.Rules table, decides who may call which procedure, and tells the
+// check above which procedures are public. AuthzUnaryServerInterceptor and
+// AuthzStreamServerInterceptor are its plain forms.
 package authgrpc
 
 import (
@@ -33,9 +38,8 @@ const (
 	forbiddenMessage = "permission denied"
 )
 
-// Interceptors is the unary and stream halves of the check. It is the same
-// type as grpcserver.Interceptors, spelled out here so this package does not
-// depend on the server module.
+// Interceptors is the unary and stream halves of the check. It has the shape
+// of grpcserver.Interceptors and converts to it.
 type Interceptors = struct {
 	Unary  grpc.UnaryServerInterceptor
 	Stream grpc.StreamServerInterceptor
