@@ -100,8 +100,9 @@ type Config struct {
 	Native config.Native[fiber.Config] `koanf:"native"`
 
 	// Defaults is the base fiber.Config for every setting this Config has no
-	// field for; the native block and the fields above win over it, and so do the
-	// error handler and struct validator of the slots unless those slots are emptied.
+	// field for; the native block and the fields above win over it. Its
+	// ErrorHandler and StructValidator belong to the slots: Init fails when
+	// either is set here while its slot still holds one.
 	Defaults *fiber.Config `code_only:"WithDefaults" koanf:"-"`
 
 	// TLSConfig overrides TLS with an explicit *tls.Config, e.g. a SPIFFE/SPIRE
@@ -252,6 +253,10 @@ func WithName(name string) Option {
 // sets them. A setting that is also a Config field becomes
 // that field's code default when it is set here, so configuration can still
 // override it like any other default.
+//
+// The error handler and the struct validator are slots: set them with
+// WithErrorHandler and WithStructValidator. Init fails when cfg carries either
+// one while its slot still holds something, since the slot would replace it.
 func WithDefaults(cfg fiber.Config) Option {
 	return func(m *Config) {
 		m.Defaults = &cfg

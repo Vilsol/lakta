@@ -2,8 +2,11 @@ package connectclient
 
 import (
 	"context"
+	"errors"
+	"net/url"
 
 	"github.com/Vilsol/lakta/pkg/auth/verifier"
+	apperrors "github.com/Vilsol/lakta/pkg/errors"
 	"github.com/samber/oops"
 )
 
@@ -35,13 +38,18 @@ func WithToken(ctx context.Context, raw string) context.Context {
 	return context.WithValue(context.WithValue(ctx, modeKey{}, modeToken), tokenKey{}, raw)
 }
 
+// bearer returns the token for the credentials the call chose. Two failures
+// are answers for this service's caller: it sent no user token to forward, or
+// the token endpoint cannot be reached right now. Any other is this service's
+// own fault and stays a plain error.
 func (c *Client) bearer(ctx context.Context) (string, error) {
 	mode, _ := ctx.Value(modeKey{}).(credentialMode)
 	switch mode {
 	case modeUser:
 		p, ok := verifier.PrincipalFrom(ctx)
 		if !ok || p.Raw == "" {
-			return "", oops.Errorf("connectclient: AsUser call without an inbound user token")
+			return "", apperrors.Unauthenticated("authentication required").
+				WithCause(oops.Errorf("connectclient: AsUser call without an inbound user token"))
 		}
 		return p.Raw.Reveal(), nil
 	case modeService:
@@ -50,7 +58,14 @@ func (c *Client) bearer(ctx context.Context) (string, error) {
 		}
 		tok, err := c.tokens.Token()
 		if err != nil {
-			return "", oops.Wrapf(err, "connectclient: fetch service token")
+			err = oops.Wrapf(err, "connectclient: fetch service token")
+
+			var unreachable *url.Error
+			if errors.As(err, &unreachable) {
+				return "", apperrors.Unavailable("service unavailable").WithCause(err)
+			}
+
+			return "", err
 		}
 		return tok.AccessToken, nil
 	case modeToken:

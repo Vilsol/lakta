@@ -38,7 +38,7 @@ dependencies, run `go work sync`. CI runs every module via `mise run ci-all`.
 | Postgres Database    | pgx           | `github.com/jackc/pgx/v5`            |
 | Health Check         | health-go     | `github.com/hellofresh/health-go/v5` |
 | Testing              | testza        | `github.com/MarvinJWendt/testza`     |
-| Error Handling       | oops          | `github.com/samber/oops`             |
+| Error Wrapping       | oops          | `github.com/samber/oops`             |
 | Goroutine Management | conc          | `github.com/sourcegraph/conc`        |
 
 ## Credits

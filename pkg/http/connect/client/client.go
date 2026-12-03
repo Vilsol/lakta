@@ -3,12 +3,9 @@ package connectclient
 import (
 	"context"
 	"crypto/tls"
-	stderrors "errors"
 	"net/http"
 
 	"connectrpc.com/connect"
-	apperrors "github.com/Vilsol/lakta/pkg/errors"
-	"github.com/samber/oops"
 	"golang.org/x/oauth2"
 )
 
@@ -49,42 +46,4 @@ func newClient(ctx context.Context, tlsConfig *tls.Config, cfg *Config, tokens o
 	c.options = []connect.ClientOption{connect.WithInterceptors(interceptors...)}
 
 	return c, nil
-}
-
-// downstreamError keeps the downstream connect error as the cause of an
-// opaque error, so it is logged but never rendered to our caller.
-type downstreamError struct{ cause *connect.Error }
-
-func (e *downstreamError) Error() string { return "downstream call failed: " + e.cause.Error() }
-func (e *downstreamError) Unwrap() error { return e.cause }
-
-// DownstreamCode returns the code the downstream service answered with, or
-// connect.CodeUnknown when err did not come from a downstream response.
-func DownstreamCode(err error) connect.Code {
-	var de *downstreamError
-	if stderrors.As(err, &de) {
-		return de.cause.Code()
-	}
-	return connect.CodeUnknown
-}
-
-// mapError turns a downstream failure into UNAVAILABLE (transient) or
-// INTERNAL; the downstream code and message stay in the cause. An oops error
-// that carries no Connect error was raised by a slot further in (credentials,
-// application code), not by the downstream, and keeps the class it was given.
-func mapError(err error) error {
-	var cerr *connect.Error
-	if !stderrors.As(err, &cerr) {
-		if _, raisedHere := oops.AsOops(err); raisedHere {
-			return err
-		}
-		return oops.Tags(apperrors.ClassUnavailable).Wrap(err)
-	}
-
-	class := apperrors.ClassInternal
-	switch cerr.Code() { //nolint:exhaustive // everything else is not worth retrying
-	case connect.CodeUnavailable, connect.CodeDeadlineExceeded, connect.CodeResourceExhausted, connect.CodeAborted:
-		class = apperrors.ClassUnavailable
-	}
-	return oops.Code("DOWNSTREAM_FAILED").Tags(class).Wrap(&downstreamError{cause: cerr})
 }

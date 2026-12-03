@@ -6,10 +6,13 @@
 package errors
 
 import (
+	"context"
 	stderrors "errors"
+	"log/slog"
+	"maps"
+	"slices"
 	"strings"
 
-	"github.com/samber/oops"
 	"google.golang.org/grpc/codes"
 )
 
@@ -20,9 +23,15 @@ type FieldViolation struct {
 	Description string // failing rule, e.g. "required", "email", "min"
 }
 
-// AppError is the transport-agnostic error substrate. One value renders to both
-// problem+json (fiber) and status+errdetails (gRPC). Construct via the code
-// constructors; enrich via the With* builders. The zero value is not valid.
+// AppError is an outcome the caller should see: it is the one way application
+// code says "this failed, and here is what to tell whoever asked". One value
+// renders to problem+json (fiber) and status+errdetails (gRPC, Connect). Any
+// other error a handler returns is an internal failure: the caller is told
+// INTERNAL and the error goes to the log.
+//
+// Construct one with the code constructors and enrich it with the With*
+// builders, which return a copy, so a package-level AppError is safe to share.
+// The zero value is not valid.
 type AppError struct {
 	Code    Code              // canonical classifier
 	Reason  string            // machine code on the wire (ErrorInfo.Reason); empty means string(Code)
@@ -46,30 +55,113 @@ func (e *AppError) Unwrap() error {
 	return e.cause
 }
 
-// WithField appends a FieldViolation and returns e for chaining.
-func (e *AppError) WithField(field, desc string) *AppError {
-	e.Fields = append(e.Fields, FieldViolation{Field: field, Description: desc})
-	return e
+// Is makes errors.Is match on what the error says rather than on identity:
+// the same code and reason. The builders return copies, so a package-level
+// AppError enriched with a cause is still that error to errors.Is.
+func (e *AppError) Is(target error) bool {
+	t, ok := target.(*AppError)
+	return ok && t.Code == e.Code && t.ReasonOrCode() == e.ReasonOrCode()
 }
 
-// WithMeta sets Meta[k]=v (lazily allocating Meta) and returns e for chaining.
-func (e *AppError) WithMeta(k, v string) *AppError {
-	if e.Meta == nil {
-		e.Meta = make(map[string]string)
+// LogValue is how the error appears in a log line: everything Error leaves
+// out, including the cause, which carries its own stack when it is an oops
+// error.
+func (e *AppError) LogValue() slog.Value {
+	attrs := []slog.Attr{slog.String("message", e.Message), slog.String("code", string(e.Code))}
+	if e.Reason != "" {
+		attrs = append(attrs, slog.String("reason", e.Reason))
 	}
-	e.Meta[k] = v
-	return e
+	if e.Domain != "" {
+		attrs = append(attrs, slog.String("domain", e.Domain))
+	}
+	if len(e.Meta) > 0 {
+		attrs = append(attrs, slog.Any("meta", e.Meta))
+	}
+	if len(e.Fields) > 0 {
+		attrs = append(attrs, slog.Any("fields", e.Fields))
+	}
+	if e.cause != nil {
+		attrs = append(attrs, slog.Any("cause", e.cause))
+	}
+
+	return slog.GroupValue(attrs...)
 }
 
-// WithCause attaches the wrapped origin error (surfaced via Unwrap; kept off the
-// wire) and returns e for chaining.
+func (e *AppError) clone() *AppError {
+	c := *e
+	c.Meta = maps.Clone(e.Meta)
+	c.Fields = slices.Clone(e.Fields)
+
+	return &c
+}
+
+// WithField returns a copy with a FieldViolation appended.
+func (e *AppError) WithField(field, desc string) *AppError {
+	c := e.clone()
+	c.Fields = append(c.Fields, FieldViolation{Field: field, Description: desc})
+
+	return c
+}
+
+// WithMeta returns a copy with Meta[k] set to v.
+func (e *AppError) WithMeta(k, v string) *AppError {
+	c := e.clone()
+	if c.Meta == nil {
+		c.Meta = make(map[string]string)
+	}
+	c.Meta[k] = v
+
+	return c
+}
+
+// WithCause returns a copy wrapping err, which is logged and surfaced through
+// Unwrap but never sent to a caller.
 func (e *AppError) WithCause(err error) *AppError {
-	e.cause = err
-	return e
+	c := e.clone()
+	c.cause = err
+
+	return c
+}
+
+// WithReason returns a copy with the machine-readable reason a caller can
+// branch on, such as NOTE_NOT_FOUND; without one the reason is the code.
+func (e *AppError) WithReason(reason string) *AppError {
+	c := e.clone()
+	c.Reason = reason
+
+	return c
+}
+
+// WithDomain returns a copy naming the domain the reason belongs to.
+func (e *AppError) WithDomain(domain string) *AppError {
+	c := e.clone()
+	c.Domain = domain
+
+	return c
+}
+
+// Wire returns the error as it may be sent to a caller. An internal error is
+// opaque: its message, reason, domain, metadata and fields describe this
+// service's insides and stay in the log.
+func (e *AppError) Wire() *AppError {
+	if e.GRPC != codes.Internal {
+		return e
+	}
+
+	return New(CodeInternal, genericMessage(CodeInternal))
+}
+
+// ReasonOrCode returns the machine code rendered as ErrorInfo.Reason.
+func (e *AppError) ReasonOrCode() string {
+	if e.Reason != "" {
+		return e.Reason
+	}
+	return string(e.Code)
 }
 
 // New builds an AppError for code with the given message, seeding HTTP and GRPC
-// from the mapping table.
+// from the mapping table. A code that is not one of the Code* constants is
+// treated as INTERNAL; use WithReason for a domain-specific code.
 func New(code Code, msg string) *AppError {
 	httpStatus, grpcCode := statusFor(code)
 	return &AppError{
@@ -86,7 +178,7 @@ func NotFound(msg string) *AppError { return New(CodeNotFound, msg) }
 // InvalidArgument builds an INVALID_ARGUMENT AppError.
 func InvalidArgument(msg string) *AppError { return New(CodeInvalidArgument, msg) }
 
-// Validation builds a VALIDATION AppError (field-enumerating; Phase 6 producer).
+// Validation builds a VALIDATION AppError, the one that enumerates fields.
 func Validation(msg string) *AppError { return New(CodeValidation, msg) }
 
 // Unauthenticated builds an UNAUTHENTICATED AppError.
@@ -104,18 +196,38 @@ func FailedPrecondition(msg string) *AppError { return New(CodeFailedPreconditio
 // Unavailable builds an UNAVAILABLE AppError.
 func Unavailable(msg string) *AppError { return New(CodeUnavailable, msg) }
 
-// Internal builds an INTERNAL AppError.
+// Internal builds an INTERNAL AppError. Its message is for the log: a caller
+// is only ever told "internal error".
 func Internal(msg string) *AppError { return New(CodeInternal, msg) }
 
-// FromError normalizes any error into a non-nil *AppError (nil in -> nil out).
-// Precedence:
-//  1. errors.As(*AppError): return it unchanged (already normalized).
-//  2. oops error: see fromOops. Its context, message and stack stay in the
-//     cause (for logs) and never reach Message or Meta (the wire).
-//  3. otherwise: Internal("internal error") with err kept as cause.
+// DeadlineExceeded builds a DEADLINE_EXCEEDED AppError.
+func DeadlineExceeded(msg string) *AppError { return New(CodeDeadlineExceeded, msg) }
+
+// ResourceExhausted builds a RESOURCE_EXHAUSTED AppError.
+func ResourceExhausted(msg string) *AppError { return New(CodeResourceExhausted, msg) }
+
+// Unimplemented builds an UNIMPLEMENTED AppError.
+func Unimplemented(msg string) *AppError { return New(CodeUnimplemented, msg) }
+
+// Aborted builds an ABORTED AppError.
+func Aborted(msg string) *AppError { return New(CodeAborted, msg) }
+
+// Canceled builds a CANCELED AppError: the caller went away.
+func Canceled(msg string) *AppError { return New(CodeCanceled, msg) }
+
+// FromError says what a caller is told about err, as a non-nil *AppError (nil
+// in, nil out). The first rule that matches decides:
 //
-// Framework errors (fiber.Error, grpc status) are NOT mapped here — that lives
-// in the transport renderers so the core stays free of fiber/genproto imports.
+//  1. an *AppError anywhere in the chain is the answer;
+//  2. a *DownstreamError (a call this service made failed) is UNAVAILABLE when
+//     the callee's failure was transient and INTERNAL otherwise: a
+//     dependency's answer is not this service's answer unless Forward says so;
+//  3. an expired context deadline is DEADLINE_EXCEEDED and a cancelled
+//     context is CANCELED;
+//  4. anything else, an oops error included, is INTERNAL with err as cause.
+//
+// Framework errors (fiber.Error, grpc status) are not mapped here: that lives
+// in the transport renderers so the core stays free of their imports.
 func FromError(err error) *AppError {
 	if err == nil {
 		return nil
@@ -126,46 +238,28 @@ func FromError(err error) *AppError {
 		return appErr
 	}
 
-	if oopsErr, ok := oops.AsOops(err); ok {
-		return fromOops(oopsErr, err)
+	var down *DownstreamError
+	if stderrors.As(err, &down) {
+		return down.answer(err)
 	}
 
-	return Internal("internal error").WithCause(err)
+	switch {
+	case stderrors.Is(err, context.DeadlineExceeded):
+		return DeadlineExceeded(genericMessage(CodeDeadlineExceeded)).WithCause(err)
+	case stderrors.Is(err, context.Canceled):
+		return Canceled(genericMessage(CodeCanceled)).WithCause(err)
+	}
+
+	return Internal(genericMessage(CodeInternal)).WithCause(err)
 }
 
-// ReasonOrCode returns the machine code rendered as ErrorInfo.Reason.
-func (e *AppError) ReasonOrCode() string {
-	if e.Reason != "" {
-		return e.Reason
+// CodeOf returns the code a caller would be told for err by FromError, and ""
+// for a nil error. Mappers registered with a server are not consulted.
+func CodeOf(err error) Code {
+	if err == nil {
+		return ""
 	}
-	return string(e.Code)
-}
-
-// fromOops maps an oops error: the transport class comes from a Class* tag,
-// else from an oops Code() that is itself canonical, else INTERNAL. The oops
-// Code() becomes Reason, In() becomes Domain, and Public() is the only text
-// that reaches Message (a generic per-code message otherwise).
-func fromOops(oopsErr oops.OopsError, cause error) *AppError {
-	reason := stringifyCode(oopsErr.Code())
-
-	code, ok := classFromTags(oopsErr.Tags())
-	if !ok {
-		code = CodeInternal
-		if _, _, known := lookup(Code(reason)); known {
-			code = Code(reason)
-		}
-	}
-
-	msg := oopsErr.Public()
-	if msg == "" || code == CodeInternal {
-		msg = genericMessage(code)
-	}
-
-	result := New(code, msg).WithCause(cause)
-	result.Reason = reason
-	result.Domain = oopsErr.Domain()
-
-	return result
+	return FromError(err).Code
 }
 
 func genericMessage(code Code) string {

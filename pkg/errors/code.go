@@ -24,6 +24,7 @@ type Code string
 //	RESOURCE_EXHAUSTED   429   ResourceExhausted
 //	UNIMPLEMENTED        501   Unimplemented
 //	ABORTED              409   Aborted
+//	CANCELED             499   Canceled
 const (
 	CodeNotFound           Code = "NOT_FOUND"
 	CodeInvalidArgument    Code = "INVALID_ARGUMENT"
@@ -38,6 +39,7 @@ const (
 	CodeResourceExhausted  Code = "RESOURCE_EXHAUSTED"
 	CodeUnimplemented      Code = "UNIMPLEMENTED"
 	CodeAborted            Code = "ABORTED"
+	CodeCanceled           Code = "CANCELED"
 )
 
 const (
@@ -46,6 +48,7 @@ const (
 	statusForbidden           = 403
 	statusNotFound            = 404
 	statusConflict            = 409
+	statusClientClosedRequest = 499 // no standard status says the client went away; this is the one proxies log
 	statusInternalServerError = 500
 	statusServiceUnavailable  = 503
 	statusTooManyRequests     = 429
@@ -84,6 +87,8 @@ func lookup(code Code) (int, codes.Code, bool) {
 		return statusNotImplemented, codes.Unimplemented, true
 	case CodeAborted:
 		return statusConflict, codes.Aborted, true
+	case CodeCanceled:
+		return statusClientClosedRequest, codes.Canceled, true
 	default:
 		return 0, codes.OK, false
 	}
@@ -96,4 +101,71 @@ func statusFor(code Code) (int, codes.Code) {
 		return httpStatus, grpcCode
 	}
 	return statusInternalServerError, codes.Internal
+}
+
+// CodeFromGRPC returns the canonical code for a gRPC status code, as a client
+// classifies a callee's answer. Codes without a canonical counterpart fold
+// into the nearest one, and OK is "".
+func CodeFromGRPC(code codes.Code) Code {
+	switch code {
+	case codes.OK:
+		return ""
+	case codes.NotFound:
+		return CodeNotFound
+	case codes.InvalidArgument, codes.OutOfRange:
+		return CodeInvalidArgument
+	case codes.Unauthenticated:
+		return CodeUnauthenticated
+	case codes.PermissionDenied:
+		return CodePermissionDenied
+	case codes.AlreadyExists:
+		return CodeAlreadyExists
+	case codes.FailedPrecondition:
+		return CodeFailedPrecondition
+	case codes.Unavailable:
+		return CodeUnavailable
+	case codes.DeadlineExceeded:
+		return CodeDeadlineExceeded
+	case codes.ResourceExhausted:
+		return CodeResourceExhausted
+	case codes.Unimplemented:
+		return CodeUnimplemented
+	case codes.Aborted:
+		return CodeAborted
+	case codes.Canceled:
+		return CodeCanceled
+	case codes.Unknown, codes.Internal, codes.DataLoss:
+		return CodeInternal
+	default:
+		return CodeInternal
+	}
+}
+
+// CodeFromWire reads a callee's answer from its gRPC status code and the
+// reason in its ErrorInfo, returning the canonical code and the reason of the
+// callee's own making. A lakta callee sends its canonical code as the reason,
+// which says more than the status when two codes share one (VALIDATION and
+// INVALID_ARGUMENT): such a reason becomes the code and is not kept as one.
+func CodeFromWire(wire codes.Code, reason string) (Code, string) {
+	code := CodeFromGRPC(wire)
+
+	switch _, grpcCode, canonical := lookup(Code(reason)); {
+	case reason == "" || Code(reason) == code:
+		return code, ""
+	case canonical && grpcCode == wire:
+		return Code(reason), ""
+	default:
+		return code, reason
+	}
+}
+
+// transient reports whether a callee failing with this code may succeed on a
+// later call, which makes the caller unavailable rather than broken.
+func (c Code) transient() bool {
+	switch c {
+	case CodeUnavailable, CodeDeadlineExceeded, CodeResourceExhausted, CodeAborted:
+		return true
+	default:
+		return false
+	}
 }

@@ -2,7 +2,7 @@
 // service-to-service calls: SPIFFE mTLS (via a TLS provider such as
 // spiffe.ClientTLS(serverID)), explicit per-call credentials, propagation of
 // request ID, trace context and the verified client IP, a capped deadline, and
-// downstream errors that never pass through to the caller.
+// downstream failures returned as *apperrors.DownstreamError.
 //
 // Every call must choose its credentials on ctx:
 //
@@ -23,4 +23,14 @@
 //		connectclient.WithSlot(lakta.ClientSlotResilience, resconnect.NewClient("upstream")),
 //		connectclient.ReplaceSlot(lakta.ClientSlotErrorMapping),
 //	)
+//
+// A failed call is a *DownstreamError (pkg/errors) carrying the downstream's
+// code, message, reason, domain, metadata and field violations. Returned
+// unchanged from a handler it is UNAVAILABLE or INTERNAL to this service's
+// caller, never the downstream's answer; branch with apperrors.DownstreamCode
+// and pass the answer on with apperrors.Forward. connect.CodeOf(err) still
+// works. Two failures are not a DownstreamError: a call that failed because
+// the caller's own context ended matches context.DeadlineExceeded or
+// context.Canceled, and one a slot of this pipeline rejected with an AppError
+// (the credentials, a circuit breaker) is returned as that AppError.
 package connectclient

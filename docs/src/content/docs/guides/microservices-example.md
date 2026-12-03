@@ -30,6 +30,7 @@ lakta.NewRuntime(
     health.NewModule(),
     pgx.NewModule(pgx.WithName("main"), pgx.WithMigrations(migrationsFS)),
     sql.NewModule(),
+    lakta.Provide(newErrorMappers),
     grpcserver.NewModule(
         grpcserver.WithService(&v1.DataService_ServiceDesc, NewServer),
     ),
@@ -57,9 +58,28 @@ func (s *DataServer) ListRestaurants(ctx context.Context, req *v1.ListRestaurant
         Limit(req.Limit).
         Offset(req.Offset).
         QueryContext(ctx)
+    if err != nil {
+        return nil, oops.Wrapf(err, "failed to query database")
+    }
     // ...
 }
 ```
+
+Every handler wraps a failed query with oops and returns it. That is an internal failure: the caller is told `INTERNAL` and the log gets the wrapped error with its stack. A row that does not exist is not a failure, though, and `newErrorMappers` says so once for the whole service instead of in each handler:
+
+```go
+func newErrorMappers() *apperrors.Mappers {
+    return apperrors.NewMappers(func(err error) (*apperrors.AppError, bool) {
+        if errors.Is(err, stdsql.ErrNoRows) {
+            return apperrors.NotFound("not found"), true
+        }
+
+        return nil, false
+    })
+}
+```
+
+The gRPC server finds the `*apperrors.Mappers` in DI and asks it before it falls back to `INTERNAL`, so `GetRestaurant` for an unknown id answers `NOT_FOUND` while its code stays `return nil, oops.Wrapf(err, "failed to get restaurant")`.
 
 The service also has a `migrate` subcommand that applies the embedded migrations without starting the runtime. It builds a DI context by hand with `lakta.NewContext(context.Background())`, initializes only the config module with `lakta.InitModule`, loads the pgx config block with `config.UnmarshalKoanf`, and calls `pgx.RunMigrations`.
 
@@ -112,7 +132,15 @@ func (a *Activities) UpdateOrderStatus(ctx context.Context, orderID string, orde
         OrderId:   orderID,
         NewStatus: orderStatus,
     })
-    return err
+    if err != nil {
+        if apperrors.DownstreamCode(err) == apperrors.CodeNotFound {
+            return apperrors.NotFound("order not found").WithCause(err)
+        }
+
+        return oops.With("order_id", orderID).Wrapf(err, "failed to update order status")
+    }
+
+    return nil
 }
 
 type WorkflowServer struct {
@@ -131,9 +159,14 @@ func (s *WorkflowServer) StartOrderWorkflow(ctx context.Context, req *v1.StartOr
         ID:        fmt.Sprintf("order-sequence-workflow-%s", req.GetOrderId()),
         TaskQueue: taskQueue,
     }, SingleOrderWorkflow, req.GetOrderId())
+    if err != nil {
+        return nil, oops.With("order_id", req.GetOrderId()).Wrapf(err, "failed to start order workflow")
+    }
     // ...
 }
 ```
+
+The activity's error decides whether Temporal runs it again. The gRPC client reports the data service's failure as an `*apperrors.DownstreamError`; returned as it is, the activity is retried, which is right when the data service is down. A missing order will not appear on a later attempt, so the activity answers that case with a `NOT_FOUND` of its own, and the Temporal module turns an `AppError` with a permanent code into a non-retryable failure. See [Errors and retries](/lakta/modules/temporal/#errors-and-retries).
 
 ## api service
 
@@ -193,20 +226,60 @@ Routes call both gRPC clients. For example, placing an order writes to the data 
 
 ```go
 func (h *handlers) postOrder(c fiber.Ctx) error {
+    // ...
     resp, err := h.data.CreateOrder(c.Context(), &v1.CreateOrderRequest{...})
     if err != nil {
-        return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+        return oops.Wrapf(err, "failed to create order")
     }
 
     if _, err := h.workflow.StartOrderWorkflow(c.Context(), &v1.StartOrderWorkflowRequest{
         OrderId: resp.GetOrder().GetId(),
     }); err != nil {
-        return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+        return oops.With("order_id", resp.GetOrder().GetId()).Wrapf(err, "failed to start order workflow")
     }
 
-    return c.JSON(fiber.Map{"order": resp.GetOrder()})
+    return c.Status(fiber.StatusOK).JSON(fiber.Map{
+        "order": resp.GetOrder(),
+        "items": resp.GetItems(),
+    })
 }
 ```
+
+No handler writes an error response. A failed downstream call is returned, wrapped with oops for the log, and the fiber module renders it as `application/problem+json`: `503 UNAVAILABLE` when the callee's failure was transient, `500 INTERNAL` otherwise. The callee's own code and message are not passed on.
+
+Where the callee's answer is one this service's caller should hear, the handler reads it with `apperrors.DownstreamCode` and answers in its own words:
+
+```go
+func (h *handlers) getRestaurant(c fiber.Ctx) error {
+    resp, err := h.data.GetRestaurant(c.Context(), &v1.GetRestaurantRequest{
+        Id: c.Params("id"),
+    })
+    if err != nil {
+        if apperrors.DownstreamCode(err) == apperrors.CodeNotFound {
+            return apperrors.NotFound("restaurant not found").WithReason("RESTAURANT_NOT_FOUND").WithCause(err)
+        }
+
+        return oops.Wrapf(err, "failed to get restaurant")
+    }
+
+    return c.Status(fiber.StatusOK).JSON(fiber.Map{
+        "restaurant": resp.GetRestaurant(),
+    })
+}
+```
+
+`postOrder` also has two errors that involve no other service. It returns the error of `c.Bind().Body(o)` as it is, which the fiber module answers with `400 INVALID_ARGUMENT` for a body that does not parse, and it returns `apperrors.Validation(...).WithField("items[0].menu_item_id", "not on the menu")` for an item the restaurant does not sell.
+
+## A missing restaurant, end to end
+
+`GET /restaurants/<an id that does not exist>` passes through all of it:
+
+1. The data service's query returns `sql.ErrNoRows`. The handler wraps it with oops and returns it; the mapper turns it into `NOT_FOUND`. The gRPC status carries `NOT_FOUND` and the message `not found`, and the data service logs `grpc call failed` at `warn` with the wrapped driver error.
+2. The api service's gRPC client returns an `*apperrors.DownstreamError` whose code is `NOT_FOUND`.
+3. `getRestaurant` sees that code and returns its own `apperrors.NotFound("restaurant not found")`, with the downstream error as the cause.
+4. The fiber module answers `404` with `code: NOT_FOUND` and `detail: restaurant not found`, and logs `http request failed` at `warn` with the message, the code, the reason and the cause.
+
+Had the handler returned the downstream error without looking at it, the answer would be a `500` with the detail `internal error`: another service's `NOT_FOUND` is not this service's answer unless the handler says so. The rule the example follows is on the [Error Handling](/lakta/modules/errors/) page.
 
 ## Shared config (lakta.yaml)
 

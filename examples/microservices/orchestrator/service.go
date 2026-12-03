@@ -5,9 +5,9 @@ import (
 	"fmt"
 
 	v1 "github.com/Vilsol/lakta/examples/microservices/gen/go/example/v1"
+	apperrors "github.com/Vilsol/lakta/pkg/errors"
+	"github.com/samber/oops"
 	"go.temporal.io/sdk/client"
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
 )
 
 // taskQueue must match modules.workflows.temporal.default.task_queue in lakta.yaml,
@@ -29,12 +29,12 @@ func (s *WorkflowServer) StartOrderWorkflow(ctx context.Context, request *v1.Sta
 		ID:        fmt.Sprintf("order-sequence-workflow-%s", request.GetOrderId()),
 		TaskQueue: taskQueue,
 	}, SingleOrderWorkflow, request.GetOrderId()); err != nil {
-		return nil, status.Error(codes.Internal, err.Error())
+		return nil, oops.With("order_id", request.GetOrderId()).Wrapf(err, "failed to start order workflow")
 	}
 
 	return nil, nil
 }
 
 func (s *WorkflowServer) CompleteOrder(ctx context.Context, request *v1.CompleteOrderRequest) (*v1.CompleteOrderResponse, error) {
-	return nil, status.Errorf(codes.Unimplemented, "method CompleteOrder not implemented")
+	return nil, apperrors.Unimplemented("method CompleteOrder not implemented")
 }

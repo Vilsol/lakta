@@ -26,7 +26,9 @@ func (r *Registry) Executor(name string) (failsafe.Executor[any], error) {
 }
 
 // Run executes fn through the named policy chain. The context passed to fn
-// carries policy-driven cancellation (e.g. timeouts).
+// carries policy-driven cancellation (e.g. timeouts). When the policy turns
+// the execution away, the error is the policy's own: Rejection says what a
+// caller is told about it.
 func (r *Registry) Run(ctx context.Context, name string, fn func(ctx context.Context) error) error {
 	ex, err := r.Executor(name)
 	if err != nil {

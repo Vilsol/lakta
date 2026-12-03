@@ -75,13 +75,18 @@ func main() {
 func registerRoutes(app *fiber.App, client v1.DataServiceClient) {
     app.Get("/orders/:id", func(c fiber.Ctx) error {
         resp, err := client.GetOrder(c.Context(), &v1.GetOrderRequest{Id: c.Params("id")})
+        if apperrors.DownstreamCode(err) == apperrors.CodeNotFound {
+            return apperrors.NotFound("order not found").WithCause(err) // 404, problem+json
+        }
         if err != nil {
-            return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+            return oops.Wrapf(err, "get order") // 500 "internal error"; the log has the rest
         }
         return c.JSON(resp.GetOrder())
     })
 }
 ```
+
+A handler never writes an error response itself. It returns an `apperrors` error for an outcome the caller should see and any other error for a failure, and the server renders and logs it. See [Error Handling](/lakta/modules/errors/).
 
 ## What's included
 

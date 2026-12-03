@@ -100,6 +100,67 @@ The URL is resolved before the pipeline runs, so every slot, the span and the me
 
 `max_deadline` (default `30s`) caps each attempt: its deadline is the caller's remaining time or `max_deadline`, whichever is sooner. The cap covers reading the response body, not only the wait for the headers, so close the body as usual and raise the cap (or set it to `0`, no cap) for an instance that downloads large files or reads a long-lived stream.
 
+## Errors
+
+A response is a response, whatever its status: `Do` returns a `404` or a `503` with a nil error, and the code that made the call decides what it means. Unlike the gRPC and Connect clients, this one does not turn an upstream's answer into an `*apperrors.DownstreamError`: only a call that got no response at all becomes one. Say what your caller should see with an `AppError` ([errors](/lakta/modules/errors/)):
+
+```go compile=decl
+import (
+    "context"
+    "encoding/json"
+    "net/http"
+
+    "github.com/samber/oops"
+
+    apperrors "github.com/Vilsol/lakta/pkg/errors"
+)
+
+type Invoice struct {
+    Total int `json:"total"`
+}
+
+func getInvoice(ctx context.Context, client *http.Client, id string) (*Invoice, error) {
+    req, err := http.NewRequestWithContext(ctx, http.MethodGet, "/invoices/"+id, nil)
+    if err != nil {
+        return nil, oops.Wrapf(err, "build invoice request")
+    }
+
+    resp, err := client.Do(req)
+    if err != nil {
+        return nil, err // no response at all: see below
+    }
+    defer resp.Body.Close()
+
+    switch {
+    case resp.StatusCode == http.StatusNotFound:
+        return nil, apperrors.NotFound("invoice not found") // your own answer
+    case resp.StatusCode >= http.StatusInternalServerError:
+        return nil, apperrors.Unavailable("billing is unavailable")
+    case resp.StatusCode != http.StatusOK:
+        return nil, oops.Errorf("billing answered %d", resp.StatusCode) // INTERNAL to the caller, the status in the log
+    }
+
+    var invoice Invoice
+    if err := json.NewDecoder(resp.Body).Decode(&invoice); err != nil {
+        return nil, oops.Wrapf(err, "decode invoice")
+    }
+
+    return &invoice, nil
+}
+```
+
+`Do` returns an error only when there is no response. The error mapping slot turns that into an `*apperrors.DownstreamError`, as the RPC clients do, so a handler that returns it unchanged tells its caller the same thing on any server transport:
+
+| Failure | `apperrors.DownstreamCode(err)` | The caller is told |
+|---|---|---|
+| Connection refused, DNS failure, TLS failure, connection reset | `UNAVAILABLE` | `UNAVAILABLE` |
+| The upstream was too slow for `max_deadline` | `DEADLINE_EXCEEDED` | `UNAVAILABLE` |
+| The caller's own deadline passed | none: the error matches `context.DeadlineExceeded` | `DEADLINE_EXCEEDED` |
+| The caller cancelled | none: the error matches `context.Canceled` | `CANCELED` |
+| A [resilience](#resilience) policy turned the call away | none: the error is the policy's `AppError` | `UNAVAILABLE` for an open circuit breaker, `RESOURCE_EXHAUSTED` for a rate limit, `DEADLINE_EXCEEDED` for a policy timeout |
+
+An error while reading the response body, which `max_deadline` also bounds, does not pass through the slots: it is the context's error, answered as `DEADLINE_EXCEEDED` or `CANCELED`.
+
 ## Pipeline
 
 The client runs the client slots (`lakta.ClientSlot`) outer to inner around the transport. The order is fixed and does not depend on the order options are written in.
@@ -108,7 +169,7 @@ The client runs the client slots (`lakta.ClientSlot`) outer to inner around the 
 |---|---|---|
 | `lakta.ClientSlotTelemetry` | `otelhttp` transport: a client span and the HTTP client metrics per call, trace context in the request headers. Uses the providers of the [otel module](/lakta/modules/otel/) when it is present, the global ones otherwise | Tracing and metrics |
 | `lakta.ClientSlotRequestID` | Sets `X-Request-Id` to `lakta.RequestID(ctx)` when the context has one and the request does not set the header itself | Forwarding the request identifier |
-| `lakta.ClientSlotErrorMapping` | empty | Turning the upstream's failure into the error the caller sees |
+| `lakta.ClientSlotErrorMapping` | A call that got no response becomes an `*apperrors.DownstreamError`; a response is never an error | Turning the upstream's failure into the error the caller sees |
 | `lakta.ClientSlotResilience` | empty | Retries, circuit breakers, hedging |
 | `lakta.ClientSlotDeadline` | The `max_deadline` cap; empty when `max_deadline` is `0` | Bounding one attempt |
 | `lakta.ClientSlotAuth` | empty | Credentials for one attempt |

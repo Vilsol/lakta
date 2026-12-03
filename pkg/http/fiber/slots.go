@@ -10,7 +10,6 @@ import (
 	valfiber "github.com/Vilsol/lakta/pkg/validation/fiber"
 	otelfiber "github.com/gofiber/contrib/v3/otel"
 	"github.com/gofiber/fiber/v3"
-	"github.com/gofiber/fiber/v3/middleware/recover"
 	"github.com/samber/oops"
 )
 
@@ -33,7 +32,8 @@ const (
 	SlotAccessLog = lakta.SlotAccessLog
 	// SlotErrorBoundary holds the problem+json error handler (errfiber).
 	SlotErrorBoundary = lakta.SlotErrorBoundary
-	// SlotRecovery turns a panic into an error for the error handler.
+	// SlotRecovery turns a panic into an error carrying its value and stack,
+	// which the error handler renders as INTERNAL.
 	SlotRecovery = lakta.SlotRecovery
 	// SlotLimits is empty by default.
 	SlotLimits = lakta.SlotLimits
@@ -82,8 +82,9 @@ func WithSlot(slot Slot, v any) Option {
 //
 // For SlotErrorBoundary and SlotValidate a value may also be a
 // fiber.ErrorHandler or a fiber.StructValidator, or a constructor returning
-// one. Emptying those slots leaves fiber's own behaviour: its default error
-// handler (or the one in WithDefaults), and no validation on c.Bind().
+// one. Emptying those slots leaves fiber's own behaviour, its default error
+// handler and no validation on c.Bind(), unless WithDefaults sets them: only
+// with the slot emptied may the fiber.Config given there carry its own.
 func ReplaceSlot(slot Slot, vs ...any) Option {
 	constructors := make([]lakta.Constructor, 0, len(vs))
 	for _, v := range vs {
@@ -159,8 +160,20 @@ func defaultSlots() lakta.Slots {
 
 func newTelemetry() fiber.Handler { return otelfiber.Middleware() }
 
+// newRecovery is not fiber's recover middleware, which returns the panic value
+// itself when it is an error: a panic with an AppError would then be answered
+// as that AppError. A panic is a crash whatever its value, so the value is
+// formatted into an oops error, whose stack the error boundary logs.
 func newRecovery() fiber.Handler {
-	return recover.New(recover.Config{EnableStackTrace: true})
+	return func(c fiber.Ctx) (err error) {
+		defer func() {
+			if p := recover(); p != nil {
+				err = oops.Errorf("panic in http handler: %v", p)
+			}
+		}()
+
+		return c.Next()
+	}
 }
 
 func defaultErrorHandler(mappers lakta.Optional[*apperrors.Mappers]) fiber.ErrorHandler {

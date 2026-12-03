@@ -325,7 +325,7 @@ func TestModule_ConstructorsCoverRegistrarsSlotsAndInterceptors(t *testing.T) {
 		WithClientInterceptor(&recordingClientInterceptor{}),
 	)
 
-	testza.AssertEqual(t, 1, withoutOptions, "the default request ID slot")
+	testza.AssertEqual(t, 2, withoutOptions, "the default request ID and error boundary slots")
 	testza.AssertLen(t, m.Constructors(), withoutOptions+4)
 }
 

@@ -3,16 +3,13 @@ package grpcserver
 import (
 	"context"
 	"fmt"
-	"log/slog"
 	"reflect"
 	"slices"
 	"strings"
 
-	apperrors "github.com/Vilsol/lakta/pkg/errors"
 	errgrpc "github.com/Vilsol/lakta/pkg/errors/grpc"
 	"github.com/Vilsol/lakta/pkg/lakta"
 	valgrpc "github.com/Vilsol/lakta/pkg/validation/grpc"
-	"github.com/Vilsol/slox"
 	"github.com/grpc-ecosystem/go-grpc-middleware/v2/interceptors/recovery"
 	"github.com/samber/oops"
 	"go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc"
@@ -43,7 +40,8 @@ const (
 	SlotAccessLog = lakta.SlotAccessLog
 	// SlotErrorBoundary renders errors from further in as a gRPC status (errgrpc).
 	SlotErrorBoundary = lakta.SlotErrorBoundary
-	// SlotRecovery turns a panic into an INTERNAL error for the boundary and logs its value.
+	// SlotRecovery turns a panic into an error carrying its value and stack,
+	// which the boundary renders as INTERNAL and logs.
 	SlotRecovery = lakta.SlotRecovery
 	// SlotLimits is empty by default.
 	SlotLimits = lakta.SlotLimits
@@ -182,10 +180,11 @@ func telemetryHandler() stats.Handler { //nolint:ireturn // the slot holds the i
 }
 
 func recoveryInterceptors() Interceptors {
-	handler := recovery.WithRecoveryHandlerContext(func(ctx context.Context, p any) error {
-		// The panic value goes to the log only; the boundary renders an opaque INTERNAL.
-		slox.Error(ctx, "recovered from panic in grpc handler", slog.Any("panic", p))
-		return apperrors.Internal("internal error")
+	// The panic value is formatted, not wrapped: a panic with an AppError is
+	// still a crash, and must not be answered as that AppError. The boundary
+	// renders an opaque INTERNAL and logs this error, stack included.
+	handler := recovery.WithRecoveryHandler(func(p any) error {
+		return oops.Errorf("panic in grpc handler: %v", p)
 	})
 
 	return Interceptors{

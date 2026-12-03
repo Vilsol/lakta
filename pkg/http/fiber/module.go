@@ -59,9 +59,15 @@ func (m *Module) Init(ctx context.Context, h lakta.Optional[*health.Health]) (*R
 
 	fiberConfig := m.config.ToFiberConfig()
 	if pipe.errorHandler != nil {
+		if fiberConfig.ErrorHandler != nil {
+			return nil, shadowedDefault("ErrorHandler", "WithErrorHandler", SlotErrorBoundary)
+		}
 		fiberConfig.ErrorHandler = pipe.errorHandler
 	}
 	if pipe.structValidator != nil {
+		if fiberConfig.StructValidator != nil {
+			return nil, shadowedDefault("StructValidator", "WithStructValidator", SlotValidate)
+		}
 		fiberConfig.StructValidator = pipe.structValidator
 	}
 	fiberConfig.ErrorHandler = atBoundary(fiberConfig.ErrorHandler)
@@ -119,6 +125,15 @@ func (m *Module) Init(ctx context.Context, h lakta.Optional[*health.Health]) (*R
 	m.routes = NewRoutesRegistry()
 
 	return m.routes, nil
+}
+
+// shadowedDefault is the Init error for a WithDefaults setting the slot's own
+// value would silently replace.
+func shadowedDefault(field, option string, slot Slot) error {
+	return oops.With("slot", slot.String()).Errorf(
+		"WithDefaults sets fiber.Config.%s, which the %s slot would replace: set it with %s or ReplaceSlot(%s, ...) instead",
+		field, slot, option, slot,
+	)
 }
 
 // joinRuntimeContext extends the request context with the runtime one, so DI

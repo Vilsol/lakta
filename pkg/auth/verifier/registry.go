@@ -8,7 +8,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	errpkg "github.com/Vilsol/lakta/pkg/errors"
+	apperrors "github.com/Vilsol/lakta/pkg/errors"
 	"github.com/lestrrat-go/jwx/v3/jwa"
 	"github.com/lestrrat-go/jwx/v3/jwk"
 	"github.com/lestrrat-go/jwx/v3/jws"
@@ -22,7 +22,7 @@ const unauthenticatedMessage = "authentication required"
 
 // unauthenticated builds the opaque 401 every failure path returns.
 func unauthenticated() error {
-	return errpkg.Unauthenticated(unauthenticatedMessage)
+	return apperrors.Unauthenticated(unauthenticatedMessage)
 }
 
 // registryState is the immutable verifier set swapped atomically on hot-reload.
@@ -82,7 +82,7 @@ func (r *Registry) Verify(ctx context.Context, rawToken string) (*Principal, err
 	// 1b. Read the unverified issuer purely to route to a keyset.
 	unverified, err := jwt.Parse(raw, jwt.WithVerify(false), jwt.WithValidate(false))
 	if err != nil {
-		return nil, Reject(ReasonMalformed, err)
+		return nil, Reject(ReasonMalformed, nil)
 	}
 	iss, _ := unverified.Issuer()
 
@@ -108,7 +108,7 @@ func (r *Registry) Verify(ctx context.Context, rawToken string) (*Principal, err
 	if st.staticKey != nil && alg == staticAlgorithm {
 		tok, verr := st.staticKey.verify(raw)
 		if verr != nil {
-			return nil, Reject(ReasonInvalid, verr)
+			return nil, Reject(ReasonInvalid, tokenDetail(verr))
 		}
 		return buildPrincipal(tok, rawToken, st.scopeClaim, st.rolesClaim), nil
 	}
@@ -162,9 +162,9 @@ func (iv *issuerVerifier) verify(raw []byte, keyset jwk.Set) (jwt.Token, error) 
 	)
 	if err != nil {
 		if stderrors.Is(err, jwt.TokenExpiredError()) {
-			return nil, Reject(ReasonExpired, err)
+			return nil, Reject(ReasonExpired, nil)
 		}
-		return nil, Reject(ReasonInvalid, err)
+		return nil, Reject(ReasonInvalid, tokenDetail(err))
 	}
 	aud, _ := tok.Audience()
 	if !intersects(aud, iv.audience) {
@@ -173,7 +173,7 @@ func (iv *issuerVerifier) verify(raw []byte, keyset jwk.Set) (jwt.Token, error) 
 	if iv.tokenType != "" {
 		var typ string
 		if gerr := tok.Get("typ", &typ); gerr != nil || typ != iv.tokenType {
-			return nil, Reject(ReasonTokenType, gerr)
+			return nil, Reject(ReasonTokenType, nil)
 		}
 	}
 	return tok, nil
@@ -195,7 +195,7 @@ func (sv *staticVerifier) verify(raw []byte) (jwt.Token, error) {
 	if len(sv.audience) > 0 {
 		aud, _ := tok.Audience()
 		if !intersects(aud, sv.audience) {
-			return nil, oops.Errorf("audience mismatch")
+			return nil, errAudience
 		}
 	}
 	return tok, nil

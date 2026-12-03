@@ -76,7 +76,39 @@ user, err := policy.Get(ctx, reg, "upstream", func(ctx context.Context) (*User, 
 })
 ```
 
-The context passed to the callback carries policy-driven cancellation, such as timeouts. Policy and handler errors pass through unwrapped, so callers can match sentinels like `circuitbreaker.ErrOpen`.
+The context passed to the callback carries policy-driven cancellation, such as timeouts. An error the callback returns comes back unchanged.
+
+### When the policy says no
+
+A policy can turn an execution away without running it, or give up on it: the rate limit is spent, the bulkhead is full, the circuit breaker is open, the timeout passed. `policy.Rejection` is the one place that says what a caller is told about that, as an [`AppError`](/lakta/modules/errors/) with the policy's own error as its cause:
+
+| Rejection | Code | HTTP | gRPC and Connect |
+|---|---|---|---|
+| rate limit exceeded | `RESOURCE_EXHAUSTED` | 429 | `ResourceExhausted` |
+| bulkhead full, adaptive limiter exceeded | `RESOURCE_EXHAUSTED` | 429 | `ResourceExhausted` |
+| circuit breaker open | `UNAVAILABLE` | 503 | `Unavailable` |
+| timeout exceeded | `DEADLINE_EXCEEDED` | 504 | `DeadlineExceeded` |
+
+The server and client add-ons below apply it themselves. `Run` and `policy.Get` do not: they return the policy's error as failsafe-go made it, and a handler that returns that unchanged has returned an internal failure, like any other error that is not an `AppError`. `policy.Rejection` has the signature of an [error mapper](/lakta/modules/errors/#mapping-foreign-errors), so provide it once and every server classifies a rejection your own code returns:
+
+```go compile=decl
+import (
+    apperrors "github.com/Vilsol/lakta/pkg/errors"
+    "github.com/Vilsol/lakta/pkg/lakta"
+    "github.com/Vilsol/lakta/pkg/resilience/policy"
+)
+
+func newRuntime() *lakta.Runtime {
+    return lakta.NewRuntime(
+        policy.NewModule(),
+        lakta.Provide(func() *apperrors.Mappers {
+            return apperrors.NewMappers(policy.Rejection)
+        }),
+    )
+}
+```
+
+It matches with `errors.Is`, so a rejection wrapped with `oops.Wrapf` on its way up is still recognised, and it leaves an error that already holds an `AppError` alone. To branch on a rejection in code, call `policy.Rejection(err)` yourself.
 
 ## Limiting a server
 
@@ -100,16 +132,7 @@ The constructor takes the `*policy.Registry` from DI, so the policy module may b
 
 `SlotLimits` sits inside the error boundary and outside auth, so a shed request costs no token verification and its rejection is rendered and logged like any other error. Several entries in the slot run in the order given.
 
-A policy rejection is translated to the transport's own status, which the error boundary passes through unchanged:
-
-| Rejection | Fiber | gRPC | Connect |
-|---|---|---|---|
-| rate limit exceeded | 429 | `ResourceExhausted` | `ResourceExhausted` |
-| bulkhead full, adaptive limiter exceeded | 503 with `Retry-After` | `Unavailable` | `Unavailable` |
-| circuit breaker open | 503 | `Unavailable` | `Unavailable` |
-| timeout exceeded | 504 | `DeadlineExceeded` | `DeadlineExceeded` |
-
-Other errors pass through untouched.
+A rejection leaves the slot as the `AppError` from [the table above](#when-the-policy-says-no), and the error boundary renders it the way it renders an auth or validation failure: problem+json with a `code` on fiber, a status with `ErrorInfo` on gRPC and Connect. On fiber, a full bulkhead or an exceeded adaptive limiter also sets `Retry-After: 1`. Other errors pass through untouched.
 
 Retry and hedge policies re-run the handler, which is rarely safe server-side; prefer `rate_limit`, `bulkhead`, `circuit_breaker` and `timeout` policies on a server and keep retries [on the client](#retrying-outbound-calls).
 
@@ -117,7 +140,7 @@ Retry and hedge policies re-run the handler, which is rarely safe server-side; p
 
 On fiber the module's [health route](/lakta/modules/http/#health-endpoint) is registered ahead of the limits slot, so a probe is never shed.
 
-`resfiber.Middleware(reg, policyName)` is the direct form, a `fiber.Handler` for a router that limits one route or group:
+`resfiber.Middleware(reg, policyName)` is the [plain form](#without-a-server-module), a `fiber.Handler` for a router that limits one route or group:
 
 ```go compile=decl
 import (
@@ -152,11 +175,54 @@ grpcserver.NewModule(
 )
 ```
 
-Prefer `NewServerInHandle` over `New` for pure load limiting: it rejects a request before gRPC allocates and decodes its message. A tap handle must not block, so use policies without a wait time, and it runs outside the slot pipeline, so its rejections are not logged by the error boundary (see [gRPC server](/lakta/modules/grpc-server/#server-options-and-tap-handle)).
+Prefer `NewServerInHandle` over `New` for pure load limiting: it rejects a request before gRPC allocates and decodes its message. A tap handle must not block, so use policies without a wait time. It runs outside the slot pipeline (see [gRPC server](/lakta/modules/grpc-server/#server-options-and-tap-handle)), so the handle answers with the status of the same `AppError` itself, `ErrorInfo` included, and the rejection is not logged by the error boundary.
 
 ### Connect
 
-`resconnect.New` covers unary and streaming handlers. `resconnect.Interceptor(reg, policyName)` is the direct form, a `connectrpc.Interceptor` for one handler's own options.
+`resconnect.New` covers unary and streaming handlers. `resconnect.Interceptor(reg, policyName)` is the [plain form](#without-a-server-module), a `connect.Interceptor` for one handler's own options.
+
+### Without a server module
+
+Next to `New`, each add-on has a plain form that takes the `*policy.Registry` as an argument and returns the library's own type. Use it to limit one route or group, or on a server that is not a lakta module:
+
+| Add-on | Plain form | Returns |
+|---|---|---|
+| `resfiber` | `Middleware(reg, policyName)` | `fiber.Handler` |
+| `resgrpc` | `UnaryServerInterceptor(reg, policyName)`, `StreamServerInterceptor(reg, policyName)` | `grpc.UnaryServerInterceptor`, `grpc.StreamServerInterceptor` |
+| `resconnect` | `Interceptor(reg, policyName)` | `connect.Interceptor` |
+
+Each also returns an error, for a policy name the registry does not know. `New` is built on these, so the behaviour is the same.
+
+A plain form returns the rejection as an `AppError` and leaves rendering to whatever is outside it. Inside a lakta server module that is the error boundary. On a server you build by hand, put the transport's boundary outside the limiter: `errfiber.ErrorHandler()` as the app's error handler, `errgrpc.UnaryServerInterceptor()` and `errgrpc.StreamServerInterceptor()` first in the chain, or the Connect module's `NewErrorBoundary(mappers)` first among a handler's interceptors.
+
+```go compile=decl
+import (
+    "google.golang.org/grpc"
+
+    errgrpc "github.com/Vilsol/lakta/pkg/errors/grpc"
+    resgrpc "github.com/Vilsol/lakta/pkg/resilience/grpc"
+    "github.com/Vilsol/lakta/pkg/resilience/policy"
+)
+
+func newServer(reg *policy.Registry) (*grpc.Server, error) {
+    unary, err := resgrpc.UnaryServerInterceptor(reg, "api")
+    if err != nil {
+        return nil, err
+    }
+
+    stream, err := resgrpc.StreamServerInterceptor(reg, "api")
+    if err != nil {
+        return nil, err
+    }
+
+    return grpc.NewServer(
+        grpc.ChainUnaryInterceptor(errgrpc.UnaryServerInterceptor(), unary),
+        grpc.ChainStreamInterceptor(errgrpc.StreamServerInterceptor(), stream),
+    ), nil
+}
+```
+
+The auth add-ons have the same plain forms; see [per-route-group auth](/lakta/modules/auth/#without-a-server-module) for the fiber example.
 
 ## Retrying outbound calls
 
@@ -183,10 +249,10 @@ Like `New`, the constructor takes the `*policy.Registry` from DI unless `WithReg
 
 - **Unary calls only.** Streaming calls pass through untouched: a stream that has sent messages cannot be replayed.
 - **Each attempt is a full call.** The [client pipeline](/lakta/core-concepts/pipeline/) puts resilience outside the deadline and auth slots, so every attempt gets its own `max_deadline` and fresh credentials. To bound the call as a whole, set a deadline on the caller's context or add a `timeout` to the policy.
-- **The policy sees the downstream's own error.** Resilience is inside error mapping, so a retry or circuit breaker decides on the gRPC status or Connect error the downstream returned, before the Connect client hides it from your caller.
-- **A rejection by the policy is not translated.** An open circuit breaker, an exceeded rate limit or a policy timeout comes back as the policy's own error (`circuitbreaker.ErrOpen`, `ratelimiter.ErrExceeded`, `timeout.ErrExceeded`). The Connect client's error mapping renders it as `UNAVAILABLE`; the gRPC client has no error mapping by default, so match the sentinel or map it in `lakta.ClientSlotErrorMapping`.
+- **The policy sees the downstream's own error.** Resilience is inside error mapping, so a retry or circuit breaker decides on the gRPC status or Connect error the downstream returned, before the client turns it into a [`DownstreamError`](/lakta/modules/errors/#calling-other-services).
+- **A rejection by the policy is an `AppError`.** An open circuit breaker, an exceeded rate limit or a policy timeout comes back from the call as the `AppError` from [the table above](#when-the-policy-says-no), on all three clients. Returned from a handler unchanged it is what the caller is told: `UNAVAILABLE` for an open breaker, `RESOURCE_EXHAUSTED` for the client's own rate limit, `DEADLINE_EXCEEDED` for a timeout. The policy's error is its cause, so `errors.Is(err, circuitbreaker.ErrOpen)` still holds. A failure of the call itself is not a rejection and comes back as the client returns it.
 
-On the HTTP client there are no streams and no status errors: `reshttp` treats a 429 and any 5xx except 501 as a failed attempt, replays the request body, and returns the last response when retries run out. See [HTTP client](/lakta/modules/http-client/#resilience).
+On the HTTP client there are no streams and no status errors: `reshttp` treats a 429 and any 5xx except 501 as a failed attempt, replays the request body, and returns the last response when retries run out. A rejection by the policy is the error `http.Client` returns, with the `AppError` inside its `*url.Error`. See [HTTP client](/lakta/modules/http-client/#resilience).
 
 See [gRPC client](/lakta/modules/grpc-client/#client-pipeline) and [Connect outbound client](/lakta/modules/connect/#outbound-client) for the slots and their defaults.
 

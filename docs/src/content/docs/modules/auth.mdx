@@ -6,7 +6,7 @@ description: Multi-issuer JWT verification with auth-slot add-ons for fiber, gRP
 import ModuleConfig from '../../../components/ModuleConfig.astro';
 import ModuleCodeOnly from '../../../components/ModuleCodeOnly.astro';
 
-`pkg/auth/verifier` verifies bearer JWTs against one or more trusted issuers and provides a `*verifier.Registry` into DI. The add-ons `pkg/auth/fiber` (`authfiber`), `pkg/auth/grpc` (`authgrpc`) and `pkg/auth/connect` (`authconnect`) fill the auth [slot](/lakta/core-concepts/pipeline/) of a server module: they verify the token of every request and stash a `*verifier.Principal` in the request context.
+`pkg/auth/verifier` verifies bearer JWTs against one or more trusted issuers and provides a `*verifier.Registry` into DI. The add-ons `pkg/auth/fiber` (`authfiber`), `pkg/auth/grpc` (`authgrpc`) and `pkg/auth/connect` (`authconnect`) fill the auth [slot](/lakta/core-concepts/pipeline/) of a server module: they verify the token of every request and stash a `*verifier.Principal` in the request context. Each also comes as a [plain middleware or interceptor](#without-a-server-module), for one route group or a server that is not a lakta module.
 
 ## Setup
 
@@ -97,7 +97,9 @@ Every request is checked, on every route and RPC, unary and streaming:
 - a missing token is rejected with 401 / `UNAUTHENTICATED`, unless the procedure is public;
 - an invalid token is rejected, on public procedures too.
 
-Rejections are `AppError`s that the error boundary renders with an opaque message.
+Rejections are [`AppError`s](/lakta/modules/errors/) that the error boundary renders with an opaque message: `authentication required` for every 401, whatever was wrong with the token.
+
+Why a token was rejected is the error's cause, which is never sent and which the boundary logs with the failed request, on every transport: `token rejected: missing`, `token rejected: expired`, `token rejected: invalid: signature not verified`. The cause is a reason and a fixed phrase. It never holds the token or text taken from it, such as a claim's value or a key ID.
 
 | Option | Fiber | gRPC | Connect | Effect |
 |---|---|---|---|---|
@@ -142,6 +144,65 @@ func newGRPCServer() *grpcserver.Module {
 
 - On fiber, `fn` is asked once per route, not per request, and a request that matches no route is never public: an unknown path answers 401 without a token. The module's [health route](/lakta/modules/http/#health-endpoint) is registered ahead of the auth slot and needs no entry.
 - On gRPC, the health service the module registers with `health_check` bypasses the limits, deadline, auth and authz slots, like the fiber health route, so probes need no token. A health service the application registers itself is a service like any other and goes through every slot.
+
+### Without a server module
+
+Next to `New`, each add-on has a plain form that takes the `*verifier.Registry` as an argument and returns the library's own type. It accepts the same options, except `WithRegistry`, which it has no use for:
+
+| Add-on | Plain form | Returns |
+|---|---|---|
+| `authfiber` | `Middleware(reg, opts...)` | `fiber.Handler` |
+| `authgrpc` | `UnaryServerInterceptor(reg, opts...)`, `StreamServerInterceptor(reg, opts...)` | `grpc.UnaryServerInterceptor`, `grpc.StreamServerInterceptor` |
+| `authconnect` | `Interceptor(reg, opts...)` | `connect.Interceptor` |
+
+`New` is built on these, so the behaviour is the same.
+
+The usual reason to reach for one is a fiber app where one route group needs a caller and the rest does not. Leave the auth slot empty, take the registry as a parameter of the router and put the middleware on the group:
+
+```go compile=decl
+import (
+    "github.com/gofiber/fiber/v3"
+
+    authfiber "github.com/Vilsol/lakta/pkg/auth/fiber"
+    "github.com/Vilsol/lakta/pkg/auth/verifier"
+    fiberserver "github.com/Vilsol/lakta/pkg/http/fiber"
+)
+
+func newHTTPServer() *fiberserver.Module {
+    return fiberserver.NewModule(fiberserver.WithRouter(registerRoutes))
+}
+
+func registerRoutes(app *fiber.App, reg *verifier.Registry) {
+    app.Get("/status", status)
+
+    admin := app.Group("/admin", authfiber.Middleware(reg))
+    admin.Get("/users", authfiber.RequireRole("admin"), listUsers)
+}
+
+func status(c fiber.Ctx) error    { return c.SendStatus(fiber.StatusOK) }
+func listUsers(c fiber.Ctx) error { return c.SendStatus(fiber.StatusOK) }
+```
+
+`/status` answers anyone; everything under `/admin` answers 401 without a valid token. `WithPublic` works on a group too, and sees the pattern with the group's prefix: `GET /admin/ping`.
+
+A plain form returns its rejection as an `AppError` and leaves rendering to whatever is outside it. Inside a lakta server module, as above, that is the error boundary. On a server you build by hand, put the transport's boundary outside it: `errfiber.ErrorHandler()` as the app's error handler, `errgrpc.UnaryServerInterceptor()` and `errgrpc.StreamServerInterceptor()` first in the chain, or the Connect module's `NewErrorBoundary(mappers)` first among a handler's interceptors.
+
+```go compile=decl
+import (
+    "github.com/gofiber/fiber/v3"
+
+    authfiber "github.com/Vilsol/lakta/pkg/auth/fiber"
+    "github.com/Vilsol/lakta/pkg/auth/verifier"
+    errfiber "github.com/Vilsol/lakta/pkg/errors/fiber"
+)
+
+func newApp(reg *verifier.Registry) *fiber.App {
+    app := fiber.New(fiber.Config{ErrorHandler: errfiber.ErrorHandler()})
+    app.Use(authfiber.Middleware(reg))
+
+    return app
+}
+```
 
 ## Protecting fiber routes
 
@@ -206,7 +267,7 @@ connect.NewModule(
 )
 ```
 
-Handlers read the `*verifier.Principal` (with `Session` from `sid` and the self-redacting `Raw` token for forwarding) via `verifier.PrincipalFrom(ctx)`; `authconnect.RawToken(ctx)` and `authconnect.Session(ctx)` are shortcuts. Every rejection emits a `security_event` log line with the internal reason (`missing`, `expired`, `audience`, ...); the wire error stays an opaque `UNAUTHENTICATED`. Streams are cancelled when the token expires.
+Handlers read the `*verifier.Principal` (with `Session` from `sid` and the self-redacting `Raw` token for forwarding) via `verifier.PrincipalFrom(ctx)`; `authconnect.RawToken(ctx)` and `authconnect.Session(ctx)` are shortcuts. On top of the error boundary's log line, every rejection emits a `security_event` log line with the internal reason (`missing`, `expired`, `audience`, ...); the wire error stays an opaque `UNAUTHENTICATED`. Streams are cancelled when the token expires.
 
 ### With an authorizer
 

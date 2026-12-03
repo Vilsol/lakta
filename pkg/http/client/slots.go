@@ -66,6 +66,7 @@ func defaultSlots() lakta.ClientSlots {
 
 	slots.SetDefault(lakta.ClientSlotTelemetry, lakta.NewConstructor(newTelemetry, reflect.TypeFor[*Config]()))
 	slots.SetDefault(lakta.ClientSlotRequestID, lakta.NewConstructor(newRequestID))
+	slots.SetDefault(lakta.ClientSlotErrorMapping, lakta.NewConstructor(newErrorMapping))
 	slots.SetDefault(lakta.ClientSlotDeadline, lakta.NewConstructor(newDeadline, reflect.TypeFor[*Config]()))
 
 	return slots
@@ -103,6 +104,8 @@ func newTelemetry(c *Config, tp lakta.Optional[oteltrace.TracerProvider], mp lak
 }
 
 func newRequestID() Middleware { return forwardRequestID }
+
+func newErrorMapping() Middleware { return mapTransportFailure }
 
 // newDeadline leaves the slot empty when there is no cap to apply.
 func newDeadline(c *Config) Middleware {

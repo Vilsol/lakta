@@ -125,8 +125,12 @@ func TestSlots_ReplacingErrorMappingHandsDownstreamErrorsOn(t *testing.T) {
 	e.down.fail = connect.CodeNotFound
 
 	c := e.client(t, connectclient.ReplaceSlot(lakta.ClientSlotErrorMapping))
-	testza.AssertEqual(t, connect.CodeNotFound, connect.CodeOf(call(token(t), c)))
-	testza.AssertEqual(t, connect.CodeNotFound, connect.CodeOf(callStream(token(t), c)))
+	for _, err := range []error{call(token(t), c), callStream(token(t), c)} {
+		_, bare := err.(*connect.Error) //nolint:errorlint // the returned error itself must be Connect's
+		testza.AssertTrue(t, bare)
+		testza.AssertEqual(t, connect.CodeNotFound, connect.CodeOf(err))
+		testza.AssertEqual(t, apperrors.Code(""), apperrors.DownstreamCode(err))
+	}
 }
 
 func TestSlots_ReplacingAuthDropsTheCredentialChoice(t *testing.T) {
@@ -257,7 +261,9 @@ func TestResilienceSlot_EachAttemptGetsItsOwnDeadlineAndTheRawError(t *testing.T
 	testza.AssertTrue(t, deadlines[1].After(deadlines[0]), "the second attempt runs under the first one's deadline")
 
 	// The policy decides on what the downstream said; the caller gets it mapped.
+	_, bare := firstFailure.(*connect.Error) //nolint:errorlint // the attempt's error itself must be Connect's
+	testza.AssertTrue(t, bare)
 	testza.AssertEqual(t, connect.CodeUnavailable, connect.CodeOf(firstFailure))
 	testza.AssertEqual(t, apperrors.CodeUnavailable, apperrors.FromError(err).Code)
-	testza.AssertEqual(t, connect.CodeUnavailable, connectclient.DownstreamCode(err))
+	testza.AssertEqual(t, apperrors.CodeUnavailable, apperrors.DownstreamCode(err))
 }

@@ -4,11 +4,13 @@ import (
 	"context"
 	stderrors "errors"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
 	"connectrpc.com/connect"
 	"github.com/MarvinJWendt/testza"
+	apperrors "github.com/Vilsol/lakta/pkg/errors"
 	connectmod "github.com/Vilsol/lakta/pkg/http/connect"
 	"github.com/Vilsol/lakta/pkg/lakta"
 	resconnect "github.com/Vilsol/lakta/pkg/resilience/connect"
@@ -16,8 +18,10 @@ import (
 	"github.com/Vilsol/lakta/pkg/testkit"
 	"github.com/failsafe-go/failsafe-go"
 	"github.com/failsafe-go/failsafe-go/bulkhead"
+	"github.com/failsafe-go/failsafe-go/circuitbreaker"
 	"github.com/failsafe-go/failsafe-go/ratelimiter"
 	"github.com/failsafe-go/failsafe-go/timeout"
+	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/protobuf/types/known/wrapperspb"
 )
 
@@ -94,6 +98,24 @@ func callStream(t *testing.T, base string) error {
 	return s.Err() //nolint:wrapcheck // tests inspect the raw error
 }
 
+// errorInfoReason returns the reason of the ErrorInfo an AppError is rendered with.
+func errorInfoReason(t *testing.T, err error) string {
+	t.Helper()
+
+	var cerr *connect.Error
+	testza.AssertTrue(t, stderrors.As(err, &cerr))
+
+	for _, detail := range cerr.Details() {
+		value, verr := detail.Value()
+		testza.AssertNoError(t, verr)
+		if info, ok := value.(*errdetails.ErrorInfo); ok {
+			return info.GetReason()
+		}
+	}
+
+	return ""
+}
+
 func newRegistry(t *testing.T, options ...policy.Option) *policy.Registry {
 	t.Helper()
 	h := testkit.NewHarness(t)
@@ -113,15 +135,16 @@ func TestNew_RateLimitRejectsWithResourceExhausted(t *testing.T) {
 	testza.AssertNil(t, err)
 	testza.AssertEqual(t, "hi", got)
 
-	// The connect module's error boundary keeps the limiter's own code and message.
+	// The connect module's error boundary renders the rejection like any other AppError.
 	_, err = callUnary(t, base, "hi")
 	var cerr *connect.Error
 	testza.AssertTrue(t, stderrors.As(err, &cerr))
 	testza.AssertEqual(t, connect.CodeResourceExhausted, cerr.Code())
 	testza.AssertEqual(t, "rate limit exceeded", cerr.Message())
+	testza.AssertEqual(t, string(apperrors.CodeResourceExhausted), errorInfoReason(t, err))
 }
 
-func TestNew_OverloadRejectsUnaryAndStreamWithUnavailable(t *testing.T) {
+func TestNew_OverloadRejectsUnaryAndStreamWithResourceExhausted(t *testing.T) {
 	t.Parallel()
 
 	full := bulkhead.NewBuilder[any](1).Build()
@@ -129,11 +152,24 @@ func TestNew_OverloadRejectsUnaryAndStreamWithUnavailable(t *testing.T) {
 	base := start(t, full)
 
 	_, err := callUnary(t, base, "hi")
-	testza.AssertEqual(t, connect.CodeUnavailable, connect.CodeOf(err))
-	testza.AssertEqual(t, connect.CodeUnavailable, connect.CodeOf(callStream(t, base)))
+	testza.AssertEqual(t, connect.CodeResourceExhausted, connect.CodeOf(err))
+	testza.AssertEqual(t, connect.CodeResourceExhausted, connect.CodeOf(callStream(t, base)))
 
 	full.ReleasePermit()
 	testza.AssertNil(t, callStream(t, base))
+}
+
+func TestNew_OpenBreakerRejectsWithUnavailable(t *testing.T) {
+	t.Parallel()
+
+	breaker := circuitbreaker.NewBuilder[any]().WithFailureThreshold(1).Build()
+	breaker.Open()
+	base := start(t, breaker)
+
+	_, err := callUnary(t, base, "hi")
+	testza.AssertEqual(t, connect.CodeUnavailable, connect.CodeOf(err))
+	testza.AssertEqual(t, string(apperrors.CodeUnavailable), errorInfoReason(t, err))
+	testza.AssertEqual(t, connect.CodeUnavailable, connect.CodeOf(callStream(t, base)))
 }
 
 func TestNew_TimeoutCancelsTheHandlerWithDeadlineExceeded(t *testing.T) {
@@ -143,6 +179,7 @@ func TestNew_TimeoutCancelsTheHandlerWithDeadlineExceeded(t *testing.T) {
 
 	_, err := callUnary(t, base, "wait")
 	testza.AssertEqual(t, connect.CodeDeadlineExceeded, connect.CodeOf(err))
+	testza.AssertEqual(t, string(apperrors.CodeDeadlineExceeded), errorInfoReason(t, err))
 }
 
 func TestNew_HandlerErrorPassesThrough(t *testing.T) {
@@ -185,6 +222,28 @@ func TestNew_UnknownPolicyFailsInit(t *testing.T) {
 	err := lakta.InitModule(lakta.NewContext(t.Context()), m)
 	testza.AssertNotNil(t, err)
 	testza.AssertContains(t, err.Error(), "unknown resilience policy")
+}
+
+// A handler mounted by hand, outside any lakta module: the plain interceptor,
+// and the module's error boundary rendering what it returns.
+func TestInterceptor_OnAPlainHandler(t *testing.T) {
+	t.Parallel()
+
+	reg := newRegistry(t, policy.WithPolicy(policyName, ratelimiter.NewBursty[any](1, time.Minute)))
+	limits, err := resconnect.Interceptor(reg, policyName)
+	testza.AssertNoError(t, err)
+
+	mux := http.NewServeMux()
+	mux.Handle(unaryRPC, connect.NewUnaryHandler(unaryRPC, unary, connect.WithInterceptors(connectmod.NewErrorBoundary(nil), limits)))
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+
+	_, err = callUnary(t, srv.URL, "hi")
+	testza.AssertNil(t, err)
+
+	_, err = callUnary(t, srv.URL, "hi")
+	testza.AssertEqual(t, connect.CodeResourceExhausted, connect.CodeOf(err))
+	testza.AssertEqual(t, string(apperrors.CodeResourceExhausted), errorInfoReason(t, err))
 }
 
 func TestInterceptor_UnknownPolicyErrors(t *testing.T) {

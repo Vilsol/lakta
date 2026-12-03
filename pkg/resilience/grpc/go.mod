@@ -5,11 +5,13 @@ go 1.26.4
 require (
 	github.com/MarvinJWendt/testza v0.5.2
 	github.com/Vilsol/lakta v0.5.1
+	github.com/Vilsol/lakta/pkg/errors/grpc v0.5.1
 	github.com/Vilsol/lakta/pkg/grpc v0.5.1
 	github.com/Vilsol/lakta/pkg/resilience/policy v0.5.1
 	github.com/Vilsol/lakta/pkg/testkit v0.5.1
 	github.com/failsafe-go/failsafe-go v0.9.6
 	github.com/samber/oops v1.23.0
+	google.golang.org/genproto/googleapis/rpc v0.0.0-20260803160001-6ac0973c030d
 	google.golang.org/grpc v1.83.2
 )
 
@@ -67,6 +69,5 @@ require (
 	golang.org/x/sys v0.48.0 // indirect
 	golang.org/x/term v0.46.0 // indirect
 	golang.org/x/text v0.42.0 // indirect
-	google.golang.org/genproto/googleapis/rpc v0.0.0-20260803160001-6ac0973c030d // indirect
 	google.golang.org/protobuf v1.36.11 // indirect
 )

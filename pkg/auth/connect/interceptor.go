@@ -4,6 +4,8 @@
 //	connect.WithSlot(connect.SlotAuth, authconnect.New(authconnect.WithPublic(isPublic)))
 //
 // or, with an authorizer that fills the authz slot too, WithAuthorizer.
+// Interceptor is the same check as a plain connect.Interceptor, for a handler
+// that is not mounted on a lakta module.
 //
 // A missing token passes only for public procedures; an invalid token is
 // always rejected. Rejections are opaque UNAUTHENTICATED errors and emit a
@@ -35,27 +37,44 @@ func WithPublic(fn func(procedure string) bool) Option {
 	return func(o *options) { o.public = fn }
 }
 
-// WithRegistry uses r instead of the *verifier.Registry from DI.
+// WithRegistry uses r instead of the *verifier.Registry from DI. It is for
+// New: Interceptor is given its registry directly.
 func WithRegistry(r *verifier.Registry) Option {
 	return func(o *options) { o.registry = r }
 }
 
-// New returns a constructor for connect.WithSlot. Its *verifier.Registry
-// parameter makes the connect module depend on the verifier, wherever the two
-// are listed; with WithRegistry the constructor takes no parameters.
+// New returns a constructor for connect.WithSlot of the interceptor
+// Interceptor builds. Its *verifier.Registry parameter makes the connect
+// module depend on the verifier, wherever the two are listed; with
+// WithRegistry the constructor takes no parameters.
 func New(opts ...Option) any {
-	o := options{public: func(string) bool { return false }}
+	var o options
 	for _, opt := range opts {
 		opt(&o)
 	}
 
 	if o.registry != nil {
-		return func() connect.Interceptor { return &interceptor{registry: o.registry, public: o.public} }
+		return func() connect.Interceptor { return Interceptor(o.registry, opts...) }
 	}
 
-	return func(reg *verifier.Registry) connect.Interceptor {
-		return &interceptor{registry: reg, public: o.public}
+	return func(reg *verifier.Registry) connect.Interceptor { return Interceptor(reg, opts...) }
+}
+
+// Interceptor verifies the bearer token of unary and streaming calls against
+// reg and stashes the *verifier.Principal in the handler's context. It takes
+// the options New takes.
+//
+// It is the plain form of New, for one handler's own options. The connect
+// module's error boundary renders the AppError it returns; a handler mounted
+// elsewhere needs the module's NewErrorBoundary outside this interceptor for
+// that.
+func Interceptor(reg *verifier.Registry, opts ...Option) connect.Interceptor { //nolint:ireturn // connect.Interceptor is the library's composition unit
+	o := options{public: func(string) bool { return false }}
+	for _, opt := range opts {
+		opt(&o)
 	}
+
+	return &interceptor{registry: reg, public: o.public}
 }
 
 // RawToken returns the verified bearer token of the current call.

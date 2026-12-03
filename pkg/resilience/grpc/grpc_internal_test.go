@@ -5,42 +5,53 @@ import (
 	"testing"
 
 	"github.com/MarvinJWendt/testza"
+	apperrors "github.com/Vilsol/lakta/pkg/errors"
 	"github.com/failsafe-go/failsafe-go/adaptivelimiter"
 	"github.com/failsafe-go/failsafe-go/bulkhead"
+	"github.com/failsafe-go/failsafe-go/circuitbreaker"
 	"github.com/failsafe-go/failsafe-go/ratelimiter"
+	"github.com/failsafe-go/failsafe-go/timeout"
+	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
 
-func TestTranslateOverload(t *testing.T) {
+// The tap handle answers outside the error boundary, so it renders the
+// rejection's status itself.
+func TestRejectedStatus(t *testing.T) {
 	t.Parallel()
 
-	ordinary := errors.New("boom")
-
-	tests := []struct {
-		name string
-		in   error
-		want codes.Code
+	tests := map[string]struct {
+		in     error
+		want   codes.Code
+		reason apperrors.Code
 	}{
-		{name: "nil passes through", in: nil, want: codes.OK},
-		{name: "bulkhead full to unavailable", in: bulkhead.ErrFull, want: codes.Unavailable},
-		{name: "adaptive limiter to unavailable", in: adaptivelimiter.ErrExceeded, want: codes.Unavailable},
-		{name: "rate limit to resource exhausted", in: ratelimiter.ErrExceeded, want: codes.ResourceExhausted},
-		{name: "ordinary error unchanged", in: ordinary, want: codes.Unknown},
+		"bulkhead full":    {bulkhead.ErrFull, codes.ResourceExhausted, apperrors.CodeResourceExhausted},
+		"adaptive limiter": {adaptivelimiter.ErrExceeded, codes.ResourceExhausted, apperrors.CodeResourceExhausted},
+		"rate limit":       {ratelimiter.ErrExceeded, codes.ResourceExhausted, apperrors.CodeResourceExhausted},
+		"circuit breaker":  {circuitbreaker.ErrOpen, codes.Unavailable, apperrors.CodeUnavailable},
+		"timeout":          {timeout.ErrExceeded, codes.DeadlineExceeded, apperrors.CodeDeadlineExceeded},
 	}
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			got := translateOverload(tt.in)
-			if tt.in == nil {
-				testza.AssertNil(t, got)
-				return
-			}
-			testza.AssertEqual(t, tt.want, status.Code(got))
+
+			st, ok := status.FromError(rejectedStatus(tt.in))
+			testza.AssertTrue(t, ok)
+			testza.AssertEqual(t, tt.want, st.Code())
+			testza.AssertLen(t, st.Details(), 1)
+
+			info, ok := st.Details()[0].(*errdetails.ErrorInfo)
+			testza.AssertTrue(t, ok)
+			testza.AssertEqual(t, string(tt.reason), info.GetReason())
 		})
 	}
 
-	// Ordinary errors pass through as the identical error value.
-	testza.AssertErrorIs(t, translateOverload(ordinary), ordinary)
+	testza.AssertNil(t, rejectedStatus(nil))
+
+	ordinary := errors.New("boom")
+	_, isStatus := status.FromError(rejectedStatus(ordinary))
+	testza.AssertFalse(t, isStatus)
+	testza.AssertErrorIs(t, rejectedStatus(ordinary), ordinary)
 }

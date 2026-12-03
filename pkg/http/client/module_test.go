@@ -14,6 +14,7 @@ import (
 
 	"github.com/MarvinJWendt/testza"
 	"github.com/Vilsol/lakta/pkg/config"
+	apperrors "github.com/Vilsol/lakta/pkg/errors"
 	httpclient "github.com/Vilsol/lakta/pkg/http/client"
 	"github.com/Vilsol/lakta/pkg/lakta"
 	"github.com/Vilsol/lakta/pkg/testkit"
@@ -303,6 +304,41 @@ func TestMaxDeadline_ContextEndsWhenTheRoundTripFails(t *testing.T) {
 	_, err = client.Do(req) //nolint:bodyclose // the call fails
 	testza.AssertTrue(t, errors.Is(err, transport.err))
 	testza.AssertTrue(t, errors.Is(transport.ctx.Err(), context.Canceled))
+}
+
+// No response at all is the upstream's failure, said the way the RPC clients
+// say it, unless it was the caller that gave up.
+func TestErrorMapping_NoResponseIsADownstreamFailure(t *testing.T) {
+	t.Parallel()
+
+	refused := &recordingTransport{err: errors.New("connection refused")}
+	client, _ := start(t, nil, httpclient.WithTransport(refused))
+
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://upstream.test/", nil)
+	testza.AssertNil(t, err)
+
+	_, err = client.Do(req) //nolint:bodyclose // the call fails
+	testza.AssertEqual(t, apperrors.CodeUnavailable, apperrors.DownstreamCode(err))
+	testza.AssertEqual(t, apperrors.CodeUnavailable, apperrors.CodeOf(err))
+
+	slow := &recordingTransport{err: context.DeadlineExceeded}
+	slowClient, _ := start(t, nil, httpclient.WithTransport(slow))
+
+	_, err = slowClient.Do(req) //nolint:bodyclose // the call fails
+	testza.AssertEqual(t, apperrors.CodeDeadlineExceeded, apperrors.DownstreamCode(err))
+
+	cancelled, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	_, err = client.Do(req.WithContext(cancelled)) //nolint:bodyclose // the call fails
+	testza.AssertEqual(t, apperrors.Code(""), apperrors.DownstreamCode(err))
+	testza.AssertEqual(t, apperrors.CodeCanceled, apperrors.CodeOf(err))
+
+	bare, _ := start(t, nil, httpclient.WithTransport(refused), httpclient.ReplaceSlot(lakta.ClientSlotErrorMapping))
+
+	_, err = bare.Do(req) //nolint:bodyclose // the call fails
+	testza.AssertEqual(t, apperrors.Code(""), apperrors.DownstreamCode(err))
+	testza.AssertTrue(t, errors.Is(err, refused.err))
 }
 
 func TestMaxDeadline_KeepsASoonerCallerDeadlineAndZeroMeansNoCap(t *testing.T) {

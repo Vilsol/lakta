@@ -29,6 +29,7 @@ import (
 const (
 	procedure       = "/test.Svc/Echo"
 	streamProcedure = "/test.Svc/Stream"
+	chatProcedure   = "/test.Svc/Chat"
 	requestID       = "0195f2c4-7a3e-7c1b-9d2f-3b6a5e4d2c10"
 )
 
@@ -36,28 +37,54 @@ type downstream struct {
 	calls  atomic.Int32
 	header atomic.Value // http.Header of the last call
 	fail   connect.Code
+	answer func(ctx context.Context) error // takes precedence over fail
+}
+
+// failure is what a call is answered with; nil is success.
+func (d *downstream) failure(ctx context.Context) error {
+	switch {
+	case d.answer != nil:
+		return d.answer(ctx)
+	case d.fail != 0:
+		return connect.NewError(d.fail, errSecret)
+	default:
+		return nil
+	}
 }
 
 func (d *downstream) handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle(procedure, connect.NewUnaryHandler(
 		procedure,
-		func(_ context.Context, req *connect.Request[wrapperspb.StringValue]) (*connect.Response[wrapperspb.StringValue], error) {
+		func(ctx context.Context, req *connect.Request[wrapperspb.StringValue]) (*connect.Response[wrapperspb.StringValue], error) {
 			d.calls.Add(1)
 			d.header.Store(req.Header().Clone())
-			if d.fail != 0 {
-				return nil, connect.NewError(d.fail, errSecret)
+			if err := d.failure(ctx); err != nil {
+				return nil, err
 			}
 			return connect.NewResponse(wrapperspb.String("ok")), nil
 		},
 	))
 	mux.Handle(streamProcedure, connect.NewServerStreamHandler(
 		streamProcedure,
-		func(_ context.Context, req *connect.Request[wrapperspb.StringValue], stream *connect.ServerStream[wrapperspb.StringValue]) error {
+		func(ctx context.Context, req *connect.Request[wrapperspb.StringValue], stream *connect.ServerStream[wrapperspb.StringValue]) error {
 			d.calls.Add(1)
 			d.header.Store(req.Header().Clone())
-			if d.fail != 0 {
-				return connect.NewError(d.fail, errSecret)
+			if err := d.failure(ctx); err != nil {
+				return err
+			}
+			return stream.Send(wrapperspb.String("ok"))
+		},
+	))
+	mux.Handle(chatProcedure, connect.NewBidiStreamHandler(
+		chatProcedure,
+		func(ctx context.Context, stream *connect.BidiStream[wrapperspb.StringValue, wrapperspb.StringValue]) error {
+			d.calls.Add(1)
+			if _, err := stream.Receive(); err != nil {
+				return err //nolint:wrapcheck // the test asserts on the raw error
+			}
+			if err := d.failure(ctx); err != nil {
+				return err
 			}
 			return stream.Send(wrapperspb.String("ok"))
 		},
@@ -148,7 +175,10 @@ func TestAsUser_ForwardsInboundToken(t *testing.T) {
 func TestAsUser_WithoutTokenFailsBeforeDialing(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t, "server")
-	testza.AssertNotNil(t, call(connectclient.AsUser(t.Context()), e.client(t)))
+
+	err := call(connectclient.AsUser(t.Context()), e.client(t))
+	testza.AssertEqual(t, apperrors.CodeUnauthenticated, apperrors.CodeOf(err), "whoever called this service sent no user token")
+	testza.AssertEqual(t, apperrors.CodeUnauthenticated, apperrors.CodeOf(callStream(connectclient.AsUser(t.Context()), e.client(t))))
 	testza.AssertEqual(t, int32(0), e.down.calls.Load())
 }
 
@@ -219,7 +249,7 @@ func TestDownstreamErrorNotPassedThrough(t *testing.T) {
 	app := apperrors.FromError(err)
 	testza.AssertEqual(t, apperrors.CodeInternal, app.Code)
 	testza.AssertNotContains(t, app.Message, errSecret.Error())
-	testza.AssertEqual(t, connect.CodeNotFound, connectclient.DownstreamCode(err))
+	testza.AssertEqual(t, apperrors.CodeNotFound, apperrors.DownstreamCode(err))
 
 	e.down.fail = connect.CodeUnavailable
 	err = call(connectclient.WithToken(t.Context(), "t"), e.client(t))
@@ -310,7 +340,7 @@ func TestStream_DownstreamErrorNotPassedThrough(t *testing.T) {
 
 	err := callStream(connectclient.WithToken(t.Context(), "t"), e.client(t))
 	testza.AssertEqual(t, apperrors.CodeInternal, apperrors.FromError(err).Code)
-	testza.AssertEqual(t, connect.CodeNotFound, connectclient.DownstreamCode(err))
+	testza.AssertEqual(t, apperrors.CodeNotFound, apperrors.DownstreamCode(err))
 }
 
 func TestStream_DeadlineCappedAtMax(t *testing.T) {

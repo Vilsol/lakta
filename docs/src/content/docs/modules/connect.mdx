@@ -67,7 +67,7 @@ Built-in defaults, each wrapping unary and streaming handlers:
 | `SlotRequestID` | accepts an inbound `X-Request-Id` only if it is a UUID or ULID, otherwise generates a ULID; puts it in ctx (`lakta.RequestID(ctx)`), the ctx logger and the response |
 | `SlotAccessLog` | one log line per finished call with procedure, code and duration |
 | `SlotErrorBoundary` | renders, logs and records every error from the slots below (see [Error boundary](#error-boundary)) |
-| `SlotRecovery` | turns a handler panic into an error with the panic stack |
+| `SlotRecovery` | turns a panic into an error carrying the panic value and stack, which the boundary renders as `INTERNAL` |
 | `SlotDeadline` | applies `default_deadline` to unary calls without one and caps them at `max_deadline` |
 | `SlotValidate` | protovalidate on every request message |
 
@@ -120,14 +120,23 @@ Use it so a service cannot start without its security interceptors.
 
 ### Error boundary
 
-Every failed call is handled once, at the boundary:
+Every failed call is handled once, at the boundary, by the rules every transport shares: see [How errors are rendered](/lakta/core-concepts/pipeline/#how-errors-are-rendered).
 
-- **Wire:** a `*connectrpc.Error` returned by a handler or an inner slot passes through with its own code and message. Any other error is mapped to an `AppError`: by the [`apperrors.Mappers`](/lakta/core-concepts/pipeline/#mapping-foreign-errors) provided in DI, if any, then by `pkg/errors.FromError`. For oops errors, an `errors.Class*` tag selects the status, `Code()` becomes `ErrorInfo.Reason`, `In()` becomes `ErrorInfo.Domain`, and `Public()` is the only text the client sees. oops context, stack and cause never reach the wire. A context deadline renders as `DEADLINE_EXCEEDED` and a cancellation as `ABORTED`.
-- **Log:** one line with the full error (oops context and stack included), at `ERROR` for 5xx classes and `WARN` otherwise.
-- **Trace:** `span.RecordError` with `error.code` and `error.domain`; the span status is set to error for 5xx classes only.
+- **Wire:** a Connect error with the code and message of the answer, an `errdetails.ErrorInfo` with its reason (the code when none was set), domain and metadata, and an `errdetails.BadRequest` when it has field violations. An `INTERNAL` answer has the message `internal error` and an `ErrorInfo` with the reason `INTERNAL` only. oops context, stacks and causes never reach the wire.
+- **Log:** one `connect call failed` line with `procedure`, `code` (the Connect code as the access log spells it, such as `not_found`), `error_code` (the code of the answer, such as `NOT_FOUND`), the request ID and the returned error under `error`, which includes the cause the response does not carry. The level is `ERROR` when the answer maps to an HTTP status of 500 or above and `WARN` otherwise. A panic is logged by this line, with its stack, and by no other.
+- **Trace:** `span.RecordError` with `error.code` and `error.domain`; the span status is set to error for answers of 500 or above only. A native `*connectrpc.Error` that passes through is not recorded by the boundary.
 
-```go
-var errNoteNotFound = oops.In("note").Code("NOTE_NOT_FOUND").Tags(errors.ClassNotFound).Public("note not found")
+What is specific to Connect:
+
+- **A `*connectrpc.Error` is the native error.** Returned as it is, by a handler or an inner slot, it reaches the client unchanged: its code is kept even when it wraps a context error, its own details are kept and no `ErrorInfo` is added. Wrapped by anything it is `INTERNAL`.
+- **Cancellation is `canceled`.** A handler that returns `context.Canceled` after the client went away is answered `CANCELED` like any other code, `ErrorInfo` included, and logged at `WARN`.
+- **A panic is `INTERNAL` whatever its value.** `panic(apperrors.NotFound("x"))` is a crash, not a `not_found`.
+
+```go compile=decl
+import apperrors "github.com/Vilsol/lakta/pkg/errors"
+
+// Rendered as not_found with ErrorInfo{Reason: "NOTE_NOT_FOUND", Domain: "note"}.
+var errNoteNotFound = apperrors.NotFound("note not found").WithReason("NOTE_NOT_FOUND").WithDomain("note")
 ```
 
 ### Limits
@@ -154,7 +163,7 @@ With `WithTLSProvider` (for example `spiffe.ServerTLS()`), the server requires c
 - **Credentials per call, fail-closed:** `AsUser(ctx)` forwards the inbound user token, `AsService(ctx)` uses OAuth2 client credentials (`token_url`, `client_id`, `client_secret_file`), `WithToken(ctx, raw)` uses an explicit token. A call without a choice fails before dialing.
 - **Propagation:** request ID, trace context and the verified client IP.
 - **Deadline:** `min(inbound remaining, max_deadline)`, on unary and streaming calls.
-- **Errors:** downstream failures become `UNAVAILABLE` (transient codes) or `INTERNAL`; the downstream code and message never reach your caller. `DownstreamCode(err)` returns the original code for branching.
+- **Errors:** a failed call returns an `*apperrors.DownstreamError` carrying the downstream's answer; returned unchanged from a handler, your caller is told only `UNAVAILABLE` or `INTERNAL`. See [Client errors](#client-errors).
 
 Each instance reads `modules.http.connect_client.<instance>`. `base_url` is required, and must use `https` when a TLS provider is set. Once `token_url` is set, `client_id` and `client_secret_file` are required too. A missing value is a configuration error at startup.
 
@@ -178,13 +187,13 @@ Those behaviours are the defaults of the client's slots: named positions in a fi
 |---|---|
 | `lakta.ClientSlotTelemetry` | otelconnect (traces, per-procedure metrics, trace context propagation) |
 | `lakta.ClientSlotRequestID` | Sends the request ID (`lakta.RequestID(ctx)`) as `X-Request-Id` |
-| `lakta.ClientSlotErrorMapping` | Hides downstream errors behind `UNAVAILABLE` or `INTERNAL`, on unary and streaming calls |
+| `lakta.ClientSlotErrorMapping` | Returns a failed call as an `*apperrors.DownstreamError`, on unary and streaming calls |
 | `lakta.ClientSlotResilience` | Empty |
 | `lakta.ClientSlotDeadline` | Caps the call at `max_deadline`; empty when `max_deadline` is `0` |
 | `lakta.ClientSlotAuth` | Attaches the bearer token chosen with `AsUser`, `AsService` or `WithToken` |
 | `lakta.ClientSlotUser` | Empty; the innermost position |
 
-Resilience is outside deadline and auth, so every attempt of a retried call gets its own deadline and fresh credentials, and inside error mapping, so a policy decides on the error the downstream returned.
+Resilience is outside deadline and auth, so every attempt of a retried call gets its own deadline and fresh credentials, and inside error mapping, so a policy decides on Connect's own error.
 
 | Option | Effect |
 |---|---|
@@ -205,8 +214,55 @@ connectclient.NewModule(
 ```
 
 - `ReplaceSlot(lakta.ClientSlotAuth)` removes the credentials and with them the need to choose one per call; give it an interceptor of your own for another scheme, such as an API key.
-- Error mapping leaves alone an error raised by a slot further in that is not a downstream answer, such as a missing credential choice (`INTERNAL`). A [resilience](/lakta/modules/resilience/#retrying-outbound-calls) policy's own rejection (an open circuit breaker, for example) is rendered as `UNAVAILABLE`.
+- Error mapping leaves alone an error raised by a slot further in that is not a downstream answer: see [Client errors](#client-errors).
 - Forwarding the verified client IP (`X-Client-IP`) is a fixed step, not a slot: it runs whatever the slots hold. The downstream decides whether to believe the header, through its `trusted_ip_callers`.
+
+### Client errors
+
+A failed call returns an `*apperrors.DownstreamError` ([errors](/lakta/modules/errors/)): what the downstream answered, as data. It is not this service's answer. Returned unchanged from a handler, on any server transport, the caller is told `UNAVAILABLE` when the downstream's failure was transient (`UNAVAILABLE`, `DEADLINE_EXCEEDED`, `RESOURCE_EXHAUSTED`, `ABORTED`) and `INTERNAL` otherwise, and the downstream's code and message go to the log. Branch on the downstream's code with `apperrors.DownstreamCode(err)` and answer in your own words, or pass its answer on with `apperrors.Forward(err)`:
+
+```go compile=decl
+import (
+    "context"
+
+    apperrors "github.com/Vilsol/lakta/pkg/errors"
+    connectclient "github.com/Vilsol/lakta/pkg/http/connect/client"
+)
+
+type Note struct{ Title string }
+
+// NotesClient stands in for a generated client.
+type NotesClient interface {
+    Get(ctx context.Context, id string) (*Note, error)
+}
+
+func getNote(ctx context.Context, notes NotesClient, id string) (*Note, error) {
+    note, err := notes.Get(connectclient.AsUser(ctx), id)
+    if apperrors.DownstreamCode(err) == apperrors.CodeNotFound {
+        return nil, apperrors.NotFound("note not found") // your own answer
+    }
+    if err != nil {
+        return nil, err // UNAVAILABLE if the downstream's failure was transient, else INTERNAL
+    }
+    // a gateway that means to pass the downstream's answer on: return nil, apperrors.Forward(err)
+
+    return note, nil
+}
+```
+
+| Field | Filled from |
+|---|---|
+| `Code` | The Connect code, as a canonical code. A lakta service's `VALIDATION` arrives as `VALIDATION`, though it shares `invalid_argument` with `INVALID_ARGUMENT` on the wire |
+| `Message` | The error message |
+| `Reason`, `Domain`, `Meta` | The `ErrorInfo` detail. `Reason` is empty when the downstream sent only its code there |
+| `Fields` | The field violations of the `BadRequest` detail |
+
+- **Connect's error stays in the chain.** `connect.CodeOf(err)` and `errors.As` work as before.
+- **The caller running out of time is not a downstream failure.** When the context the call was made with is done, the error matches `context.DeadlineExceeded` or `context.Canceled` with `errors.Is` and a handler returning it answers `DEADLINE_EXCEEDED` or `CANCELED`. A call cut off by `max_deadline` while the caller still has time is a downstream failure with code `DEADLINE_EXCEEDED`: the downstream was too slow.
+- **A rejection by the client's own pipeline is not one either.** An `*apperrors.AppError` returned by a slot further in reaches the caller as it is: the `UNAVAILABLE` of an open circuit breaker in a [resilience](/lakta/modules/resilience/#retrying-outbound-calls) policy, or one of the two credential failures below.
+- **Credential failures:** `AsUser` on a request that carried no user token is `UNAUTHENTICATED`; `AsService` when the token endpoint cannot be reached is `UNAVAILABLE`. Any other, such as a call that chose no credentials or a token endpoint rejecting the client secret, is a plain error and so `INTERNAL`.
+- **Streams are mapped the same way**; `io.EOF` stays `io.EOF`.
+- `connectclient.ReplaceSlot(lakta.ClientSlotErrorMapping)` empties the slot: calls then return the `*connect.Error` bare.
 
 ## Transport security
 

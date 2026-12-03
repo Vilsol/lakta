@@ -2,10 +2,13 @@ package temporal
 
 import (
 	"context"
+	"errors"
 
+	apperrors "github.com/Vilsol/lakta/pkg/errors"
 	"github.com/Vilsol/lakta/pkg/lakta"
 	"go.temporal.io/sdk/activity"
 	"go.temporal.io/sdk/interceptor"
+	sdktemporal "go.temporal.io/sdk/temporal"
 )
 
 // WithSlot appends an entry to a slot of the activity pipeline, after the
@@ -46,14 +49,60 @@ func WithRequiredSlots(slots ...lakta.Slot) Option {
 	return func(m *Config) { m.Slots.Require(slots...) }
 }
 
-// defaultSlots fills only the request ID. The rest of lakta.DefaultTaskSlots
-// would repeat the Temporal worker, which logs a failed activity with its cause
-// and recovers a panic into its own PanicError; activity timeouts bound the run.
+// defaultSlots fills the request ID and the error boundary. The rest of
+// lakta.DefaultTaskSlots would repeat the Temporal worker, which logs a failed
+// activity with its cause and recovers a panic into its own PanicError;
+// activity timeouts bound the run.
 func defaultSlots() lakta.Slots {
 	var slots lakta.Slots
 	slots.SetDefault(lakta.SlotRequestID, lakta.NewConstructor(lakta.TaskRequestID))
+	slots.SetDefault(lakta.SlotErrorBoundary, lakta.NewConstructor(retryByCode))
 
 	return slots
+}
+
+// retryByCode tells Temporal whether an activity's AppError is worth another
+// attempt: a code that says the same call would fail again becomes a
+// non-retryable application error, any other code a retryable one, and both
+// carry the code as their type so a retry policy can name it. Errors without
+// an AppError are left to the SDK, and so is an application error the activity
+// built itself, which already says how it is retried.
+func retryByCode() lakta.TaskMiddleware {
+	return func(ctx context.Context, _ lakta.Task, next func(context.Context) error) error {
+		err := next(ctx)
+
+		var appErr *apperrors.AppError
+		if !errors.As(err, &appErr) {
+			return err
+		}
+
+		var explicit *sdktemporal.ApplicationError
+		if errors.As(err, &explicit) {
+			return err
+		}
+
+		return sdktemporal.NewApplicationErrorWithOptions(err.Error(), string(appErr.Code), sdktemporal.ApplicationErrorOptions{
+			NonRetryable: permanent(appErr.Code),
+			Cause:        err,
+		})
+	}
+}
+
+// permanent reports whether repeating the call cannot change the answer.
+func permanent(code apperrors.Code) bool {
+	switch code {
+	case apperrors.CodeNotFound,
+		apperrors.CodeInvalidArgument,
+		apperrors.CodeValidation,
+		apperrors.CodeAlreadyExists,
+		apperrors.CodePermissionDenied,
+		apperrors.CodeUnauthenticated,
+		apperrors.CodeFailedPrecondition,
+		apperrors.CodeUnimplemented:
+		return true
+	default: // any other code may succeed on a later attempt
+		return false
+	}
 }
 
 // activityPipeline runs every activity through the task pipeline. It leaves
@@ -87,7 +136,7 @@ func (a *activityInbound) ExecuteActivity(ctx context.Context, in *interceptor.E
 		var err error
 		result, err = a.Next.ExecuteActivity(ctx, in)
 
-		return err //nolint:wrapcheck // Temporal reads the activity's own error: its type decides retries
+		return err //nolint:wrapcheck // Temporal reads the error the pipeline lets out: its type decides retries
 	})
 
 	return result, err //nolint:wrapcheck // as above

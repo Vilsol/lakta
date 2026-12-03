@@ -2,17 +2,24 @@ package resgrpc_test
 
 import (
 	"context"
+	"errors"
 	"net"
 	"reflect"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/MarvinJWendt/testza"
+	apperrors "github.com/Vilsol/lakta/pkg/errors"
 	"github.com/Vilsol/lakta/pkg/lakta"
 	resgrpc "github.com/Vilsol/lakta/pkg/resilience/grpc"
 	"github.com/Vilsol/lakta/pkg/resilience/policy"
 	"github.com/Vilsol/lakta/pkg/testkit"
+	"github.com/failsafe-go/failsafe-go"
+	"github.com/failsafe-go/failsafe-go/circuitbreaker"
+	"github.com/failsafe-go/failsafe-go/ratelimiter"
 	"github.com/failsafe-go/failsafe-go/retrypolicy"
+	"github.com/failsafe-go/failsafe-go/timeout"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
@@ -69,19 +76,19 @@ func build[T any](t *testing.T, constructor any) (T, error) { //nolint:ireturn /
 	return built, nil
 }
 
-func TestNewClient_RetriesFailedCalls(t *testing.T) {
-	t.Parallel()
-	reg := newRegistry(t, policy.WithPolicy(policyUpstream,
-		retrypolicy.NewBuilder[any]().WithMaxAttempts(2).Build(),
-	))
+// dialUpstream calls srv through a client built by hand with the policy's interceptor.
+//
+//nolint:ireturn // the generated client interface is the usable test handle
+func dialUpstream(t *testing.T, srv grpchealth.HealthServer, policies ...failsafe.Policy[any]) grpchealth.HealthClient {
+	t.Helper()
 
-	srv := &flakyHealthServer{}
 	lis := bufconn.Listen(1024 * 1024)
 	server := grpc.NewServer()
 	grpchealth.RegisterHealthServer(server, srv)
 	go func() { _ = server.Serve(lis) }()
 	t.Cleanup(server.Stop)
 
+	reg := newRegistry(t, policy.WithPolicy(policyUpstream, policies...))
 	interceptor, err := build[grpc.UnaryClientInterceptor](t, resgrpc.NewClient(policyUpstream, resgrpc.WithRegistry(reg)))
 	testza.AssertNoError(t, err)
 
@@ -93,11 +100,66 @@ func TestNewClient_RetriesFailedCalls(t *testing.T) {
 	testza.AssertNoError(t, err)
 	t.Cleanup(func() { _ = conn.Close() })
 
-	resp, err := grpchealth.NewHealthClient(conn).Check(t.Context(), &grpchealth.HealthCheckRequest{})
+	return grpchealth.NewHealthClient(conn)
+}
+
+func TestNewClient_RetriesFailedCalls(t *testing.T) {
+	t.Parallel()
+
+	srv := &flakyHealthServer{}
+	client := dialUpstream(t, srv, retrypolicy.NewBuilder[any]().WithMaxAttempts(2).Build())
+
+	resp, err := client.Check(t.Context(), &grpchealth.HealthCheckRequest{})
 
 	testza.AssertNoError(t, err)
 	testza.AssertEqual(t, grpchealth.HealthCheckResponse_SERVING, resp.GetStatus())
 	testza.AssertEqual(t, int32(2), srv.calls.Load())
+}
+
+func TestNewClient_PolicyRejectionIsAnAppError(t *testing.T) {
+	t.Parallel()
+
+	breaker := circuitbreaker.NewBuilder[any]().WithFailureThreshold(1).Build()
+	breaker.Open()
+
+	limiter := ratelimiter.NewBursty[any](1, time.Minute)
+	testza.AssertTrue(t, limiter.TryAcquirePermit())
+
+	tests := map[string]struct {
+		policy   failsafe.Policy[any]
+		sentinel error
+		code     apperrors.Code
+	}{
+		"open breaker": {breaker, circuitbreaker.ErrOpen, apperrors.CodeUnavailable},
+		"rate limit":   {limiter, ratelimiter.ErrExceeded, apperrors.CodeResourceExhausted},
+		"timeout":      {timeout.New[any](20 * time.Millisecond), timeout.ErrExceeded, apperrors.CodeDeadlineExceeded},
+	}
+
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			_, err := dialUpstream(t, &okHealthServer{}, tt.policy).Check(t.Context(), &grpchealth.HealthCheckRequest{Service: slowService})
+
+			var appErr *apperrors.AppError
+			testza.AssertTrue(t, errors.As(err, &appErr))
+			testza.AssertEqual(t, tt.code, appErr.Code)
+			testza.AssertEqual(t, tt.code, apperrors.CodeOf(err))
+			testza.AssertErrorIs(t, err, tt.sentinel)
+		})
+	}
+}
+
+// The call's own failure is not the policy's rejection: it comes back as it is.
+func TestNewClient_DownstreamFailurePassesThrough(t *testing.T) {
+	t.Parallel()
+
+	client := dialUpstream(t, &failHealthServer{}, ratelimiter.NewBursty[any](10, time.Minute))
+	_, err := client.Check(t.Context(), &grpchealth.HealthCheckRequest{})
+
+	var appErr *apperrors.AppError
+	testza.AssertFalse(t, errors.As(err, &appErr))
+	testza.AssertEqual(t, codes.FailedPrecondition, status.Code(err))
 }
 
 func TestConstructors_UnknownPolicyErrors(t *testing.T) {
@@ -115,6 +177,12 @@ func TestConstructors_UnknownPolicyErrors(t *testing.T) {
 	testza.AssertNotNil(t, err)
 
 	_, err = build[resgrpc.Interceptors](t, resgrpc.New(policyAPI, resgrpc.WithRegistry(nil)))
+	testza.AssertNotNil(t, err)
+
+	_, err = resgrpc.UnaryServerInterceptor(newRegistry(t), policyMissing)
+	testza.AssertNotNil(t, err)
+
+	_, err = resgrpc.StreamServerInterceptor(nil, policyAPI)
 	testza.AssertNotNil(t, err)
 }
 

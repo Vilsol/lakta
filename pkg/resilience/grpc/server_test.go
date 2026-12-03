@@ -7,14 +7,18 @@ import (
 	"time"
 
 	"github.com/MarvinJWendt/testza"
+	apperrors "github.com/Vilsol/lakta/pkg/errors"
 	grpcclient "github.com/Vilsol/lakta/pkg/grpc/client"
 	grpcserver "github.com/Vilsol/lakta/pkg/grpc/server"
 	"github.com/Vilsol/lakta/pkg/lakta"
 	resgrpc "github.com/Vilsol/lakta/pkg/resilience/grpc"
 	"github.com/Vilsol/lakta/pkg/resilience/policy"
 	"github.com/Vilsol/lakta/pkg/testkit"
+	"github.com/failsafe-go/failsafe-go"
+	"github.com/failsafe-go/failsafe-go/circuitbreaker"
 	"github.com/failsafe-go/failsafe-go/ratelimiter"
 	"github.com/failsafe-go/failsafe-go/retrypolicy"
+	"github.com/failsafe-go/failsafe-go/timeout"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
@@ -55,11 +59,44 @@ func TestWithSlot_PolicyModuleListedAfterTheServer(t *testing.T) {
 	testza.AssertEqual(t, codes.OK, watch(t, client))
 
 	// Both kinds draw on the same limiter, and the error boundary outside
-	// the slot leaves the limiter's status as it is.
+	// the slot renders the rejection like any other AppError.
 	_, err = client.Check(t.Context(), &grpchealth.HealthCheckRequest{})
 	testza.AssertEqual(t, codes.ResourceExhausted, status.Code(err))
 	testza.AssertEqual(t, "rate limit exceeded", status.Convert(err).Message())
+	testza.AssertEqual(t, string(apperrors.CodeResourceExhausted), errorInfoReason(err))
 	testza.AssertEqual(t, codes.ResourceExhausted, watch(t, client))
+}
+
+func TestWithSlot_RejectionsThroughTheErrorBoundary(t *testing.T) {
+	t.Parallel()
+
+	breaker := circuitbreaker.NewBuilder[any]().WithFailureThreshold(1).Build()
+	breaker.Open()
+
+	tests := map[string]struct {
+		policy failsafe.Policy[any]
+		code   codes.Code
+		reason apperrors.Code
+	}{
+		"open breaker": {breaker, codes.Unavailable, apperrors.CodeUnavailable},
+		"timeout":      {timeout.New[any](20 * time.Millisecond), codes.DeadlineExceeded, apperrors.CodeDeadlineExceeded},
+	}
+
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			server := grpcserver.NewModule(local,
+				grpcserver.WithService(&grpchealth.Health_ServiceDesc, &okHealthServer{}),
+				grpcserver.WithSlot(grpcserver.SlotLimits, resgrpc.New(policyAPI)),
+			)
+			testkit.NewRuntimeHarness(t, server, policy.NewModule(policy.WithPolicy(policyAPI, tt.policy)))
+
+			_, err := dialModule(t, server).Check(t.Context(), &grpchealth.HealthCheckRequest{Service: slowService})
+			testza.AssertEqual(t, tt.code, status.Code(err))
+			testza.AssertEqual(t, string(tt.reason), errorInfoReason(err))
+		})
+	}
 }
 
 func TestWithTapHandle_PolicyModuleListedAfterTheServer(t *testing.T) {
@@ -76,8 +113,12 @@ func TestWithTapHandle_PolicyModuleListedAfterTheServer(t *testing.T) {
 	_, err := client.Check(t.Context(), &grpchealth.HealthCheckRequest{})
 	testza.AssertNoError(t, err)
 
+	// Outside the pipeline nothing renders an AppError, so the handle answers
+	// with the same status itself.
 	_, err = client.Check(t.Context(), &grpchealth.HealthCheckRequest{})
 	testza.AssertEqual(t, codes.ResourceExhausted, status.Code(err))
+	testza.AssertEqual(t, "rate limit exceeded", status.Convert(err).Message())
+	testza.AssertEqual(t, string(apperrors.CodeResourceExhausted), errorInfoReason(err))
 }
 
 func TestClientSlot_PolicyModuleListedAfterTheClient(t *testing.T) {

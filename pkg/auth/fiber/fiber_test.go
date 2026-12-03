@@ -154,6 +154,44 @@ func do(t *testing.T, app *fiber.App, path, bearer string) (int, string) {
 	return resp.StatusCode, string(body)
 }
 
+// One group of a hand-built app is authenticated, the rest is open.
+func TestMiddleware_OnOneRouteGroup(t *testing.T) {
+	t.Parallel()
+
+	app := fiber.New(fiber.Config{ErrorHandler: errfiber.ErrorHandler()})
+	app.Get("/open", whoami)
+
+	admin := app.Group("/admin", authfiber.Middleware(testRegistry(t),
+		authfiber.WithPublic(func(procedure string) bool { return procedure == "GET /admin/ping" }),
+	))
+	admin.Get("/me", whoami)
+	admin.Get("/ping", whoami)
+	admin.Get("/users", authfiber.RequireScope("admin"), whoami)
+
+	const me, rejected = "/admin/me", "authentication required"
+
+	tests := []struct {
+		path   string
+		bearer string
+		status int
+		body   string
+	}{
+		{"/open", "", fiber.StatusOK, anonymous},
+		{me, "", fiber.StatusUnauthorized, rejected},
+		{me, "garbage.token.here", fiber.StatusUnauthorized, rejected},
+		{me, token(t, []string{scopeRead}, nil), fiber.StatusOK, subject},
+		{"/admin/ping", "", fiber.StatusOK, anonymous},
+		{"/admin/users", token(t, []string{scopeRead}, nil), fiber.StatusForbidden, "permission denied"},
+		{"/admin/users", token(t, []string{"admin"}, nil), fiber.StatusOK, subject},
+	}
+
+	for _, tt := range tests {
+		status, body := do(t, app, tt.path, tt.bearer)
+		testza.AssertEqual(t, tt.status, status, tt.path)
+		testza.AssertContains(t, body, tt.body, tt.path)
+	}
+}
+
 func TestNew_SetsPrincipal(t *testing.T) {
 	t.Parallel()
 	app := newApp(t, testRegistry(t))

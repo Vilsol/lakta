@@ -275,7 +275,7 @@ func TestErrorBoundary_Renders(t *testing.T) {
 	}{
 		"app error":    {apperrors.AlreadyExists("taken"), http.StatusConflict, "ALREADY_EXISTS", "taken"},
 		"native error": {fiber.NewError(http.StatusNotAcceptable, "cannot serve that"), http.StatusNotAcceptable, codeInvalidArgument, "cannot serve that"},
-		"wrapped":      {errors.Join(fiber.ErrGone), http.StatusGone, codeInvalidArgument, "Gone"},
+		"wrapped":      {errors.Join(fiber.ErrGone), http.StatusInternalServerError, "INTERNAL", "internal error"},
 		"foreign":      {errForeign, http.StatusInternalServerError, "INTERNAL", "internal error"},
 	}
 
@@ -354,18 +354,60 @@ func TestErrorBoundary_MapperFromDIRendersForeignError(t *testing.T) {
 	}
 }
 
-func TestErrorBoundary_RecoveredPanicIsOpaque(t *testing.T) {
+func TestErrorBoundary_RecoveredPanicIsOpaqueAndLoggedOnce(t *testing.T) {
 	t.Parallel()
 
-	m := newServer(routes(func(app *fiber.App) {
-		app.Get("/", func(fiber.Ctx) error { panic("db password is hunter2") })
-	}))
+	// A panic is a crash whatever its value: an AppError in it is not the answer.
+	for _, value := range []any{"db password is hunter2", apperrors.NotFound("db password is hunter2")} {
+		logs := &syncBuffer{}
+		m := newServer(routes(func(app *fiber.App) {
+			app.Get("/", func(fiber.Ctx) error { panic(value) })
+		}))
+		testkit.NewRuntimeHarness(t, loggerModule(logs), m)
+
+		got := call(t, m, http.MethodGet, "/", "")
+		testza.AssertEqual(t, http.StatusInternalServerError, got.status)
+		testza.AssertEqual(t, "INTERNAL", got.problem.Code)
+		testza.AssertEqual(t, "internal error", got.problem.Detail)
+		testza.AssertNotContains(t, got.body, "hunter2")
+
+		// The boundary's line is the only one about the panic, and it has the value and the stack.
+		lines := logs.lines(t, "http request failed")
+		testza.AssertLen(t, lines, 1)
+		testza.AssertEqual(t, "ERROR", lines[0].Level)
+		testza.AssertEqual(t, "INTERNAL", lines[0].ErrorCode)
+		testza.AssertContains(t, string(lines[0].Error), "panic in http handler: db password is hunter2")
+		testza.AssertContains(t, string(lines[0].Error), "TestErrorBoundary_RecoveredPanicIsOpaqueAndLoggedOnce")
+		testza.AssertEqual(t, 1, logs.mentions("hunter2"))
+	}
+}
+
+func TestWithDefaults_ErrorHandlerOrValidatorBesideAFilledSlotFailsInit(t *testing.T) {
+	t.Parallel()
+
+	handler := func(c fiber.Ctx, _ error) error { return c.SendStatus(http.StatusTeapot) }
+
+	for want, defaults := range map[string]fiber.Config{
+		"WithDefaults sets fiber.Config.ErrorHandler, which the error_boundary slot would replace: " +
+			"set it with WithErrorHandler or ReplaceSlot(error_boundary, ...) instead": {ErrorHandler: handler},
+		"WithDefaults sets fiber.Config.StructValidator, which the validate slot would replace: " +
+			"set it with WithStructValidator or ReplaceSlot(validate, ...) instead": {StructValidator: stubValidator{}},
+	} {
+		err := lakta.InitModule(lakta.NewContext(t.Context()), fiberserver.NewModule(fiberserver.WithDefaults(defaults)))
+		testza.AssertNotNil(t, err)
+		testza.AssertContains(t, err.Error(), want)
+	}
+
+	// With the slots emptied the defaults are fiber's to use.
+	m := newServer(
+		fiberserver.WithDefaults(fiber.Config{ErrorHandler: handler, StructValidator: stubValidator{}}),
+		fiberserver.ReplaceSlot(fiberserver.SlotErrorBoundary),
+		fiberserver.ReplaceSlot(fiberserver.SlotValidate),
+		failingRoute(errForeign),
+	)
 	testkit.NewRuntimeHarness(t, m)
 
-	got := call(t, m, http.MethodGet, "/", "")
-	testza.AssertEqual(t, http.StatusInternalServerError, got.status)
-	testza.AssertEqual(t, "internal error", got.problem.Detail)
-	testza.AssertNotContains(t, got.body, "hunter2")
+	testza.AssertEqual(t, http.StatusTeapot, call(t, m, http.MethodGet, "/", "").status)
 }
 
 func TestValidate_BuiltInValidatesBoundBodies(t *testing.T) {

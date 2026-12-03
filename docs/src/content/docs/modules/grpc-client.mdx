@@ -50,7 +50,7 @@ func NewHandlers(data v1.DataServiceClient, workflow v1.WorkflowServiceClient) *
 func (h *Handlers) getThing(c fiber.Ctx) error {
     resp, err := h.data.GetThing(c.Context(), &v1.GetThingRequest{Id: c.Params("id")})
     if err != nil {
-        return err
+        return err // a downstream failure: the caller is told UNAVAILABLE or INTERNAL, see Errors below
     }
     return c.JSON(resp)
 }
@@ -119,13 +119,13 @@ Every call runs through the client's slots: named positions in a fixed outer to 
 |---|---|
 | `lakta.ClientSlotTelemetry` | The otelgrpc client stats handler (traces and metrics) |
 | `lakta.ClientSlotRequestID` | Forwards the request ID as `x-request-id` metadata |
-| `lakta.ClientSlotErrorMapping` | Empty |
+| `lakta.ClientSlotErrorMapping` | Returns a failed call as an `*apperrors.DownstreamError` |
 | `lakta.ClientSlotResilience` | Empty |
 | `lakta.ClientSlotDeadline` | Caps unary calls at `max_deadline` |
 | `lakta.ClientSlotAuth` | Empty |
 | `lakta.ClientSlotUser` | Empty; the innermost position |
 
-Resilience is outside deadline and auth, so every attempt of a retried call gets its own deadline and fresh credentials.
+Resilience is outside deadline and auth, so every attempt of a retried call gets its own deadline and fresh credentials. It is inside error mapping, so a policy decides on grpc-go's own status.
 
 | Option | Effect |
 |---|---|
@@ -200,7 +200,48 @@ A call made while serving a request carries that request's ID (`lakta.RequestID(
 
 ### Errors
 
-The error mapping slot is empty: a call returns the downstream's gRPC status as it is. Returned bare from a gRPC handler, that status becomes the handler's own response, so a downstream `NOT_FOUND` reads as this service's `NOT_FOUND`. Wrap or translate downstream errors before returning them, or put an interceptor that does so in `lakta.ClientSlotErrorMapping`.
+A failed call returns an `*apperrors.DownstreamError` ([errors](/lakta/modules/errors/)): what the callee answered, as data. It is not this service's answer. Returned unchanged from a handler, on any server transport, the caller is told `UNAVAILABLE` when the callee's failure was transient (`UNAVAILABLE`, `DEADLINE_EXCEEDED`, `RESOURCE_EXHAUSTED`, `ABORTED`) and `INTERNAL` otherwise, and the callee's code and message go to the log. Branch on the callee's code with `apperrors.DownstreamCode(err)` and answer in your own words, or pass the callee's answer on with `apperrors.Forward(err)`:
+
+```go compile=decl
+import (
+    "context"
+
+    apperrors "github.com/Vilsol/lakta/pkg/errors"
+)
+
+type Note struct{ Title string }
+
+// NotesClient stands in for a generated client.
+type NotesClient interface {
+    Get(ctx context.Context, id string) (*Note, error)
+}
+
+func getNote(ctx context.Context, notes NotesClient, id string) (*Note, error) {
+    note, err := notes.Get(ctx, id)
+    if apperrors.DownstreamCode(err) == apperrors.CodeNotFound {
+        return nil, apperrors.NotFound("note not found") // your own answer
+    }
+    if err != nil {
+        return nil, err // UNAVAILABLE if the callee's failure was transient, else INTERNAL
+    }
+    // a gateway that means to pass the callee's answer on: return nil, apperrors.Forward(err)
+
+    return note, nil
+}
+```
+
+| Field | Filled from |
+|---|---|
+| `Code` | The status code, as a canonical code. A lakta callee's `VALIDATION` arrives as `VALIDATION`, though it shares `InvalidArgument` with `INVALID_ARGUMENT` on the wire |
+| `Message` | The status message |
+| `Reason`, `Domain`, `Meta` | The `ErrorInfo` detail. `Reason` is empty when the callee sent only its code there |
+| `Fields` | The field violations of the `BadRequest` detail |
+
+- **grpc-go's status stays in the chain.** `status.Code(err)` and `errors.As` work as before.
+- **The caller running out of time is not a downstream failure.** When the context the call was made with is done, the error matches `context.DeadlineExceeded` or `context.Canceled` with `errors.Is` and a handler returning it answers `DEADLINE_EXCEEDED` or `CANCELED`. A call cut off by `max_deadline` while the caller still has time is a downstream failure with code `DEADLINE_EXCEEDED`: the callee was too slow.
+- **A rejection by the client's own pipeline is not one either.** An `*apperrors.AppError` returned by a slot further in, such as the `UNAVAILABLE` of an open circuit breaker, reaches the caller as it is.
+- **Streams are mapped the same way**: the error of `Recv`, `Send` or `CloseSend` on a client, server or bidirectional stream. `io.EOF` stays `io.EOF`.
+- `grpcclient.ReplaceSlot(lakta.ClientSlotErrorMapping)` empties the slot: calls then return grpc-go's status bare.
 
 ## Dial options
 

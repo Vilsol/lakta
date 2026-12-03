@@ -13,7 +13,7 @@ import (
 	"time"
 
 	"github.com/MarvinJWendt/testza"
-	stderrors "github.com/Vilsol/lakta/pkg/errors"
+	apperrors "github.com/Vilsol/lakta/pkg/errors"
 	errfiber "github.com/Vilsol/lakta/pkg/errors/fiber"
 	"github.com/Vilsol/lakta/pkg/lakta"
 	"github.com/gofiber/fiber/v3"
@@ -41,7 +41,7 @@ func TestErrorHandlerRendersAppError(t *testing.T) {
 	t.Parallel()
 
 	app := newApp(func(_ fiber.Ctx) error {
-		return stderrors.NotFound("user not found")
+		return apperrors.NotFound("user not found")
 	})
 	resp, body := doRequest(t, app)
 
@@ -58,7 +58,7 @@ func TestErrorHandlerRendersValidationFields(t *testing.T) {
 	t.Parallel()
 
 	app := newApp(func(_ fiber.Ctx) error {
-		return stderrors.Validation("invalid").
+		return apperrors.Validation("invalid").
 			WithField("user.email", "required").
 			WithField("user.age", "min")
 	})
@@ -79,7 +79,7 @@ func TestErrorHandlerOmitsInvalidParamsWhenEmpty(t *testing.T) {
 	t.Parallel()
 
 	app := newApp(func(_ fiber.Ctx) error {
-		return stderrors.NotFound("nope")
+		return apperrors.NotFound("nope")
 	})
 	_, body := doRequest(t, app)
 
@@ -91,7 +91,7 @@ func TestErrorHandlerInternalIsOpaque(t *testing.T) {
 	t.Parallel()
 
 	app := newApp(func(_ fiber.Ctx) error {
-		return stderrors.Internal("db password is hunter2")
+		return apperrors.Internal("db password is hunter2")
 	})
 	resp, body := doRequest(t, app)
 
@@ -132,7 +132,7 @@ func TestErrorHandlerNeverReflectsRequestBody(t *testing.T) {
 
 	app := fiber.New(fiber.Config{ErrorHandler: errfiber.ErrorHandler()})
 	app.Post("/", func(_ fiber.Ctx) error {
-		return stderrors.InvalidArgument("bad input")
+		return apperrors.InvalidArgument("bad input")
 	})
 
 	secret := "SUPER_SECRET_BODY_TOKEN"
@@ -186,8 +186,7 @@ func TestErrorHandlerKeepsNativeStatusAndMessage(t *testing.T) {
 
 	for status, code := range tests {
 		app := newApp(func(_ fiber.Ctx) error {
-			// Wrapped, as a handler that adds context would return it.
-			return fmt.Errorf("handling: %w", fiber.NewError(status, "said by the handler"))
+			return fiber.NewError(status, "said by the handler")
 		})
 		resp, body := doRequest(t, app)
 
@@ -201,11 +200,151 @@ func TestErrorHandlerKeepsNativeStatusAndMessage(t *testing.T) {
 	}
 }
 
+func TestErrorHandlerWrappedFiberErrorIsInternal(t *testing.T) {
+	t.Parallel()
+
+	// Under a wrap it is some other call's failure, not this service's answer.
+	app := newApp(func(_ fiber.Ctx) error {
+		return fmt.Errorf("lookup SECRET: %w", fiber.NewError(fiber.StatusNotFound, "said by someone else"))
+	})
+	resp, body := doRequest(t, app)
+
+	testza.AssertEqual(t, http.StatusInternalServerError, resp.StatusCode)
+	testza.AssertEqual(t, "INTERNAL", body["code"])
+	testza.AssertEqual(t, "internal error", body["detail"])
+}
+
+func TestErrorHandlerRendersReasonDomainAndMetadata(t *testing.T) {
+	t.Parallel()
+
+	app := newApp(func(_ fiber.Ctx) error {
+		return apperrors.NotFound("note 7 not found").WithReason("NOTE_NOT_FOUND").WithDomain("notes").WithMeta("note_id", "7")
+	})
+	_, body := doRequest(t, app)
+
+	testza.AssertEqual(t, "NOT_FOUND", body["code"])
+	testza.AssertEqual(t, "NOTE_NOT_FOUND", body["reason"])
+	testza.AssertEqual(t, "notes", body["domain"])
+	testza.AssertEqual(t, map[string]any{"note_id": "7"}, body["metadata"])
+}
+
+func TestErrorHandlerOmitsUnsetExtensionMembers(t *testing.T) {
+	t.Parallel()
+
+	app := newApp(func(_ fiber.Ctx) error {
+		// A reason that only repeats the code says nothing the code does not.
+		return apperrors.NotFound("nope").WithReason("NOT_FOUND")
+	})
+	_, body := doRequest(t, app)
+
+	for _, member := range []string{"reason", "domain", "metadata"} {
+		_, present := body[member]
+		testza.AssertFalse(t, present, member)
+	}
+}
+
+func TestErrorHandlerInternalSendsNothingButTheCode(t *testing.T) {
+	t.Parallel()
+
+	for _, internal := range []*apperrors.AppError{
+		apperrors.Internal("ledger corrupt").WithReason("LEDGER_CORRUPT").WithDomain("billing").WithMeta("shard", "db-7").WithField("f", "d"),
+		apperrors.New("MY_CUSTOM", "custom message").WithMeta("shard", "db-7"),
+	} {
+		app := newApp(func(_ fiber.Ctx) error { return internal })
+		resp, body := doRequest(t, app)
+
+		testza.AssertEqual(t, http.StatusInternalServerError, resp.StatusCode)
+		testza.AssertEqual(t, map[string]any{
+			"type":   "urn:lakta:error:INTERNAL",
+			"title":  "Internal Server Error",
+			"status": float64(http.StatusInternalServerError),
+			"detail": "internal error",
+			"code":   "INTERNAL",
+		}, body)
+	}
+}
+
+func TestErrorHandlerRendersCancellationAsClientClosedRequest(t *testing.T) {
+	t.Parallel()
+
+	app := newApp(func(_ fiber.Ctx) error {
+		return fmt.Errorf("query users: %w", context.Canceled)
+	})
+	resp, body := doRequest(t, app)
+
+	testza.AssertEqual(t, 499, resp.StatusCode)
+	testza.AssertEqual(t, "Client Closed Request", body["title"])
+	testza.AssertEqual(t, "CANCELED", body["code"])
+	testza.AssertEqual(t, "canceled", body["detail"])
+}
+
+func TestErrorHandlerUnparsableRequestIsInvalidArgument(t *testing.T) {
+	t.Parallel()
+
+	type note struct {
+		Title string `json:"title"`
+		Stars int    `json:"stars"`
+	}
+
+	app := fiber.New(fiber.Config{ErrorHandler: errfiber.ErrorHandler()})
+	app.Post("/", func(c fiber.Ctx) error {
+		var body note
+		if err := c.Bind().Body(&body); err != nil {
+			return fmt.Errorf("read note: %w", err)
+		}
+		return c.SendStatus(fiber.StatusNoContent)
+	})
+
+	for _, sent := range []string{`{"title": `, `{"stars": "five"}`} {
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/", strings.NewReader(sent))
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := app.Test(req)
+		testza.AssertNoError(t, err)
+		raw, err := io.ReadAll(resp.Body)
+		testza.AssertNoError(t, err)
+
+		var body map[string]any
+		testza.AssertNoError(t, json.Unmarshal(raw, &body))
+
+		testza.AssertEqual(t, http.StatusBadRequest, resp.StatusCode)
+		testza.AssertEqual(t, "INVALID_ARGUMENT", body["code"])
+		// The parser's own text names Go types, so it is not sent.
+		testza.AssertEqual(t, "malformed request body", body["detail"])
+	}
+}
+
+func TestCodeIsTheRenderedCode(t *testing.T) {
+	t.Parallel()
+
+	var seen []apperrors.Code
+	record := func(render fiber.ErrorHandler) fiber.ErrorHandler {
+		return func(c fiber.Ctx, err error) error {
+			renderErr := render(c, err)
+			seen = append(seen, errfiber.Code(c))
+			return renderErr
+		}
+	}
+
+	// 400 is three codes; only the handler knows which one it rendered.
+	ours := fiber.New(fiber.Config{ErrorHandler: record(errfiber.ErrorHandler())})
+	ours.Get("/", func(_ fiber.Ctx) error { return apperrors.Validation("invalid") })
+	doRequest(t, ours)
+
+	// Another handler's response is named by its status.
+	theirs := fiber.New(fiber.Config{ErrorHandler: record(func(c fiber.Ctx, _ error) error {
+		return c.Status(fiber.StatusNotFound).JSON(fiber.Map{})
+	})})
+	theirs.Get("/", func(_ fiber.Ctx) error { return apperrors.Validation("invalid") })
+	doRequest(t, theirs)
+
+	testza.AssertEqual(t, []apperrors.Code{apperrors.CodeValidation, apperrors.CodeNotFound}, seen)
+}
+
 func TestErrorHandlerAppErrorWinsOverItsCause(t *testing.T) {
 	t.Parallel()
 
 	app := newApp(func(_ fiber.Ctx) error {
-		return stderrors.NotFound("user not found").WithCause(fiber.ErrBadGateway)
+		return apperrors.NotFound("user not found").WithCause(fiber.ErrBadGateway)
 	})
 	resp, body := doRequest(t, app)
 
@@ -231,9 +370,9 @@ func TestErrorHandlerRendersDeadlineExceededAsGatewayTimeout(t *testing.T) {
 	testza.AssertEqual(t, "urn:lakta:error:DEADLINE_EXCEEDED", body["type"])
 }
 
-func noRows(err error) (*stderrors.AppError, bool) {
+func noRows(err error) (*apperrors.AppError, bool) {
 	if errors.Is(err, io.ErrUnexpectedEOF) {
-		return stderrors.NotFound("no such row"), true
+		return apperrors.NotFound("no such row"), true
 	}
 	return nil, false
 }
@@ -241,7 +380,7 @@ func noRows(err error) (*stderrors.AppError, bool) {
 func TestErrorHandlerWithMappers(t *testing.T) {
 	t.Parallel()
 
-	app := fiber.New(fiber.Config{ErrorHandler: errfiber.ErrorHandler(errfiber.WithMappers(stderrors.NewMappers(noRows)))})
+	app := fiber.New(fiber.Config{ErrorHandler: errfiber.ErrorHandler(errfiber.WithMappers(apperrors.NewMappers(noRows)))})
 	app.Get("/", func(_ fiber.Ctx) error { return io.ErrUnexpectedEOF })
 	app.Get("/other", func(_ fiber.Ctx) error { return io.ErrShortWrite })
 
@@ -278,10 +417,10 @@ func TestNewTakesMappersFromDIUnlessGiven(t *testing.T) {
 	testza.AssertEqual(t, http.StatusInternalServerError, render(empty, fromDI))
 
 	provided := lakta.NewContext(t.Context())
-	lakta.ProvideValue(provided, stderrors.NewMappers(noRows))
+	lakta.ProvideValue(provided, apperrors.NewMappers(noRows))
 	testza.AssertEqual(t, http.StatusNotFound, render(provided, fromDI))
 
-	given := lakta.NewConstructor(errfiber.New(errfiber.WithMappers(stderrors.NewMappers(noRows))))
+	given := lakta.NewConstructor(errfiber.New(errfiber.WithMappers(apperrors.NewMappers(noRows))))
 	testza.AssertEqual(t, 0, len(given.OptionalDependencies()))
 	testza.AssertEqual(t, http.StatusNotFound, render(empty, given))
 }

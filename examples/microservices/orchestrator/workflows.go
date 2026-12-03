@@ -5,6 +5,7 @@ import (
 	"time"
 
 	v1 "github.com/Vilsol/lakta/examples/microservices/gen/go/example/v1"
+	apperrors "github.com/Vilsol/lakta/pkg/errors"
 	"github.com/samber/oops"
 	"go.temporal.io/sdk/workflow"
 )
@@ -51,7 +52,13 @@ func (a *Activities) UpdateOrderStatus(ctx context.Context, orderID string, orde
 		NewStatus: orderStatus,
 	})
 	if err != nil {
-		return oops.Wrapf(err, "failed to update order status")
+		// No retry makes a missing order appear: a NOT_FOUND of our own fails the
+		// activity for good, where the bare downstream failure would be retried.
+		if apperrors.DownstreamCode(err) == apperrors.CodeNotFound {
+			return apperrors.NotFound("order not found").WithCause(err)
+		}
+
+		return oops.With("order_id", orderID).Wrapf(err, "failed to update order status")
 	}
 
 	return nil

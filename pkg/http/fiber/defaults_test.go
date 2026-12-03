@@ -55,7 +55,9 @@ type accessLine struct {
 	Code      int    `json:"code"`
 	Duration  *int64 `json:"duration_ms"`
 	RequestID string `json:"request_id"`
-	Error     string `json:"error"`
+	ErrorCode string `json:"error_code"`
+
+	Error json.RawMessage `json:"error"`
 }
 
 // accessLines returns the access-log lines written so far, in order.
@@ -81,6 +83,21 @@ func (b *syncBuffer) lines(t *testing.T, msg string) []accessLine {
 	}
 
 	return lines
+}
+
+// mentions counts the log lines written so far that contain text.
+func (b *syncBuffer) mentions(text string) int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	count := 0
+	for raw := range strings.Lines(b.buf.String()) {
+		if strings.Contains(raw, text) {
+			count++
+		}
+	}
+
+	return count
 }
 
 // loggerModule provides a JSON logger writing into buf so tests can assert log lines.
@@ -289,7 +306,9 @@ func TestFailureLog_CarriesTheCauseAndTheRequestID(t *testing.T) {
 		logs := &syncBuffer{}
 		m := newServer(append(options, routes(func(app *fiber.App) {
 			app.Get("/broken", func(fiber.Ctx) error { return errors.New("connection refused") })
-			app.Get("/missing/:id", func(fiber.Ctx) error { return apperrors.NotFound("no such order") })
+			app.Get("/missing/:id", func(fiber.Ctx) error {
+				return apperrors.NotFound("no such order").WithCause(errors.New("no rows in result set"))
+			})
 		}))...)
 		testkit.NewRuntimeHarness(t, loggerModule(logs), m)
 
@@ -303,12 +322,15 @@ func TestFailureLog_CarriesTheCauseAndTheRequestID(t *testing.T) {
 		testza.AssertEqual(t, "ERROR", lines[0].Level, name)
 		testza.AssertEqual(t, "GET /broken", lines[0].Procedure, name)
 		testza.AssertEqual(t, http.StatusInternalServerError, lines[0].Code, name)
-		testza.AssertContains(t, lines[0].Error, "connection refused", name)
+		testza.AssertEqual(t, "INTERNAL", lines[0].ErrorCode, name)
+		testza.AssertContains(t, string(lines[0].Error), "connection refused", name)
 		testza.AssertEqual(t, validUUID, lines[0].RequestID, name)
 
 		testza.AssertEqual(t, "WARN", lines[1].Level, name)
 		testza.AssertEqual(t, "GET /missing/:id", lines[1].Procedure, name)
 		testza.AssertEqual(t, http.StatusNotFound, lines[1].Code, name)
+		testza.AssertEqual(t, "NOT_FOUND", lines[1].ErrorCode, name)
+		testza.AssertContains(t, string(lines[1].Error), `"cause":"no rows in result set"`, name)
 	}
 }
 

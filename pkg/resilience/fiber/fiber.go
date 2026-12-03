@@ -3,6 +3,9 @@
 //
 //	fiberserver.WithSlot(fiberserver.SlotLimits, resfiber.New("api"))
 //
+// Middleware is the same check as a plain fiber.Handler, for one route or
+// group, or for a fiber.App that is not a lakta module.
+//
 // Retry policies re-run the handler chain, which is rarely safe server-side;
 // prefer rate_limit, circuit_breaker, and timeout policies in middleware.
 package resfiber
@@ -14,9 +17,6 @@ import (
 	"github.com/failsafe-go/failsafe-go"
 	"github.com/failsafe-go/failsafe-go/adaptivelimiter"
 	"github.com/failsafe-go/failsafe-go/bulkhead"
-	"github.com/failsafe-go/failsafe-go/circuitbreaker"
-	"github.com/failsafe-go/failsafe-go/ratelimiter"
-	"github.com/failsafe-go/failsafe-go/timeout"
 	"github.com/gofiber/fiber/v3"
 	"github.com/samber/oops"
 )
@@ -50,11 +50,15 @@ func New(policyName string, opts ...Option) any {
 	return func(reg *policy.Registry) (fiber.Handler, error) { return Middleware(reg, policyName) }
 }
 
-// Middleware runs the handler chain through the named policy, mapping policy
-// rejections to HTTP status codes: rate limit to 429, bulkhead/adaptive-limiter
-// overload to 503 with Retry-After, open circuit breaker to 503, timeout to 504.
-// It is the direct form for a router that limits one route or group; use New
-// for the module's limits slot.
+// Middleware runs the handler chain through the named policy. A rejection by
+// the policy is returned as the AppError policy.Rejection gives it: rate limit
+// and bulkhead or adaptive-limiter overload are RESOURCE_EXHAUSTED (429),
+// overload with a Retry-After header, an open circuit breaker is UNAVAILABLE
+// (503) and a timeout is DEADLINE_EXCEEDED (504). Other errors pass through.
+//
+// It is the plain form of New, for a router that limits one route or group.
+// The fiber server module's error boundary renders the AppError; a fiber.App
+// built by hand needs errfiber.ErrorHandler for that.
 func Middleware(reg *policy.Registry, policyName string) (fiber.Handler, error) {
 	ex, err := reg.Executor(policyName)
 	if err != nil {
@@ -66,18 +70,16 @@ func Middleware(reg *policy.Registry, policyName string) (fiber.Handler, error) 
 			return c.Next()
 		})
 
-		switch {
-		case errors.Is(err, ratelimiter.ErrExceeded):
-			return fiber.NewError(fiber.StatusTooManyRequests, "rate limit exceeded")
-		case errors.Is(err, bulkhead.ErrFull), errors.Is(err, adaptivelimiter.ErrExceeded):
-			c.Set(fiber.HeaderRetryAfter, "1")
-			return fiber.NewError(fiber.StatusServiceUnavailable, "overloaded")
-		case errors.Is(err, circuitbreaker.ErrOpen):
-			return fiber.NewError(fiber.StatusServiceUnavailable, "circuit breaker open")
-		case errors.Is(err, timeout.ErrExceeded):
-			return fiber.NewError(fiber.StatusGatewayTimeout, "request timed out")
-		default:
-			return err //nolint:wrapcheck // handler errors pass through for fiber's error handler
+		rejected, ok := policy.Rejection(err)
+		if !ok {
+			return err //nolint:wrapcheck // handler errors pass through for the error boundary
 		}
+
+		// Shed load clears as soon as a request in flight finishes.
+		if errors.Is(err, bulkhead.ErrFull) || errors.Is(err, adaptivelimiter.ErrExceeded) {
+			c.Set(fiber.HeaderRetryAfter, "1")
+		}
+
+		return rejected
 	}, nil
 }

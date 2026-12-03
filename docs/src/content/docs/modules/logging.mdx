@@ -88,7 +88,7 @@ Use [`github.com/Vilsol/slox`](https://github.com/Vilsol/slox) to log with the c
 
 ```go compile=skip
 slox.Info(ctx, "request received", slog.String("path", r.URL.Path))
-slox.Error(ctx, "query failed", slog.Any("err", err))
+slox.Error(ctx, "query failed", slog.Any("error", err))
 ```
 
 This ensures log records carry the correct logger (including any fields injected by middleware).

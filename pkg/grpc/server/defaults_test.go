@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"strings"
 	"sync"
@@ -356,6 +357,13 @@ func (s *logSink) Write(p []byte) (int, error) {
 func (s *logSink) finished(t *testing.T) []map[string]any {
 	t.Helper()
 
+	return s.lines(t, finishedCall)
+}
+
+// lines returns the lines with the given message written so far.
+func (s *logSink) lines(t *testing.T, msg string) []map[string]any {
+	t.Helper()
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -364,7 +372,7 @@ func (s *logSink) finished(t *testing.T) []map[string]any {
 	for scanner.Scan() {
 		var line map[string]any
 		testza.AssertNil(t, json.Unmarshal(scanner.Bytes(), &line))
-		if line["msg"] == finishedCall {
+		if line["msg"] == msg {
 			lines = append(lines, line)
 		}
 	}
@@ -447,4 +455,48 @@ func TestAccessLog_EmptyReplaceSlotRemovesIt(t *testing.T) {
 
 	testza.AssertEqual(t, codes.OK, check(t, client).Code())
 	testza.AssertLen(t, sink.finished(t), 0)
+}
+
+// panickingHealthServer panics with value on either kind of RPC.
+type panickingHealthServer struct {
+	healthpb.UnimplementedHealthServer
+
+	value any
+}
+
+func (s panickingHealthServer) Check(context.Context, *healthpb.HealthCheckRequest) (*healthpb.HealthCheckResponse, error) {
+	panic(s.value)
+}
+
+func (s panickingHealthServer) Watch(*healthpb.HealthCheckRequest, healthpb.Health_WatchServer) error {
+	panic(s.value)
+}
+
+func TestRecovery_PanicIsOpaqueInternalAndLoggedOnce(t *testing.T) {
+	t.Parallel()
+
+	// A panic is a crash whatever its value: an AppError in it is not the answer.
+	for _, value := range []any{"secret-panic-value", apperrors.NotFound("secret-panic-value")} {
+		client, sink := startLogged(t, grpcserver.WithService(&healthpb.Health_ServiceDesc, panickingHealthServer{value: value}))
+
+		for _, st := range []*status.Status{check(t, client), watch(t, client)} {
+			testza.AssertEqual(t, codes.Internal, st.Code())
+			testza.AssertEqual(t, "internal error", st.Message())
+		}
+
+		// The boundary's line is the only one about the panic, and it has the value and the stack.
+		testza.AssertLen(t, sink.lines(t, "recovered from panic in grpc handler"), 0)
+
+		failed := sink.lines(t, "grpc call failed")
+		testza.AssertLen(t, failed, 2)
+		for _, line := range failed {
+			testza.AssertEqual(t, "ERROR", line["level"])
+			testza.AssertEqual(t, "internal", line["code"])
+			testza.AssertEqual(t, "INTERNAL", line["error_code"])
+
+			logged := fmt.Sprint(line["error"])
+			testza.AssertContains(t, logged, "panic in grpc handler: secret-panic-value")
+			testza.AssertContains(t, logged, "panickingHealthServer")
+		}
+	}
 }

@@ -50,7 +50,8 @@ func WithSlot(slot lakta.ClientSlot, v any) Option {
 // instead (code-only); with no values the slot is left empty. It takes what
 // WithSlot takes.
 //
-//	grpcclient.ReplaceSlot(lakta.ClientSlotRequestID) // do not forward request IDs
+//	grpcclient.ReplaceSlot(lakta.ClientSlotRequestID)    // do not forward request IDs
+//	grpcclient.ReplaceSlot(lakta.ClientSlotErrorMapping) // hand the callee's status to the caller as it is
 func ReplaceSlot(slot lakta.ClientSlot, vs ...any) Option {
 	constructors := make([]lakta.Constructor, 0, len(vs))
 	for _, v := range vs {
@@ -114,6 +115,7 @@ func defaultSlots() lakta.ClientSlots {
 	var slots lakta.ClientSlots
 	slots.SetDefault(lakta.ClientSlotTelemetry, lakta.NewConstructor(telemetryHandler))
 	slots.SetDefault(lakta.ClientSlotRequestID, lakta.NewConstructor(requestIDInterceptors))
+	slots.SetDefault(lakta.ClientSlotErrorMapping, lakta.NewConstructor(errorMappingInterceptors))
 	slots.SetDefault(lakta.ClientSlotDeadline, lakta.NewConstructor(deadlineInterceptor, reflect.TypeFor[*Config]()))
 
 	return slots

@@ -134,8 +134,17 @@ pkg/config: Apply, Config, NewConfig, NewDefaultConfig (low-level/boilerplate co
 
 | Symbol | Description |
 |--------|-------------|
-| `AppError` | Transport-agnostic error with a canonical `Code`, fixed HTTP and gRPC statuses, field violations and metadata; see [Error Handling](/lakta/modules/errors/) for the constructors and builders |
-| `FromError(err error) *AppError` | Normalize any error: an `*AppError` unchanged, an oops error by its class tag or code, anything else `INTERNAL` |
+| `AppError` | An outcome the caller should see: a canonical `Code` with fixed HTTP and gRPC statuses, message, reason, domain, metadata and field violations. The one way application code says what to tell a caller; see [Error Handling](/lakta/modules/errors/) |
+| `FromError(err error) *AppError` | What a caller is told about `err`: an `*AppError` in the chain, else a `*DownstreamError` as `UNAVAILABLE` or `INTERNAL`, else a context deadline or cancellation, else `INTERNAL` (an oops error included) |
+| `AppError.Is(target error) bool` | `errors.Is` support: matches an `AppError` with the same code and reason, so a shared package-level error still matches its enriched copies |
+| `CodeOf(err error) Code` | The code `FromError` would answer with; `""` for nil |
+| `AppError.WithReason`, `WithDomain`, `WithMeta`, `WithField`, `WithCause` | Builders; each returns a copy, so a package-level `AppError` is safe to share |
+| `AppError.Wire() *AppError` | The error as it may be sent: an internal error becomes an opaque `INTERNAL` with no message, reason, domain, metadata or fields |
+| `DownstreamError` | The failure of a call to another service, carrying the callee's code, reason, domain, message, metadata and field violations as data; returned by the client modules |
+| `Downstream(code Code, cause error) *DownstreamError` | Build one; for client module authors |
+| `DownstreamCode(err error) Code` | The code the callee answered, or `""` when `err` is not a downstream failure |
+| `Forward(err error) error` | Make a downstream failure this service's own answer; any other error unchanged |
+| `CodeFromGRPC(code codes.Code) Code` | The canonical code for a gRPC status code |
 | `Mapper` | `func(err error) (*AppError, bool)`: recognises an error that did not originate in the app and says which `AppError` it stands for |
 | `Mappers` | The list of `Mapper`s every transport's error boundary consults before falling back to `INTERNAL`; provide a `*Mappers` through DI |
 | `NewMappers(fns ...Mapper) *Mappers` | Build a list consulted in the order given |

@@ -13,7 +13,7 @@ import (
 	"github.com/gofiber/fiber/v3"
 )
 
-func TestNew_BulkheadOverloadMapsTo503(t *testing.T) {
+func TestNew_BulkheadOverloadMapsTo429WithRetryAfter(t *testing.T) {
 	t.Parallel()
 
 	bh := bulkhead.NewBuilder[any](1).Build()
@@ -24,11 +24,11 @@ func TestNew_BulkheadOverloadMapsTo503(t *testing.T) {
 
 	resp, err := app.Test(httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil))
 	testza.AssertNoError(t, err)
-	testza.AssertEqual(t, fiber.StatusServiceUnavailable, resp.StatusCode)
+	testza.AssertEqual(t, fiber.StatusTooManyRequests, resp.StatusCode)
 	testza.AssertEqual(t, "1", resp.Header.Get(fiber.HeaderRetryAfter))
 }
 
-func TestNew_AdaptiveLimiterOverloadMapsTo503(t *testing.T) {
+func TestNew_AdaptiveLimiterOverloadMapsTo429WithRetryAfter(t *testing.T) {
 	t.Parallel()
 
 	limiter := adaptivelimiter.NewBuilder[any]().WithLimits(1, 1, 1).Build()
@@ -40,6 +40,6 @@ func TestNew_AdaptiveLimiterOverloadMapsTo503(t *testing.T) {
 
 	resp, err := app.Test(httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil))
 	testza.AssertNoError(t, err)
-	testza.AssertEqual(t, fiber.StatusServiceUnavailable, resp.StatusCode)
+	testza.AssertEqual(t, fiber.StatusTooManyRequests, resp.StatusCode)
 	testza.AssertEqual(t, "1", resp.Header.Get(fiber.HeaderRetryAfter))
 }

@@ -8,8 +8,6 @@ import (
 	"time"
 
 	"connectrpc.com/connect"
-	apperrors "github.com/Vilsol/lakta/pkg/errors"
-	"github.com/samber/oops"
 )
 
 // clientOnly is embedded by the built-ins: none of them is ever given a handler.
@@ -54,7 +52,7 @@ func (errorMappingInterceptor) WrapUnary(next connect.UnaryFunc) connect.UnaryFu
 	return func(ctx context.Context, req connect.AnyRequest) (connect.AnyResponse, error) {
 		resp, err := next(ctx, req)
 		if err != nil {
-			return nil, mapError(err)
+			return nil, mapError(ctx, err)
 		}
 		return resp, nil
 	}
@@ -62,28 +60,30 @@ func (errorMappingInterceptor) WrapUnary(next connect.UnaryFunc) connect.UnaryFu
 
 func (errorMappingInterceptor) WrapStreamingClient(next connect.StreamingClientFunc) connect.StreamingClientFunc {
 	return func(ctx context.Context, spec connect.Spec) connect.StreamingClientConn {
-		return &mappedConn{StreamingClientConn: next(ctx, spec)}
+		// The caller's context, not the conn's: slots further in may have put
+		// their own deadline on the latter.
+		return &mappedConn{StreamingClientConn: next(ctx, spec), mapErr: func(err error) error { return mapStreamError(ctx, err) }}
 	}
 }
 
-type mappedConn struct{ connect.StreamingClientConn }
+type mappedConn struct {
+	connect.StreamingClientConn
 
-func (m *mappedConn) Send(msg any) error { return mapStreamError(m.StreamingClientConn.Send(msg)) }
-
-func (m *mappedConn) Receive(msg any) error {
-	return mapStreamError(m.StreamingClientConn.Receive(msg))
+	mapErr func(error) error
 }
 
-func (m *mappedConn) CloseResponse() error {
-	return mapStreamError(m.StreamingClientConn.CloseResponse())
-}
+func (m *mappedConn) Send(msg any) error { return m.mapErr(m.StreamingClientConn.Send(msg)) }
+
+func (m *mappedConn) Receive(msg any) error { return m.mapErr(m.StreamingClientConn.Receive(msg)) }
+
+func (m *mappedConn) CloseResponse() error { return m.mapErr(m.StreamingClientConn.CloseResponse()) }
 
 // mapStreamError keeps io.EOF intact: it is how streams signal their end.
-func mapStreamError(err error) error {
+func mapStreamError(ctx context.Context, err error) error {
 	if err == nil || stderrors.Is(err, io.EOF) {
 		return err
 	}
-	return mapError(err)
+	return mapError(ctx, err)
 }
 
 // deadlineInterceptor caps a call at maxDeadline: it runs under the shorter of
@@ -142,7 +142,7 @@ const authorizationHeader = "Authorization"
 func (a credentialsInterceptor) authorization(ctx context.Context) (string, error) {
 	token, err := a.c.bearer(ctx)
 	if err != nil {
-		return "", oops.Tags(apperrors.ClassInternal).Wrap(err)
+		return "", err
 	}
 	return "Bearer " + token, nil
 }

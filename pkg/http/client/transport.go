@@ -2,11 +2,14 @@ package httpclient
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
 	"time"
 
+	apperrors "github.com/Vilsol/lakta/pkg/errors"
 	"github.com/Vilsol/lakta/pkg/lakta"
 )
 
@@ -80,4 +83,37 @@ type cancelOnClose struct {
 func (b *cancelOnClose) Close() error {
 	defer b.cancel()
 	return b.ReadCloser.Close() //nolint:wrapcheck // the body's own error
+}
+
+// mapTransportFailure turns a round trip that got no response into an
+// *apperrors.DownstreamError, as the RPC clients do for a failed call: the
+// upstream was unreachable, or too slow for max_deadline. A response is never
+// an error here, whatever its status.
+func mapTransportFailure(next http.RoundTripper) http.RoundTripper {
+	return RoundTripperFunc(func(req *http.Request) (*http.Response, error) {
+		resp, err := next.RoundTrip(req)
+		if err == nil {
+			return resp, nil
+		}
+
+		// Turned away by a slot further in (a circuit breaker, a credentials
+		// failure): already said in this service's own words.
+		var own *apperrors.AppError
+		if errors.As(err, &own) {
+			return nil, err //nolint:wrapcheck // the slot's own error passes through unchanged
+		}
+
+		// The caller gave up or ran out of time; a deadline from max_deadline
+		// leaves its context alive and is the upstream being too slow.
+		if ctxErr := req.Context().Err(); ctxErr != nil {
+			return nil, fmt.Errorf("%w: %w", ctxErr, err)
+		}
+
+		code := apperrors.CodeUnavailable
+		if errors.Is(err, context.DeadlineExceeded) {
+			code = apperrors.CodeDeadlineExceeded
+		}
+
+		return nil, apperrors.Downstream(code, err)
+	})
 }

@@ -7,11 +7,10 @@
 package errfiber
 
 import (
-	"context"
 	stderrors "errors"
 	"net/http"
 
-	errpkg "github.com/Vilsol/lakta/pkg/errors"
+	apperrors "github.com/Vilsol/lakta/pkg/errors"
 	"github.com/Vilsol/lakta/pkg/lakta"
 	"github.com/gofiber/fiber/v3"
 )
@@ -21,21 +20,24 @@ const (
 	problemContentType = "application/problem+json"
 	// typeURNPrefix builds the problem `type` URI: urn:lakta:error:{code}.
 	typeURNPrefix = "urn:lakta:error:"
-	// internalDetail is the opaque detail rendered for every INTERNAL error.
-	internalDetail = "internal error"
-	// deadlineDetail is the detail rendered when the request's deadline passed.
-	deadlineDetail = "deadline exceeded"
+	// statusClientClosedRequest is what CANCELED renders as; net/http has no name for it.
+	statusClientClosedRequest = 499
 )
 
 // problemDetail is the RFC 9457 application/problem+json body. `type` is the URN
 // urn:lakta:error:{code}; invalid_params is derived from AppError.Fields.
+// reason, domain and metadata are extension members carrying what ErrorInfo
+// carries on gRPC and Connect.
 type problemDetail struct {
-	Type          string         `json:"type"`
-	Title         string         `json:"title"`
-	Status        int            `json:"status"`
-	Detail        string         `json:"detail"`
-	Code          errpkg.Code    `json:"code"`
-	InvalidParams []invalidParam `json:"invalid_params,omitempty"`
+	Type          string            `json:"type"`
+	Title         string            `json:"title"`
+	Status        int               `json:"status"`
+	Detail        string            `json:"detail"`
+	Code          apperrors.Code    `json:"code"`
+	Reason        string            `json:"reason,omitempty"`
+	Domain        string            `json:"domain,omitempty"`
+	Metadata      map[string]string `json:"metadata,omitempty"`
+	InvalidParams []invalidParam    `json:"invalid_params,omitempty"`
 }
 
 type invalidParam struct {
@@ -43,10 +45,13 @@ type invalidParam struct {
 	Reason string `json:"reason"`
 }
 
+// renderedCode keys the code of the rendered answer in c.Locals.
+type renderedCode struct{}
+
 // config holds ErrorHandler options; titleFunc maps an HTTP status to its title.
 type config struct {
 	titleFunc func(int) string
-	mappers   *errpkg.Mappers
+	mappers   *apperrors.Mappers
 }
 
 // Option configures the ErrorHandler.
@@ -55,7 +60,7 @@ type Option func(*config)
 // WithMappers sets the mappers that translate foreign errors (a driver
 // sentinel, a library error) into AppErrors before the Internal fallback. With
 // it, the constructor New returns takes nothing from DI.
-func WithMappers(mappers *errpkg.Mappers) Option {
+func WithMappers(mappers *apperrors.Mappers) Option {
 	return func(c *config) { c.mappers = mappers }
 }
 
@@ -69,7 +74,7 @@ func New(opts ...Option) any {
 		return func() fiber.ErrorHandler { return cfg.handle }
 	}
 
-	return func(mappers lakta.Optional[*errpkg.Mappers]) fiber.ErrorHandler {
+	return func(mappers lakta.Optional[*apperrors.Mappers]) fiber.ErrorHandler {
 		resolved := cfg
 		resolved.mappers, _ = mappers.Get()
 
@@ -78,24 +83,31 @@ func New(opts ...Option) any {
 }
 
 // ErrorHandler returns a fiber.ErrorHandler that renders every handler error as
-// application/problem+json:
+// application/problem+json. The rules are those of every lakta transport,
+// first match wins:
 //
-//   - an *errors.AppError renders with its own code, status and message;
-//   - a *fiber.Error (a framework 404 or 405, a limiter's 429, anything from
-//     fiber.NewError) keeps its status and message;
-//   - the context's deadline error (context.DeadlineExceeded, wrapped or not)
-//     renders as DEADLINE_EXCEEDED, a 504;
-//   - anything else goes through the mappers (WithMappers), then becomes an
-//     opaque INTERNAL error.
+//   - an *errors.AppError anywhere in the chain is the answer: its code,
+//     status, message, reason, domain, metadata and field violations are
+//     rendered;
+//   - a *fiber.Error that is the returned error itself (a framework 404 or
+//     405, a limiter's 429, anything from fiber.NewError) keeps its status and
+//     message. One wrapped by anything is not this service's answer;
+//   - a *fiber.BindError, a request that c.Bind() could not parse, is
+//     INVALID_ARGUMENT;
+//   - anything else goes through the mappers (WithMappers) and then
+//     errors.FromError: a downstream failure is UNAVAILABLE or INTERNAL, a
+//     context deadline or cancellation is DEADLINE_EXCEEDED (504) or CANCELED
+//     (499), the rest is INTERNAL.
 //
-// Content-Type is always application/problem+json and the request body is
-// never reflected into detail.
+// An INTERNAL answer carries "internal error" and nothing else. Content-Type
+// is always application/problem+json and the request body is never reflected
+// into detail.
 func ErrorHandler(opts ...Option) fiber.ErrorHandler {
 	return newConfig(opts).handle
 }
 
 func newConfig(opts []Option) config {
-	cfg := config{titleFunc: http.StatusText}
+	cfg := config{titleFunc: statusTitle}
 	for _, opt := range opts {
 		opt(&cfg)
 	}
@@ -103,37 +115,60 @@ func newConfig(opts []Option) config {
 	return cfg
 }
 
+func statusTitle(status int) string {
+	if status == statusClientClosedRequest {
+		return "Client Closed Request"
+	}
+
+	return http.StatusText(status)
+}
+
 func (cfg config) handle(c fiber.Ctx, err error) error {
 	body := cfg.problem(err)
 	body.Type = typeURNPrefix + string(body.Code)
 	body.Title = cfg.titleFunc(body.Status)
 
+	c.Locals(renderedCode{}, body.Code)
+
 	return c.Status(body.Status).JSON(body, problemContentType) //nolint:wrapcheck // fiber's own write error; fiber answers 500 on any error from here
 }
 
+// Code returns the canonical code of the response to a failed request, for
+// logging next to its status: the code the handler rendered, or, when another
+// error handler wrote the response, the one that fits its status.
+func Code(c fiber.Ctx) apperrors.Code {
+	if code, ok := c.Locals(renderedCode{}).(apperrors.Code); ok {
+		return code
+	}
+
+	return codeForStatus(c.Response().StatusCode())
+}
+
 func (cfg config) problem(err error) problemDetail {
-	var appErr *errpkg.AppError
+	var appErr *apperrors.AppError
 	if !stderrors.As(err, &appErr) {
-		// A fiber.Error already says how it wants to be answered, so it is not
-		// subject to the opaque INTERNAL rule below.
-		var fe *fiber.Error
-		if stderrors.As(err, &fe) {
+		// Only the returned error itself: a fiber.Error already says how it
+		// wants to be answered, but one under a wrap is another call's failure.
+		if fe, ok := err.(*fiber.Error); ok { //nolint:errorlint // a wrapped *fiber.Error must not match
 			return problemDetail{Status: fe.Code, Detail: fe.Message, Code: codeForStatus(fe.Code)}
 		}
 
-		// A handler that ran out of its request deadline timed out; it did not break.
-		if stderrors.Is(err, context.DeadlineExceeded) {
-			appErr = errpkg.New(errpkg.CodeDeadlineExceeded, deadlineDetail).WithCause(err)
+		// The parser's text names Go types and fields, so it stays in the log.
+		var bindErr *fiber.BindError
+		if stderrors.As(err, &bindErr) {
+			appErr = apperrors.InvalidArgument("malformed request " + bindErr.Source).WithCause(err)
 		} else {
 			appErr = cfg.mappers.FromError(err)
 		}
 	}
 
-	body := problemDetail{Status: appErr.HTTP, Detail: appErr.Message, Code: appErr.Code}
-	if appErr.Code == errpkg.CodeInternal {
-		body.Detail = internalDetail
+	wire := appErr.Wire()
+
+	body := problemDetail{Status: wire.HTTP, Detail: wire.Message, Code: wire.Code, Domain: wire.Domain, Metadata: wire.Meta}
+	if wire.Reason != string(wire.Code) {
+		body.Reason = wire.Reason
 	}
-	for _, f := range appErr.Fields {
+	for _, f := range wire.Fields {
 		body.InvalidParams = append(body.InvalidParams, invalidParam{Name: f.Field, Reason: f.Description})
 	}
 
@@ -143,31 +178,31 @@ func (cfg config) problem(err error) problemDetail {
 // codeForStatus picks the canonical code for a native HTTP status. Statuses
 // without one of their own fall back by class, so the rendered status stays
 // the authoritative part.
-func codeForStatus(status int) errpkg.Code {
+func codeForStatus(status int) apperrors.Code {
 	switch status {
 	case http.StatusUnauthorized:
-		return errpkg.CodeUnauthenticated
+		return apperrors.CodeUnauthenticated
 	case http.StatusForbidden:
-		return errpkg.CodePermissionDenied
+		return apperrors.CodePermissionDenied
 	case http.StatusNotFound:
-		return errpkg.CodeNotFound
+		return apperrors.CodeNotFound
 	case http.StatusMethodNotAllowed:
-		return errpkg.CodeFailedPrecondition
+		return apperrors.CodeFailedPrecondition
 	case http.StatusConflict:
-		return errpkg.CodeAborted
+		return apperrors.CodeAborted
 	case http.StatusTooManyRequests:
-		return errpkg.CodeResourceExhausted
+		return apperrors.CodeResourceExhausted
 	case http.StatusNotImplemented:
-		return errpkg.CodeUnimplemented
+		return apperrors.CodeUnimplemented
 	case http.StatusBadGateway, http.StatusServiceUnavailable:
-		return errpkg.CodeUnavailable
+		return apperrors.CodeUnavailable
 	case http.StatusRequestTimeout, http.StatusGatewayTimeout:
-		return errpkg.CodeDeadlineExceeded
+		return apperrors.CodeDeadlineExceeded
 	}
 
 	if status >= http.StatusBadRequest && status < http.StatusInternalServerError {
-		return errpkg.CodeInvalidArgument
+		return apperrors.CodeInvalidArgument
 	}
 
-	return errpkg.CodeInternal
+	return apperrors.CodeInternal
 }

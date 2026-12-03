@@ -83,6 +83,7 @@ A constructor is a function that returns one of those, optionally followed by an
 import (
     "github.com/gofiber/fiber/v3"
 
+    apperrors "github.com/Vilsol/lakta/pkg/errors"
     fiberserver "github.com/Vilsol/lakta/pkg/http/fiber"
 )
 
@@ -91,7 +92,7 @@ type Tenants struct{ known map[string]bool }
 func newTenantCheck(tenants *Tenants) fiber.Handler {
     return func(c fiber.Ctx) error {
         if !tenants.known[c.Get("X-Tenant")] {
-            return fiber.NewError(fiber.StatusForbidden, "unknown tenant")
+            return apperrors.PermissionDenied("unknown tenant")
         }
         return c.Next()
     }
@@ -198,21 +199,55 @@ Transport-specific details are on the module pages: [HTTP (Fiber)](/lakta/module
 
 ## How errors are rendered
 
-Handlers and slot entries return plain Go errors. The entry in `SlotErrorBoundary` renders whatever is returned from further in, once, in the transport's wire format:
+Handlers and slot entries return plain Go errors. The entry in `SlotErrorBoundary` decides once what the caller is told, by the same rules on every transport. The first row that matches wins:
 
-| Returned error | Rendered as |
+| Returned from further in | The caller is told |
 |---|---|
-| an `*apperrors.AppError` (`pkg/errors`) | its code, message, field violations and metadata: problem+json on fiber, a status with `errdetails` on gRPC and Connect |
-| the transport's native status: a `*fiber.Error`, a gRPC `status` error, a `*connect.Error` | that status and message, unchanged |
-| anything else | offered to the [mappers](#mapping-foreign-errors); an [oops](https://github.com/samber/oops) error is classified by its `Class*` tag or its code; the rest is an opaque `INTERNAL` whose message and cause stay in the log |
+| an `*apperrors.AppError` (`pkg/errors`) anywhere in the error chain | that error: its code, message, reason, domain, metadata and field violations |
+| the transport's own native error, returned as it is: a `*fiber.Error`, a gRPC `status` error, a `*connect.Error` | that status and message, unchanged |
+| an error a [mapper](#mapping-foreign-errors) recognises | the `AppError` the mapper returns |
+| an `*apperrors.DownstreamError`, the failure of a call to another service | `UNAVAILABLE` when the callee's failure was transient, `INTERNAL` otherwise |
+| an error that holds `context.DeadlineExceeded` or `context.Canceled` | `DEADLINE_EXCEEDED` or `CANCELED` |
+| anything else, an [oops](https://github.com/samber/oops) error included | `INTERNAL` |
 
-Because a native status passes through, a third-party middleware or interceptor that answers with `fiber.NewError(429, ...)` or `status.Error(codes.ResourceExhausted, ...)` keeps its status without knowing about `AppError`.
+- **An `AppError` wins over what caused it.** `apperrors.Unavailable("db is slow").WithCause(ctx.Err())` is `UNAVAILABLE`, whether or not the context ran out.
+- **A native error passes only when it is the returned error itself.** A third-party middleware or interceptor that answers with `fiber.NewError(429, ...)` or `status.Error(codes.ResourceExhausted, ...)` keeps its status without knowing about `AppError`, and so does the router's own 404. Wrapped by anything (`fmt.Errorf` with `%w`, oops, a `DownstreamError`) it is the failure of some other call, not this service's answer, and falls to the rows below.
+- **`INTERNAL` is opaque.** The caller gets the code and the message `internal error`, and no reason, domain, metadata or field violations, whatever the error carried. An `AppError` whose code is not one of the `apperrors.Code*` constants is `INTERNAL` too.
+- **A panic is `INTERNAL`.** `SlotRecovery` turns it into an error that carries the panic value and the stack, whatever was passed to `panic`.
 
-On gRPC and Connect, a native status wrapped in an oops error is treated as the failure of a downstream call, not as this service's answer, and falls into the last row.
+[Errors](/lakta/modules/errors/) covers which error to return.
 
-An exceeded context deadline is rendered as `DEADLINE_EXCEEDED` on every transport (HTTP 504 on fiber).
+### On the wire
+
+| | Fiber | gRPC | Connect |
+|---|---|---|---|
+| Format | `application/problem+json` (RFC 9457) | a gRPC status | a Connect error |
+| Code | `status` and `code` | the status code | the error code |
+| Message | `detail` | the status message | the error message |
+| Reason, domain, metadata | `reason` (left out when it equals `code`), `domain`, `metadata` | `errdetails.ErrorInfo`, always attached | `errdetails.ErrorInfo`, always attached |
+| Field violations | `invalid_params` | `errdetails.BadRequest` | `errdetails.BadRequest` |
+| `DEADLINE_EXCEEDED` | 504 | `DeadlineExceeded` | `deadline_exceeded` |
+| `CANCELED` | 499 | `Canceled` | `canceled` |
+| A native error | problem+json with its status and message; `code` is derived from the status | the status as returned: no `ErrorInfo` is added | the error as returned: no `ErrorInfo` is added |
+
+The HTTP status and gRPC code of every code are listed under [Codes](/lakta/modules/errors/#codes).
 
 On gRPC and Connect the boundary renders what is raised inside it, so the telemetry, request ID and access log slots see the rendered error. On fiber the boundary is the app's error handler: it renders an error after it has left the whole pipeline, including a router's own 404.
+
+### The failure log line
+
+The boundary logs each failed request once, in the same fields on every transport:
+
+| Field | Value |
+|---|---|
+| message | `http request failed`, `grpc call failed` or `connect call failed` |
+| level | `ERROR` when the answer's HTTP status is 500 or above, `WARN` otherwise |
+| `procedure` | as in the access log: `GET /users/:id`, `/notes.v1.Notes/Get` |
+| `code` | the transport's code as the access log spells it: the HTTP status on fiber (`404`), the status name on gRPC and Connect (`not_found`) |
+| `error_code` | the code of the answer: `NOT_FOUND`, `INTERNAL` |
+| `error` | the returned error with everything the response leaves out: an `AppError`'s message, reason, metadata and cause, an oops error's context and stack |
+
+A panic is logged by this line, with its value and stack, and by no other.
 
 ### Mapping foreign errors
 
@@ -276,7 +311,7 @@ As on a server, an entry may instead be a constructor returning the middleware, 
 | `SlotTelemetry` | a span per run | | | the SDK's tracing interceptor, outside the pipeline |
 | `SlotRequestID` | a new ID per run | the submitter's ID, or a new one | the publisher's ID, or a new one | the ID of the request that started the workflow, or a new one |
 | `SlotAccessLog` | `finished task` per run | | | |
-| `SlotErrorBoundary` | `task failed` or `task panicked` with the cause | the same | the same | empty: the SDK logs the failure |
+| `SlotErrorBoundary` | `task failed` or `task panicked` with the cause | the same | the same | an `AppError`'s code decides whether the activity is retried; the SDK logs the failure |
 | `SlotRecovery` | panic to an error | panic to an error | panic to an error | empty: the SDK recovers |
 | `SlotDeadline` | `default_deadline` | `default_deadline` | `default_deadline` | empty: activities have their own timeouts |
 
@@ -322,7 +357,7 @@ An entry is native to the client's library, or a constructor returning one: a `g
 |---|---|---|---|
 | `ClientSlotTelemetry` | otelgrpc stats handler | otelconnect interceptor | otelhttp transport |
 | `ClientSlotRequestID` | `x-request-id` metadata | `X-Request-Id` | `X-Request-Id` |
-| `ClientSlotErrorMapping` | | downstream errors become `UNAVAILABLE` or `INTERNAL` | |
+| `ClientSlotErrorMapping` | a failed call becomes an `*apperrors.DownstreamError` | the same | only a call that got no response does; a response is never an error |
 | `ClientSlotResilience` | | | |
 | `ClientSlotDeadline` | `max_deadline` on unary calls | `max_deadline` | `max_deadline` |
 | `ClientSlotAuth` | | the token chosen per call | |

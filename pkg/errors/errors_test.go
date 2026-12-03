@@ -1,7 +1,10 @@
 package errors_test
 
 import (
+	"bytes"
+	"context"
 	stderrors "errors"
+	"log/slog"
 	"testing"
 
 	"github.com/MarvinJWendt/testza"
@@ -66,7 +69,15 @@ func TestBuildersChainWithoutMutatingInputs(t *testing.T) {
 	testza.AssertErrorIs(t, enriched, cause)
 	testza.AssertEqual(t, cause, enriched.Unwrap())
 
-	testza.AssertEqual(t, "root cause", cause.Error())
+	// Builders copy, so a shared package-level error is never written to.
+	testza.AssertEqual(t, 0, len(base.Fields))
+	testza.AssertEqual(t, 0, len(base.Meta))
+	testza.AssertNil(t, base.Unwrap())
+
+	withReason := enriched.WithReason("EMAIL_REQUIRED").WithDomain("users")
+	testza.AssertEqual(t, "EMAIL_REQUIRED", withReason.ReasonOrCode())
+	testza.AssertEqual(t, "users", withReason.Domain)
+	testza.AssertEqual(t, "INVALID_ARGUMENT", enriched.ReasonOrCode())
 }
 
 func TestFromErrorNil(t *testing.T) {
@@ -95,46 +106,46 @@ func TestFromErrorAppErrorWrapped(t *testing.T) {
 	testza.AssertEqual(t, errpkg.CodeNotFound, got.Code)
 }
 
-func TestFromErrorOopsLift(t *testing.T) {
+// An oops error is an internal failure whatever it carries: only an AppError
+// says what the caller is told.
+func TestFromErrorOopsIsAlwaysInternal(t *testing.T) {
 	t.Parallel()
 
-	oopsErr := oops.Code("VALIDATION").With("field", "email").Errorf("invalid")
-	got := errpkg.FromError(oopsErr)
+	for name, oopsErr := range map[string]error{
+		"plain":            oops.Errorf("nope"),
+		"canonical code":   oops.Code("NOT_FOUND").Public("note not found").Errorf("lookup 42"),
+		"custom code":      oops.In("note").Code("NOTE_NOT_FOUND").With("email", "jane@example.com").Errorf("lookup failed"),
+		"wrapping a plain": oops.Wrapf(stderrors.New("pq: connection refused"), "load note"),
+	} {
+		got := errpkg.FromError(oopsErr)
 
-	testza.AssertEqual(t, errpkg.CodeValidation, got.Code)
-	testza.AssertErrorIs(t, got, oopsErr)
-}
+		testza.AssertEqual(t, errpkg.CodeInternal, got.Code, name)
+		testza.AssertEqual(t, "internal error", got.Message, name)
+		testza.AssertEqual(t, "", got.Reason, name)
+		testza.AssertEqual(t, 0, len(got.Meta), name)
+		testza.AssertErrorIs(t, got, oopsErr, name)
+	}
 
-func TestFromErrorOopsContextNeverReachesWire(t *testing.T) {
-	t.Parallel()
-
-	oopsErr := oops.Code("VALIDATION").With("email", "jane@example.com").Errorf("lookup jane@example.com failed")
-	got := errpkg.FromError(oopsErr)
-
-	testza.AssertEqual(t, 0, len(got.Meta))
-	testza.AssertNotContains(t, got.Message, "jane@example.com")
-}
-
-func TestFromErrorOopsClassTag(t *testing.T) {
-	t.Parallel()
-
-	oopsErr := oops.In("note").Code("NOTE_NOT_FOUND").Tags(errpkg.ClassNotFound).Public("note not found").Errorf("lookup 42")
-	got := errpkg.FromError(oopsErr)
-
+	// Wrapping an AppError for the log keeps it the answer.
+	got := errpkg.FromError(oops.With("note_id", 42).Wrapf(errpkg.NotFound("note not found"), "load note"))
 	testza.AssertEqual(t, errpkg.CodeNotFound, got.Code)
-	testza.AssertEqual(t, 404, got.HTTP)
-	testza.AssertEqual(t, "NOTE_NOT_FOUND", got.Reason)
-	testza.AssertEqual(t, "note", got.Domain)
-	testza.AssertEqual(t, "note not found", got.Message)
 }
 
-func TestFromErrorOopsWithoutPublicUsesGenericMessage(t *testing.T) {
+func TestFromErrorContext(t *testing.T) {
 	t.Parallel()
 
-	got := errpkg.FromError(oops.Code("SLOT_TAKEN").Tags(errpkg.ClassAborted).Errorf("slot 7 held by user 3"))
+	deadline := errpkg.FromError(oops.Wrapf(context.DeadlineExceeded, "query"))
+	testza.AssertEqual(t, errpkg.CodeDeadlineExceeded, deadline.Code)
+	testza.AssertEqual(t, 504, deadline.HTTP)
 
-	testza.AssertEqual(t, errpkg.CodeAborted, got.Code)
-	testza.AssertEqual(t, "aborted", got.Message)
+	canceled := errpkg.FromError(context.Canceled)
+	testza.AssertEqual(t, errpkg.CodeCanceled, canceled.Code)
+	testza.AssertEqual(t, 499, canceled.HTTP)
+	testza.AssertEqual(t, codes.Canceled, canceled.GRPC)
+
+	// The author's own answer is not overridden by what caused it.
+	own := errpkg.FromError(errpkg.Unavailable("db is slow").WithCause(context.DeadlineExceeded))
+	testza.AssertEqual(t, errpkg.CodeUnavailable, own.Code)
 }
 
 func TestNewCodesMapToTransportStatus(t *testing.T) {
@@ -148,22 +159,13 @@ func TestNewCodesMapToTransportStatus(t *testing.T) {
 		errpkg.CodeResourceExhausted: {429, codes.ResourceExhausted},
 		errpkg.CodeUnimplemented:     {501, codes.Unimplemented},
 		errpkg.CodeAborted:           {409, codes.Aborted},
+		errpkg.CodeCanceled:          {499, codes.Canceled},
 	}
 	for code, want := range tests {
 		got := errpkg.New(code, "x")
 		testza.AssertEqual(t, want.http, got.HTTP, string(code))
 		testza.AssertEqual(t, want.grpc, got.GRPC, string(code))
 	}
-}
-
-func TestFromErrorOopsUnknownCode(t *testing.T) {
-	t.Parallel()
-
-	oopsErr := oops.Code("weird_domain_code").Errorf("nope")
-	got := errpkg.FromError(oopsErr)
-
-	testza.AssertEqual(t, errpkg.CodeInternal, got.Code)
-	testza.AssertErrorIs(t, got, oopsErr)
 }
 
 func TestFromErrorPlainInternal(t *testing.T) {
@@ -178,4 +180,66 @@ func TestFromErrorPlainInternal(t *testing.T) {
 	testza.AssertEqual(t, codes.Internal, got.GRPC)
 	testza.AssertErrorIs(t, got, plain)
 	testza.AssertEqual(t, plain, got.Unwrap())
+}
+
+func TestCodeOf(t *testing.T) {
+	t.Parallel()
+
+	testza.AssertEqual(t, errpkg.Code(""), errpkg.CodeOf(nil))
+	testza.AssertEqual(t, errpkg.CodeNotFound, errpkg.CodeOf(oops.Wrapf(errpkg.NotFound("x"), "load")))
+	testza.AssertEqual(t, errpkg.CodeInternal, errpkg.CodeOf(stderrors.New("boom")))
+}
+
+func TestWireMakesInternalErrorsOpaque(t *testing.T) {
+	t.Parallel()
+
+	visible := errpkg.NotFound("note not found").WithReason("NOTE_NOT_FOUND").WithMeta("note_id", "42")
+	testza.AssertEqual(t, visible, visible.Wire())
+
+	for name, internal := range map[string]*errpkg.AppError{
+		"internal":           errpkg.Internal("shard db-7 is down").WithReason("LEDGER_CORRUPT").WithDomain("billing").WithMeta("shard", "db-7").WithField("f", "d"),
+		"non-canonical code": errpkg.New("MY_CUSTOM", "custom message"),
+	} {
+		wire := internal.Wire()
+
+		testza.AssertEqual(t, errpkg.CodeInternal, wire.Code, name)
+		testza.AssertEqual(t, "internal error", wire.Message, name)
+		testza.AssertEqual(t, "INTERNAL", wire.ReasonOrCode(), name)
+		testza.AssertEqual(t, "", wire.Domain, name)
+		testza.AssertEqual(t, 0, len(wire.Meta), name)
+		testza.AssertEqual(t, 0, len(wire.Fields), name)
+	}
+}
+
+func TestAppErrorLogsWhatItDoesNotSend(t *testing.T) {
+	t.Parallel()
+
+	var logs bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&logs, nil))
+
+	var err error = errpkg.NotFound("user not found").
+		WithReason("USER_NOT_FOUND").
+		WithMeta("user_id", "42").
+		WithCause(stderrors.New("pgx: no rows in result set"))
+	logger.Error("call failed", slog.Any("error", err))
+
+	for _, want := range []string{
+		`"message":"user not found"`, `"code":"NOT_FOUND"`, `"reason":"USER_NOT_FOUND"`,
+		`"user_id":"42"`, `"cause":"pgx: no rows in result set"`,
+	} {
+		testza.AssertContains(t, logs.String(), want)
+	}
+}
+
+func TestAppErrorIsMatchesCodeAndReason(t *testing.T) {
+	t.Parallel()
+
+	errNoteNotFound := errpkg.NotFound("note not found").WithReason("NOTE_NOT_FOUND")
+
+	returned := oops.Wrapf(errNoteNotFound.WithCause(stderrors.New("no rows")).WithMeta("note_id", "42"), "load note")
+	testza.AssertTrue(t, stderrors.Is(returned, errNoteNotFound))
+
+	testza.AssertFalse(t, stderrors.Is(errpkg.NotFound("user not found").WithReason("USER_NOT_FOUND"), errNoteNotFound))
+	testza.AssertFalse(t, stderrors.Is(errpkg.NotFound("something else"), errNoteNotFound))
+	testza.AssertFalse(t, stderrors.Is(stderrors.New("no rows"), errNoteNotFound))
 }

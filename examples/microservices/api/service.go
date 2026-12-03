@@ -1,8 +1,12 @@
 package main
 
 import (
+	"fmt"
+
 	v1 "github.com/Vilsol/lakta/examples/microservices/gen/go/example/v1"
+	apperrors "github.com/Vilsol/lakta/pkg/errors"
 	"github.com/gofiber/fiber/v3"
+	"github.com/samber/oops"
 )
 
 const (
@@ -35,9 +39,7 @@ func (h *handlers) getRestaurants(c fiber.Ctx) error {
 		Offset: uint64(fiber.Query[int](c, "offset", 0)),
 	})
 	if err != nil {
-		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{
-			"error": err.Error(),
-		})
+		return oops.Wrapf(err, "failed to list restaurants")
 	}
 
 	return c.Status(fiber.StatusOK).JSON(fiber.Map{
@@ -50,9 +52,11 @@ func (h *handlers) getRestaurant(c fiber.Ctx) error {
 		Id: c.Params("id"),
 	})
 	if err != nil {
-		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{
-			"error": err.Error(),
-		})
+		if apperrors.DownstreamCode(err) == apperrors.CodeNotFound {
+			return apperrors.NotFound("restaurant not found").WithReason("RESTAURANT_NOT_FOUND").WithCause(err)
+		}
+
+		return oops.Wrapf(err, "failed to get restaurant")
 	}
 
 	return c.Status(fiber.StatusOK).JSON(fiber.Map{
@@ -65,9 +69,7 @@ func (h *handlers) getRestaurantMenu(c fiber.Ctx) error {
 		RestaurantId: c.Params("id"),
 	})
 	if err != nil {
-		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{
-			"error": err.Error(),
-		})
+		return oops.Wrapf(err, "failed to get menu")
 	}
 
 	return c.Status(fiber.StatusOK).JSON(fiber.Map{
@@ -88,18 +90,15 @@ type order struct {
 func (h *handlers) postOrder(c fiber.Ctx) error {
 	o := new(order)
 	if err := c.Bind().Body(o); err != nil {
-		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
-			"error": err.Error(),
-		})
+		// The fiber module answers a body that does not parse with INVALID_ARGUMENT.
+		return err
 	}
 
 	menu, err := h.data.GetMenu(c.Context(), &v1.GetMenuRequest{
 		RestaurantId: o.RestaurantId,
 	})
 	if err != nil {
-		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
-			"error": "menu not found",
-		})
+		return oops.Wrapf(err, "failed to get menu")
 	}
 
 	// Remap order items
@@ -116,7 +115,13 @@ func (h *handlers) postOrder(c fiber.Ctx) error {
 			Quantity:   item.Quantity,
 		}
 
-		oi := menu.GetItems()[itemMap[item.MenuItemId]]
+		menuIndex, ok := itemMap[item.MenuItemId]
+		if !ok {
+			return apperrors.Validation("order has an item that is not on the restaurant's menu").
+				WithField(fmt.Sprintf("items[%d].menu_item_id", i), "not on the menu")
+		}
+
+		oi := menu.GetItems()[menuIndex]
 
 		subtotal += int64(item.Quantity) * oi.PriceCents
 	}
@@ -135,17 +140,13 @@ func (h *handlers) postOrder(c fiber.Ctx) error {
 		TotalCents:       total,
 	})
 	if err != nil {
-		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{
-			"error": err.Error(),
-		})
+		return oops.Wrapf(err, "failed to create order")
 	}
 
 	if _, err := h.workflow.StartOrderWorkflow(c.Context(), &v1.StartOrderWorkflowRequest{
 		OrderId: resp.GetOrder().GetId(),
 	}); err != nil {
-		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{
-			"error": err.Error(),
-		})
+		return oops.With("order_id", resp.GetOrder().GetId()).Wrapf(err, "failed to start order workflow")
 	}
 
 	return c.Status(fiber.StatusOK).JSON(fiber.Map{
@@ -159,9 +160,11 @@ func (h *handlers) getOrder(c fiber.Ctx) error {
 		Id: c.Params("id"),
 	})
 	if err != nil {
-		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{
-			"error": err.Error(),
-		})
+		if apperrors.DownstreamCode(err) == apperrors.CodeNotFound {
+			return apperrors.NotFound("order not found").WithReason("ORDER_NOT_FOUND").WithCause(err)
+		}
+
+		return oops.Wrapf(err, "failed to get order")
 	}
 
 	return c.Status(fiber.StatusOK).JSON(fiber.Map{
@@ -179,9 +182,7 @@ func (h *handlers) getCustomerOrders(c fiber.Ctx) error {
 		Offset:     uint64(fiber.Query[int](c, "offset", 0)),
 	})
 	if err != nil {
-		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{
-			"error": err.Error(),
-		})
+		return oops.Wrapf(err, "failed to list customer orders")
 	}
 
 	return c.Status(fiber.StatusOK).JSON(fiber.Map{

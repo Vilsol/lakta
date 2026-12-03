@@ -1,31 +1,88 @@
 ---
 title: Error Handling
-description: Transport-agnostic AppError that every transport's error boundary renders as problem+json or a status with errdetails.
+description: One rule for what a handler returns. An apperrors error is an outcome the caller should see; any other error is a failure the caller is told nothing about.
 ---
 
-`pkg/errors` is a transport-agnostic error substrate. You return a single `*AppError` from a handler and it renders identically over HTTP (RFC 9457 `application/problem+json`), gRPC and Connect (`status` + `errdetails`). Rendering is built in: every server module installs an error boundary in its `SlotErrorBoundary` [slot](/lakta/core-concepts/pipeline/#how-errors-are-rendered), so there is nothing to wire. The fiber and gRPC renderers live in `pkg/errors/fiber` (package `errfiber`) and `pkg/errors/grpc` (package `errgrpc`); the Connect one is part of `pkg/http/connect`.
+`pkg/errors`, imported as `apperrors`, is the one vocabulary for telling a caller what went wrong. The rule for application code:
 
-## Returning rich errors
+> **Return an `apperrors` error for an outcome the caller should see. Return anything else, usually wrapped with [oops](https://github.com/samber/oops), for a failure. Never render an error yourself.**
 
-Construct an error with one of the code constructors, then enrich it with the chainable `With*` builders:
+```go compile=decl
+import (
+    "context"
+    "database/sql"
+    "errors"
 
-```go compile=skip
-import errpkg "github.com/Vilsol/lakta/pkg/errors"
+    apperrors "github.com/Vilsol/lakta/pkg/errors"
+    "github.com/samber/oops"
+)
 
-func (s *Server) GetUser(ctx context.Context, id string) (*User, error) {
-    u, err := s.repo.Find(ctx, id)
-    if err != nil {
-        return nil, errpkg.NotFound("user not found").
-            WithMeta("user_id", id).
-            WithCause(err)
+type Note struct{ ID, Text string }
+
+type Notes struct{ db *sql.DB }
+
+func (n *Notes) Get(ctx context.Context, id string) (*Note, error) {
+    note := Note{ID: id}
+
+    err := n.db.QueryRowContext(ctx, "SELECT text FROM notes WHERE id = $1", id).Scan(&note.Text)
+    if errors.Is(err, sql.ErrNoRows) {
+        return nil, apperrors.NotFound("note not found").WithReason("NOTE_NOT_FOUND").WithCause(err)
     }
-    return u, nil
+    if err != nil {
+        return nil, oops.With("note_id", id).Wrapf(err, "load note")
+    }
+
+    return &note, nil
 }
 ```
 
-Each constructor seeds a canonical `Code` and its fixed HTTP + gRPC statuses:
+- The first return is an outcome. The caller sees the code `NOT_FOUND`, the message and the reason. The cause is logged and never sent.
+- The second is a failure. The caller sees `INTERNAL` with the message `internal error`. The log has the wrapped error, its context and its stack.
 
-| Constructor | Code | HTTP | gRPC |
+The same value is rendered by every server: `application/problem+json` (RFC 9457) on fiber, a status with `errdetails` on gRPC and Connect. Rendering and logging are built into the server modules' error boundary, so there is nothing to wire. This works at any depth: a repository, a service or a handler can return the `AppError`, and layers in between can pass it up untouched or wrapped.
+
+## What the caller is told
+
+The boundary takes the first match:
+
+| A handler returns | The caller is told |
+|---|---|
+| an `*apperrors.AppError`, bare or wrapped by oops or `fmt.Errorf` | its code, message, reason, domain, metadata and field violations |
+| the transport's own status, returned bare ([native statuses](#native-statuses)) | that status |
+| an error a [mapper](#mapping-foreign-errors) recognises | the `AppError` the mapper names |
+| an `*apperrors.DownstreamError`, the failure of a [call to another service](#calling-other-services) | `UNAVAILABLE` when the callee's failure was transient, `INTERNAL` otherwise |
+| an error that holds `context.DeadlineExceeded` or `context.Canceled` | `DEADLINE_EXCEEDED` or `CANCELED` |
+| anything else, oops errors included | `INTERNAL` with the message `internal error` |
+
+On fiber, the error `c.Bind()` returns is part of this: a body that does not parse is answered with `INVALID_ARGUMENT` and a failed `validate:` tag with `VALIDATION`, so a handler returns it as it is.
+
+`INTERNAL` is opaque on purpose. Whatever the error says, the caller gets the code and `internal error`: no message, reason, domain, metadata or field violations. That holds for `apperrors.Internal("...")` too, whose message is for the log.
+
+Wrapping an `AppError` with oops adds log context and keeps it the answer:
+
+```go compile=decl
+import (
+    apperrors "github.com/Vilsol/lakta/pkg/errors"
+    "github.com/samber/oops"
+)
+
+func checkOwner(noteOwner, caller string) error {
+    if noteOwner != caller {
+        // Still PERMISSION_DENIED for the caller; the log line also has both IDs.
+        return oops.With("owner", noteOwner, "caller", caller).Wrap(apperrors.PermissionDenied("not your note"))
+    }
+
+    return nil
+}
+```
+
+What each transport's boundary does around the handler is under [How errors are rendered](/lakta/core-concepts/pipeline/#how-errors-are-rendered); the wire form is shown under [HTTP rendering](#http-rendering) and [gRPC rendering](#grpc-rendering).
+
+## Codes
+
+Each code has a constructor and a fixed HTTP and gRPC status:
+
+| Constructor | Code | HTTP | gRPC and Connect |
 |---|---|---|---|
 | `NotFound` | `NOT_FOUND` | 404 | `NotFound` |
 | `InvalidArgument` | `INVALID_ARGUMENT` | 400 | `InvalidArgument` |
@@ -34,16 +91,142 @@ Each constructor seeds a canonical `Code` and its fixed HTTP + gRPC statuses:
 | `PermissionDenied` | `PERMISSION_DENIED` | 403 | `PermissionDenied` |
 | `AlreadyExists` | `ALREADY_EXISTS` | 409 | `AlreadyExists` |
 | `FailedPrecondition` | `FAILED_PRECONDITION` | 400 | `FailedPrecondition` |
+| `Aborted` | `ABORTED` | 409 | `Aborted` |
+| `ResourceExhausted` | `RESOURCE_EXHAUSTED` | 429 | `ResourceExhausted` |
+| `Canceled` | `CANCELED` | 499 | `Canceled` |
+| `Unimplemented` | `UNIMPLEMENTED` | 501 | `Unimplemented` |
 | `Unavailable` | `UNAVAILABLE` | 503 | `Unavailable` |
+| `DeadlineExceeded` | `DEADLINE_EXCEEDED` | 504 | `DeadlineExceeded` |
 | `Internal` | `INTERNAL` | 500 | `Internal` |
 
-Builders: `WithField(field, desc)` appends a field violation (rendered as `invalid_params` / `errdetails.BadRequest`), `WithMeta(k, v)` attaches metadata (rendered as `errdetails.ErrorInfo.Metadata`), and `WithCause(err)` wraps an origin error surfaced via `Unwrap` but never sent over the wire.
+`VALIDATION` is the code the built-in [request validation](/lakta/modules/validation/) uses; it is `INVALID_ARGUMENT` with one field violation per failed field. `CANCELED` is what a request whose caller went away is logged as; nobody is left to read the 499.
 
-Any non-`AppError` returned from a handler is normalized by the boundary: an existing `*AppError` passes through, an error in the transport's native form (a `*fiber.Error`, a gRPC `status` error, a `*connect.Error`) keeps its status, an error a [mapper](#mapping-foreign-errors) recognises becomes the `AppError` it names, an [oops](https://github.com/samber/oops) error is classified by its `Class*` tag or its code (falling back to `INTERNAL`), and anything else becomes an opaque `INTERNAL`.
+The set is closed. `apperrors.New(code, msg)` builds an error for a `Code` held in a variable, and a code that is not in this table is treated as `INTERNAL`. A code of your own belongs in the reason.
+
+## Reason, domain, metadata and fields
+
+The `With*` builders add what a client can act on beyond the code:
+
+```go compile=decl
+import apperrors "github.com/Vilsol/lakta/pkg/errors"
+
+func quotaExceeded(tenant string) error {
+    return apperrors.ResourceExhausted("note quota reached").
+        WithReason("NOTE_QUOTA_REACHED").
+        WithDomain("notes").
+        WithMeta("tenant", tenant)
+}
+
+func invalidNote() error {
+    return apperrors.Validation("note is invalid").
+        WithField("title", "required").
+        WithField("tags[3]", "max")
+}
+```
+
+| Builder | For | problem+json (fiber) | gRPC and Connect |
+|---|---|---|---|
+| the constructor's code | the class of outcome | `status`, `code`, `type` (`urn:lakta:error:{code}`) | the status code |
+| the constructor's message | a person reading the response | `detail` | the status message |
+| `WithReason(reason)` | a machine-readable code of your own that a client branches on, such as `NOTE_NOT_FOUND` | `reason`, left out when not set | `errdetails.ErrorInfo.Reason`, the code when not set |
+| `WithDomain(domain)` | the part of the system the reason belongs to | `domain` | `errdetails.ErrorInfo.Domain` |
+| `WithMeta(key, value)` | values a client needs with the reason | `metadata` | `errdetails.ErrorInfo.Metadata` |
+| `WithField(field, description)` | one invalid input field and the rule it failed | `invalid_params` | `errdetails.BadRequest` |
+| `WithCause(err)` | the error behind this one | never sent | never sent |
+
+Everything but the cause is sent to the caller, so none of it may hold internals. Put those in the cause.
+
+Every builder returns a copy and leaves its receiver alone. That makes a package-level error safe to share between requests:
+
+```go compile=decl
+import apperrors "github.com/Vilsol/lakta/pkg/errors"
+
+var errNoteNotFound = apperrors.NotFound("note not found").WithReason("NOTE_NOT_FOUND")
+
+func missing(id string, err error) error {
+    return errNoteNotFound.WithMeta("note_id", id).WithCause(err)
+}
+```
+
+Because the result is a new value, use the returned error: a builder call whose result is dropped does nothing. `errors.Is` still works on a copy: an `AppError` matches another with the same code and reason, so `errors.Is(err, errNoteNotFound)` is true for a copy of `errNoteNotFound` that gained a cause or metadata.
+
+## Reading an error
+
+`apperrors.CodeOf(err)` is the code a caller would be told for `err`: the code of an `AppError` in the chain, `UNAVAILABLE` or `INTERNAL` for a downstream failure, `DEADLINE_EXCEEDED` or `CANCELED` for a context error, `INTERNAL` for anything else and `""` for nil. `apperrors.FromError(err)` returns the whole `*AppError` by the same rules. Neither consults the mappers a service provides; `(*apperrors.Mappers).FromError` does.
+
+Use them where code decides on an error from further down, and in [tests](/lakta/guides/testing/#errors-from-handlers-and-services).
+
+## What is logged
+
+A handler does not log the error it returns. The server logs every failed request once, at `error` for a 5xx answer and `warn` for any other, with the returned error under the `error` key:
+
+- An `AppError` is logged with its message, code, reason, domain, metadata, field violations and cause. A cause that is an oops error brings its context and stack.
+- An oops error is logged with its message chain, its `With` context and its stack.
+- A `DownstreamError` is logged with the callee's code and reason and the client library's error.
+
+So the full story is in the log for both halves of the rule, and only what the caller should see is in the response. The message and fields of the line per transport are listed under [How errors are rendered](/lakta/core-concepts/pipeline/#how-errors-are-rendered).
+
+In your own log calls use the same key, `slog.Any("error", err)`, so one query finds both.
+
+## Calling other services
+
+A call made through a lakta client ([gRPC](/lakta/modules/grpc-client/), [Connect](/lakta/modules/connect/#outbound-client)) that fails returns an `*apperrors.DownstreamError`. It carries what the callee answered as data: code, message, reason, domain, metadata and field violations.
+
+It is not this service's answer. Returned from a handler unchanged, or wrapped, it is rendered as `UNAVAILABLE` when the callee's failure was transient (`UNAVAILABLE`, `DEADLINE_EXCEEDED`, `RESOURCE_EXHAUSTED`, `ABORTED`) and as `INTERNAL` otherwise, on every transport. A dependency's codes and messages do not reach this service's callers by accident.
+
+A handler that wants to say more has two tools:
+
+```go compile=decl
+import (
+    "context"
+
+    apperrors "github.com/Vilsol/lakta/pkg/errors"
+    "github.com/samber/oops"
+)
+
+type Note struct{ ID, Text string }
+
+// NotesClient stands in for a generated gRPC or Connect client.
+type NotesClient interface {
+    GetNote(ctx context.Context, id string) (*Note, error)
+}
+
+type Handlers struct{ notes NotesClient }
+
+// Branch on the callee's code and answer in this service's own words.
+func (h *Handlers) Get(ctx context.Context, id string) (*Note, error) {
+    note, err := h.notes.GetNote(ctx, id)
+    if apperrors.DownstreamCode(err) == apperrors.CodeNotFound {
+        return nil, apperrors.NotFound("note not found").WithCause(err)
+    }
+    if err != nil {
+        return nil, oops.With("note_id", id).Wrapf(err, "get note")
+    }
+
+    return note, nil
+}
+
+// A gateway that adds nothing passes the callee's answer on as it is.
+func (h *Handlers) Proxy(ctx context.Context, id string) (*Note, error) {
+    note, err := h.notes.GetNote(ctx, id)
+    if err != nil {
+        return nil, apperrors.Forward(err)
+    }
+
+    return note, nil
+}
+```
+
+- `apperrors.DownstreamCode(err)` is the callee's code, and `""` when `err` is nil or not a downstream failure. `errors.As(err, &down)` with a `*apperrors.DownstreamError` gives the rest.
+- `apperrors.Forward(err)` turns a downstream failure into an `AppError` with the callee's code, message, reason, domain, metadata and field violations. Any other error is returned unchanged. Use it when this service is a facade over the callee and the callee's wording is fit for your callers.
+
+- Not every error of a client call is a downstream failure. When the request's own context ended first, the error holds `context.DeadlineExceeded` or `context.Canceled` and is answered as such. When a slot of the client's pipeline turned the call away, such as an open circuit breaker, the error is that slot's `AppError`.
+
+The plain [HTTP client](/lakta/modules/http-client/#errors) does not return a `DownstreamError`. A response with an error status is still a response, so read `resp.StatusCode` and answer with an `AppError`; a call that got no response fails with net/http's own error.
 
 ## Mapping foreign errors
 
-A `Mapper` recognises an error that did not originate in the application (a driver's sentinel, a library's error type) and says which `AppError` it stands for. `NewMappers` collects them into a `*Mappers`; provide it through DI and the built-in boundary of every transport consults it before falling back to `INTERNAL`:
+A driver's "no rows", a library's "conflict" and similar errors from code you do not own are translated once, not in every handler. A `Mapper` recognises such an error and says which `AppError` it stands for. `NewMappers` collects them into a `*Mappers`; provide it through DI and the boundary of every transport consults it before falling back to `INTERNAL`:
 
 ```go compile=decl
 import (
@@ -71,22 +254,68 @@ func run() error {
 }
 ```
 
-- Mappers are asked in the order given; the first that returns `true` wins.
-- An error that already is an `*AppError` never reaches them.
-- The mapped error keeps the original as its cause unless the mapper set one, so the log still shows where it came from.
+With that in place a repository returns `oops.Wrapf(err, "load note")` for every failed query, and a missing row is a `NOT_FOUND`.
+
+- Mappers are asked in the order given; the first that returns `true` wins. They see the error as the handler returned it, so match with `errors.Is` and `errors.As`.
+- An error that already holds an `*AppError` never reaches them. Where a handler wants a better message than the mapper's, it returns its own `AppError`.
+- The mapped error keeps the original as its cause unless the mapper set one, and the log line shows the original error.
 - The server modules take the `*Mappers` as an optional dependency: without one, nothing changes.
+
+## Background work and Temporal
+
+Scheduler jobs, pool tasks and event handlers have no caller to answer. Their error is logged by the [task pipeline](/lakta/core-concepts/pipeline/#background-tasks) as `task failed`, with the same detail as above, and the rule reduces to "return the error".
+
+A [Temporal](/lakta/modules/temporal/#errors-and-retries) activity is the exception, because its error decides whether it runs again. An `AppError`'s code says so:
+
+| The activity returns | Temporal |
+|---|---|
+| an `AppError` with `NOT_FOUND`, `INVALID_ARGUMENT`, `VALIDATION`, `ALREADY_EXISTS`, `PERMISSION_DENIED`, `UNAUTHENTICATED`, `FAILED_PRECONDITION` or `UNIMPLEMENTED` | fails the activity without another attempt: the same call would fail again |
+| an `AppError` with any other code | retries by the activity's retry policy |
+| any other error, a `DownstreamError` included | retries by the activity's retry policy |
+
+In both `AppError` cases the failure's type is the code, so a retry policy or a workflow can name it. An activity that calls another service therefore branches the same way a handler does: `apperrors.DownstreamCode(err) == apperrors.CodeNotFound` becomes its own `apperrors.NotFound(...)`, which ends the retries.
+
+## Native statuses
+
+`fiber.NewError`, `status.Error` and `connect.NewError` are for third-party middleware and interceptors that know nothing about `AppError`. A boundary passes its own transport's status through only when it is the returned error itself:
+
+- Wrapped in anything, it is an `INTERNAL`. A status under a wrap usually came from a call this service made.
+- Returned from another transport's handler (a gRPC status from a fiber handler), it is an `INTERNAL`.
+
+Application code has no reason to build one. An `AppError` says the same thing on every transport and is logged with its cause.
+
+## What not to do
+
+- **Rendering the error in the handler.** `return c.Status(500).JSON(fiber.Map{"error": err.Error()})` sends internal text to the client, in a shape no other endpoint uses, and returns `nil`, so the failure is never logged. Return the error.
+- **Sending `err.Error()` in any form.** `apperrors.NotFound(err.Error())` and `status.Error(codes.Internal, err.Error())` leak the same text. The message is written for the caller; the error goes in `WithCause`.
+- **Wrapping a status you meant as the answer.** `oops.Wrapf(status.Error(codes.NotFound, "no such note"), "get note")` is an `INTERNAL`. Return `apperrors.NotFound("no such note")`, wrapped or not.
+- **A code of your own passed to `apperrors.New`.** `apperrors.New("NOTE_MISSING", "...")` is an `INTERNAL`. Write `apperrors.NotFound("...").WithReason("NOTE_MISSING")`.
+- **Returning a downstream error and expecting the callee's status.** It is `UNAVAILABLE` or `INTERNAL`. Branch on `apperrors.DownstreamCode(err)`, or `apperrors.Forward(err)`.
+- **Dropping a builder's result.** `appErr.WithMeta("k", "v")` on its own line changes nothing; builders return a copy.
+- **Translating the driver's "not found" in every handler.** Register a mapper once.
+- **Logging the error and returning it.** The boundary logs it; a second line only repeats it.
+- **Internals in the message or metadata.** Both are sent. Hostnames, SQL and upstream error text belong in the cause.
 
 ## HTTP rendering
 
-The fiber module's default error handler renders every error as `application/problem+json` (never `text/html`):
+The fiber module answers every error as `application/problem+json`, never `text/html`. This is `apperrors.NotFound("note not found").WithReason("NOTE_NOT_FOUND").WithDomain("notes").WithMeta("note_id", "42")`:
 
-- an `*AppError` renders with its own code, status and message;
-- a `*fiber.Error` (a framework 404 or 405, a limiter's 429, anything from `fiber.NewError`) keeps its status and message, with the canonical code for that status;
-- anything else goes through the mappers, then becomes `INTERNAL`.
+```json
+{
+  "type": "urn:lakta:error:NOT_FOUND",
+  "title": "Not Found",
+  "status": 404,
+  "detail": "note not found",
+  "code": "NOT_FOUND",
+  "reason": "NOTE_NOT_FOUND",
+  "domain": "notes",
+  "metadata": { "note_id": "42" }
+}
+```
 
-The body carries `type` (`urn:lakta:error:{code}`), `title`, `status`, `detail`, `code`, and `invalid_params`. An `INTERNAL` error renders the opaque detail `"internal error"`; the message and cause are never leaked. The `title` field is `http.StatusText` of the status.
+`reason`, `domain` and `metadata` are left out when not set. Field violations are listed as `"invalid_params": [{ "name": "title", "reason": "required" }]`. A `*fiber.Error` that passes through (a framework 404 or 405, a third-party limiter's 429) is rendered in the same shape, with the canonical code for its status.
 
-To install the handler yourself, `errfiber.New(opts...)` returns a constructor for the slot and `errfiber.WithMappers(m)` binds a `*Mappers` instead of the one from DI:
+The built-in boundary lives in `pkg/errors/fiber` (package `errfiber`). To bind a `*Mappers` other than the one in DI, build it yourself and replace the slot:
 
 ```go compile=decl
 import (
@@ -106,16 +335,14 @@ func newHTTPServer(mappers *apperrors.Mappers) *fiberserver.Module {
 
 ## gRPC rendering
 
-The gRPC server module's default boundary converts a returned error into a `*status.Status` with `errdetails` attached:
+The gRPC server module answers with a status whose code and message are the error's, plus `errdetails`:
 
-- an `*AppError` renders with its mapped gRPC code and message, plus an `errdetails.ErrorInfo` (`Reason` = the string code, `Metadata` = `Meta`). When the error has field violations, an `errdetails.BadRequest` is attached as well;
-- an error that already is a gRPC status (`status.Error`, a limiter's `ResourceExhausted`) is returned unchanged. A status wrapped in an oops error is the failure of a downstream call, not this service's answer, and is classified like any other oops error;
-- a context deadline becomes `DeadlineExceeded` and a cancellation `Canceled`;
-- anything else goes through the mappers, then becomes `INTERNAL`.
+- an `ErrorInfo` with the reason (the code when no reason is set), the domain and the metadata;
+- a `BadRequest` with one field violation per `WithField`, when there are any.
 
-As with HTTP, an `INTERNAL` error renders the opaque message `"internal error"`. The boundary logs each failed call once with the full error, at `ERROR` for server-class codes and `WARN` otherwise.
+A gRPC status that passes through is sent as it is, without an `ErrorInfo`.
 
-`errgrpc.New(opts...)` returns the constructor for the slot, with `errgrpc.WithMappers(m)` to bind a `*Mappers`:
+The built-in boundary lives in `pkg/errors/grpc` (package `errgrpc`), with the same `WithMappers` option:
 
 ```go compile=decl
 import (
@@ -135,4 +362,4 @@ func newGRPCServer(mappers *apperrors.Mappers) *grpcserver.Module {
 
 ## Connect rendering
 
-The connect module's boundary renders the same `AppError` as a Connect error with the same `errdetails`, and passes a `*connect.Error` through with its own code and message. See [Connect: error boundary](/lakta/modules/connect/#error-boundary).
+The connect module's boundary renders the same `AppError` as a Connect error with the same `errdetails`, and passes a bare `*connect.Error` through. See [Connect: error boundary](/lakta/modules/connect/#error-boundary).

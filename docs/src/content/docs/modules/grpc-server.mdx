@@ -55,6 +55,8 @@ func (s *MyServer) GetThing(ctx context.Context, req *v1.GetThingRequest) (*v1.G
 
 Embed `Unimplemented*Server` to satisfy the interface for any methods you haven't implemented yet.
 
+The handler returns the driver's error as it is: the caller is told `INTERNAL` and the error goes to the log. To answer `NOT_FOUND` for a missing row, translate `sql.ErrNoRows` once with a [mapper](/lakta/modules/errors/#mapping-foreign-errors) instead of in every handler.
+
 `WithService` accepts either:
 
 - a constructor function. Its parameters are resolved from DI and its first result is the implementation; it may also return an `error`. The parameter types become required dependencies of the module, so a missing one fails startup before any module initializes. A result that does not implement the service interface fails `Init` with an error naming the constructor.
@@ -83,12 +85,24 @@ Built-in defaults:
 | `SlotTelemetry` | the otelgrpc server stats handler |
 | `SlotRequestID` | takes the request ID from the `x-request-id` metadata when it is a UUID or ULID, otherwise generates a ULID |
 | `SlotAccessLog` | one log line per finished call with `procedure`, `code` and `duration_ms`, through the context logger |
-| `SlotErrorBoundary` | `errgrpc`: renders errors from further in as a gRPC status with `errdetails` ([errors](/lakta/modules/errors/#grpc-rendering)) |
-| `SlotRecovery` | turns a panic into an opaque `INTERNAL` error and logs the panic value |
+| `SlotErrorBoundary` | `errgrpc`: renders errors from further in as a gRPC status with `errdetails` (see [Errors](#errors)) |
+| `SlotRecovery` | turns a panic into an error carrying the panic value and stack, which the boundary renders as `INTERNAL` |
 | `SlotDeadline` | applies `default_deadline` and `max_deadline` to unary calls; both are off by default |
 | `SlotValidate` | `valgrpc`: protovalidate over request messages ([validation](/lakta/modules/validation/#grpc)) |
 
 The request context is joined with the runtime context before the first slot, so every interceptor can log and resolve DI from it. The module also recovers a panic that escapes `SlotRecovery` (one raised in an outer slot, or after the slot was emptied) and answers with an error status, so a panic never takes the process down.
+
+### Errors
+
+The boundary in `SlotErrorBoundary` follows the rules every transport shares, listed under [How errors are rendered](/lakta/core-concepts/pipeline/#how-errors-are-rendered), and writes the answer as a gRPC status: the code and message of the answer, an `errdetails.ErrorInfo` with its reason (the code when none was set), domain and metadata, and an `errdetails.BadRequest` when it has field violations. An `INTERNAL` answer has the message `internal error` and an `ErrorInfo` with the reason `INTERNAL` only.
+
+What is specific to gRPC:
+
+- **A gRPC status is the native error.** Returned as it is (`status.Error(...)`, a third-party interceptor's rejection) it reaches the client unchanged: its own details are kept and no `ErrorInfo` is added. Wrapped by anything, `fmt.Errorf` with `%w` included, it is `INTERNAL`, so neither a downstream status nor the wrap text reaches the client.
+- **Cancellation is `Canceled`.** A handler that returns `context.Canceled` after the client went away is answered `CANCELED` like any other code, `ErrorInfo` included, and logged at warn level.
+- **A panic is `INTERNAL` whatever its value.** `panic(apperrors.NotFound("x"))` is a crash, not a `NotFound`.
+
+Each failed call is logged once, as `grpc call failed`, with `procedure` (the full method), `code` (the status code as the access log spells it, such as `not_found`), `error_code` (the code of the answer, such as `NOT_FOUND`), the request ID and the returned error under `error`, which includes the cause the response does not carry. The level is error when the answer maps to an HTTP status of 500 or above (`INTERNAL`, `UNAVAILABLE`, `DEADLINE_EXCEEDED`, `UNIMPLEMENTED`) and warn otherwise. A panic is logged by this line, with its stack, and by no other.
 
 ### Request ID
 

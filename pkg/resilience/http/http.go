@@ -52,7 +52,8 @@ func WithRegistry(reg *policy.Registry) Option {
 // When the policy gives up on a failed response, the caller gets that last
 // response, as it would without the policy. A rejection by the policy itself
 // (an open circuit breaker, an exceeded rate limit or timeout) reaches the
-// caller as the policy's own error.
+// caller as the AppError policy.Rejection gives it, inside the *url.Error
+// that http.Client returns; a transport failure is returned as it is.
 func NewClient(policyName string, opts ...Option) any {
 	var o options
 	for _, opt := range opts {
@@ -135,7 +136,11 @@ func (rt *roundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
 
 	discard(last)
 
-	return nil, err //nolint:wrapcheck // the policy's sentinel errors are the caller's to match
+	if rejected, ok := policy.Rejection(err); ok {
+		return nil, rejected
+	}
+
+	return nil, err //nolint:wrapcheck // the transport's error is the caller's to match
 }
 
 // replayableBody returns a function yielding the request body from its start,

@@ -3,6 +3,11 @@
 //
 //	fiberserver.WithSlot(fiberserver.SlotAuth, authfiber.New(authfiber.WithPublic(isPublic)))
 //
+// Middleware is the same check as a plain fiber.Handler, for one route or
+// group, or for a fiber.App that is not a lakta module:
+//
+//	admin := app.Group("/admin", authfiber.Middleware(reg))
+//
 // Every failure returns an AppError that the module's error boundary renders
 // as an opaque RFC 9457 problem+json 401/403. RequireScope and its siblings
 // are per-route guards for the authenticated principal.
@@ -14,7 +19,7 @@ import (
 	"sync/atomic"
 
 	"github.com/Vilsol/lakta/pkg/auth/verifier"
-	errpkg "github.com/Vilsol/lakta/pkg/errors"
+	apperrors "github.com/Vilsol/lakta/pkg/errors"
 	"github.com/gofiber/fiber/v3"
 )
 
@@ -37,7 +42,8 @@ type options struct {
 // Option configures the middleware.
 type Option func(*options)
 
-// WithRegistry uses reg instead of the *verifier.Registry from DI.
+// WithRegistry uses reg instead of the *verifier.Registry from DI. It is for
+// New: Middleware is given its registry directly.
 func WithRegistry(reg *verifier.Registry) Option {
 	return func(o *options) { o.registry = reg }
 }
@@ -58,12 +64,10 @@ func WithOptional() Option {
 	return func(o *options) { o.optional = true }
 }
 
-// New returns a constructor for fiberserver.WithSlot(fiberserver.SlotAuth, ...).
-// The middleware it builds extracts the bearer token, verifies it and stashes
-// the *verifier.Principal in the request context; a missing or invalid token
-// is an opaque 401. Its *verifier.Registry parameter makes the fiber module
-// depend on the verifier, wherever the two are listed; with WithRegistry the
-// constructor takes no parameters.
+// New returns a constructor for fiberserver.WithSlot(fiberserver.SlotAuth, ...)
+// of the middleware Middleware builds. Its *verifier.Registry parameter makes
+// the fiber module depend on the verifier, wherever the two are listed; with
+// WithRegistry the constructor takes no parameters.
 func New(opts ...Option) any {
 	var o options
 	for _, opt := range opts {
@@ -71,14 +75,25 @@ func New(opts ...Option) any {
 	}
 
 	if o.registry != nil {
-		return func() fiber.Handler { return o.middleware(o.registry) }
+		return func() fiber.Handler { return Middleware(o.registry, opts...) }
 	}
 
-	//nolint:gocritic // not o.middleware: dependency errors name the constructor after its function, and the closure is named after New
-	return func(reg *verifier.Registry) fiber.Handler { return o.middleware(reg) }
+	return func(reg *verifier.Registry) fiber.Handler { return Middleware(reg, opts...) }
 }
 
-func (o options) middleware(reg *verifier.Registry) fiber.Handler {
+// Middleware extracts the bearer token, verifies it against reg and stashes
+// the *verifier.Principal in the request context; a missing or invalid token
+// is an opaque 401. It takes the options New takes.
+//
+// It is the plain form of New, for a router that authenticates one route or
+// group. The fiber server module's error boundary renders the AppError it
+// returns; a fiber.App built by hand needs errfiber.ErrorHandler for that.
+func Middleware(reg *verifier.Registry, opts ...Option) fiber.Handler {
+	var o options
+	for _, opt := range opts {
+		opt(&o)
+	}
+
 	routes := &publicRoutes{public: o.public}
 
 	return func(c fiber.Ctx) error {
@@ -87,7 +102,7 @@ func (o options) middleware(reg *verifier.Registry) fiber.Handler {
 			if o.optional || routes.match(c) {
 				return c.Next()
 			}
-			return errpkg.Unauthenticated(unauthenticatedMessage)
+			return verifier.Reject(verifier.ReasonMissing, nil)
 		}
 
 		p, err := reg.Verify(c.Context(), token)
@@ -167,7 +182,7 @@ func (r *publicRoutes) build(app *fiber.App) *routeTable {
 }
 
 // RequireScope guards a route: 403 when the ctx Principal lacks scope, 401 when
-// there is no Principal. It relies on the auth slot (New) having run first.
+// there is no Principal. It relies on New or Middleware having run first.
 func RequireScope(scope string) fiber.Handler {
 	return requirePrincipal(func(p *verifier.Principal) bool { return p.HasScope(scope) })
 }
@@ -202,10 +217,10 @@ func requirePrincipal(check func(*verifier.Principal) bool) fiber.Handler {
 	return func(c fiber.Ctx) error {
 		p, ok := verifier.PrincipalFrom(c.Context())
 		if !ok {
-			return errpkg.Unauthenticated(unauthenticatedMessage)
+			return apperrors.Unauthenticated(unauthenticatedMessage)
 		}
 		if !check(p) {
-			return errpkg.PermissionDenied(forbiddenMessage)
+			return apperrors.PermissionDenied(forbiddenMessage)
 		}
 		return c.Next()
 	}

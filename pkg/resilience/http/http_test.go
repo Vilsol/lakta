@@ -12,13 +12,16 @@ import (
 
 	"github.com/MarvinJWendt/testza"
 	"github.com/Vilsol/lakta/pkg/config"
+	apperrors "github.com/Vilsol/lakta/pkg/errors"
 	httpclient "github.com/Vilsol/lakta/pkg/http/client"
 	"github.com/Vilsol/lakta/pkg/lakta"
 	reshttp "github.com/Vilsol/lakta/pkg/resilience/http"
 	"github.com/Vilsol/lakta/pkg/resilience/policy"
 	"github.com/Vilsol/lakta/pkg/testkit"
 	"github.com/failsafe-go/failsafe-go/circuitbreaker"
+	"github.com/failsafe-go/failsafe-go/ratelimiter"
 	"github.com/failsafe-go/failsafe-go/retrypolicy"
+	"github.com/failsafe-go/failsafe-go/timeout"
 )
 
 const (
@@ -203,7 +206,49 @@ func TestNewClient_OpenCircuitBreakerRejectsWithoutCalling(t *testing.T) {
 
 	_, err = client.Do(req) //nolint:bodyclose // the call is rejected
 	testza.AssertTrue(t, errors.Is(err, circuitbreaker.ErrOpen))
+	testza.AssertEqual(t, apperrors.CodeUnavailable, apperrors.CodeOf(err))
 	testza.AssertEqual(t, 1, len(up.received()))
+}
+
+func TestNewClient_PolicyRejectionIsAnAppError(t *testing.T) {
+	t.Parallel()
+
+	tests := map[string]struct {
+		policy   map[string]any
+		sentinel error
+		code     apperrors.Code
+	}{
+		"rate limit": {map[string]any{"rate_limit": map[string]any{"max": 1, "period": "1m"}}, ratelimiter.ErrExceeded, apperrors.CodeResourceExhausted},
+		"timed out":  {map[string]any{"timeout": "20ms"}, timeout.ErrExceeded, apperrors.CodeDeadlineExceeded},
+	}
+
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			// The first request is answered at once, the second only when its caller gives up.
+			up := newUpstream(t, func(attempt int, _ http.ResponseWriter, r *http.Request) {
+				if attempt > 1 {
+					<-r.Context().Done()
+				}
+			})
+			client := start(t, nil, map[string]any{policyName: tt.policy})
+
+			status, _ := do(t, client, http.MethodGet, up.URL, nil)
+			testza.AssertEqual(t, http.StatusOK, status)
+
+			req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, up.URL, nil)
+			testza.AssertNil(t, err)
+
+			_, err = client.Do(req) //nolint:bodyclose // the call is rejected
+
+			var appErr *apperrors.AppError
+			testza.AssertTrue(t, errors.As(err, &appErr))
+			testza.AssertEqual(t, tt.code, appErr.Code)
+			testza.AssertEqual(t, tt.code, apperrors.CodeOf(err))
+			testza.AssertErrorIs(t, err, tt.sentinel)
+		})
+	}
 }
 
 func TestNewClient_PolicyTimeoutLeavesTheBodyReadable(t *testing.T) {

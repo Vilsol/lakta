@@ -80,12 +80,14 @@ func (h *handlers) listItems(c fiber.Ctx) error {
         Offset: uint64(fiber.Query[int](c, "offset", 0)),
     })
     if err != nil {
-        return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+        return err
     }
 
     return c.JSON(fiber.Map{"items": resp.GetItems()})
 }
 ```
+
+A handler returns its error and the [error boundary](#errors) renders and logs it.
 
 `c.Context()` is the request context extended with the runtime context: it keeps the values set by earlier middleware and the request's cancellation, and adds the logger and DI. Pass it to downstream calls and to `slox`. `lakta.Invoke[T](c.Context())` works for ad-hoc lookups, but a missing type is then only found when the route is hit.
 
@@ -110,8 +112,8 @@ Built-in defaults:
 | `SlotTelemetry` | otelfiber (`github.com/gofiber/contrib/v3/otel`) tracing and metrics middleware |
 | `SlotRequestID` | the `X-Request-Id` header: a UUID or ULID sent by the client is kept, anything else is replaced by a new ULID |
 | `SlotAccessLog` | one info log line per finished request, with `procedure`, `code` and `duration_ms` |
-| `SlotErrorBoundary` | the problem+json error handler ([errors](/lakta/modules/errors/#http-rendering)) |
-| `SlotRecovery` | fiber's `recover` middleware with stack traces; the panic becomes an error for the error handler |
+| `SlotErrorBoundary` | the problem+json error handler (see [Errors](#errors)) |
+| `SlotRecovery` | turns a panic into an error carrying the panic value and stack, which the error handler renders as `INTERNAL` |
 | `SlotDeadline` | the `default_deadline` setting as a deadline on the request context; empty when it is zero, the default |
 | `SlotValidate` | the struct validator `c.Bind()` invokes ([validation](/lakta/modules/validation/#fiber)) |
 
@@ -119,7 +121,7 @@ The request ID is in the request context and on the context logger as `request_i
 
 In the access log, `procedure` is the method and the route pattern as registered (`GET /users/:id`), or the path when no route matches it, and `code` is the HTTP status sent, including one the error handler rendered. Requests to the module's own `health_path` route are not logged.
 
-`default_deadline` bounds handlers that watch `c.Context()`: one that returns the context's error after the deadline passed is answered 504 (`DEADLINE_EXCEEDED`) by the error handler. A handler that ignores its context runs on. HTTP clients send no deadline of their own, so there is no `max_deadline` key, and the health route is exempt.
+`default_deadline` bounds handlers that watch `c.Context()`: one that returns the context's error after the deadline passed is answered 504 (`DEADLINE_EXCEEDED`) by the error handler. A handler that ignores its context runs on. A handler that returns the context's error because the client went away is answered 499 (`CANCELED`). HTTP clients send no deadline of their own, so there is no `max_deadline` key, and the health route is exempt.
 
 ```yaml
 modules:
@@ -131,12 +133,40 @@ modules:
 
 A slot entry is a `fiber.Handler` or a constructor returning one. Two slots also hold something that is not middleware:
 
-- `SlotErrorBoundary` holds the app's `fiber.ErrorHandler`. It renders an error after it has left the whole pipeline, so middleware in any slot sees the error `c.Next()` returns, not the rendered response. Whichever handler is in the slot, the module logs each failed request as `http request failed` with `procedure`, `code`, the request ID and the error: at error level for a 5xx, whose response does not carry the cause, and at warn level otherwise.
+- `SlotErrorBoundary` holds the app's `fiber.ErrorHandler`. It renders an error after it has left the whole pipeline, so middleware in any slot sees the error `c.Next()` returns, not the rendered response. Whichever handler is in the slot, the module logs each failed request once (see [Errors](#errors)).
 - `SlotValidate` holds the `fiber.StructValidator` behind `c.Bind()`.
 
-Fiber takes one of each, so set them with `ReplaceSlot`, or with the shorthands `WithErrorHandler(h)` and `WithStructValidator(v)`, which are `ReplaceSlot(SlotErrorBoundary, h)` and `ReplaceSlot(SlotValidate, v)` for a ready value. A second error handler or struct validator added with `WithSlot` fails `Init`. `ReplaceSlot` with no values leaves fiber's own behaviour: its default error handler (or the one in `WithDefaults`), and no validation on `c.Bind()`. Middleware given to either slot runs at that position like in any other.
+Fiber takes one of each, so set them with `ReplaceSlot`, or with the shorthands `WithErrorHandler(h)` and `WithStructValidator(v)`, which are `ReplaceSlot(SlotErrorBoundary, h)` and `ReplaceSlot(SlotValidate, v)` for a ready value. A second error handler or struct validator added with `WithSlot` fails `Init`. `ReplaceSlot` with no values leaves fiber's own behaviour: its default error handler and no validation on `c.Bind()`, or the ones in [`WithDefaults`](#settings-in-code). Middleware given to either slot runs at that position like in any other.
 
 The module also recovers a panic that escapes `SlotRecovery`, for example one raised in an outer slot or after the slot was emptied. It logs the panic with its stack and answers 500, so a panic never takes the process down.
+
+### Errors
+
+The error handler in `SlotErrorBoundary` follows the rules every transport shares, listed under [How errors are rendered](/lakta/core-concepts/pipeline/#how-errors-are-rendered), and writes the answer as `application/problem+json` (RFC 9457):
+
+```json
+{
+  "type": "urn:lakta:error:NOT_FOUND",
+  "title": "Not Found",
+  "status": 404,
+  "detail": "note 7 not found",
+  "code": "NOT_FOUND",
+  "reason": "NOTE_NOT_FOUND",
+  "domain": "notes",
+  "metadata": { "note_id": "7" }
+}
+```
+
+`reason`, `domain` and `metadata` are extension members, present when the `AppError` sets them; `reason` is left out when it only repeats `code`. Field violations are listed in `invalid_params` as `name` and `reason` pairs. An `INTERNAL` answer has none of them and the detail `internal error`.
+
+What is specific to fiber:
+
+- **A `*fiber.Error` is the native error.** Returned as it is (`fiber.NewError(...)`, `fiber.ErrNotFound`, the router's own 404 and 405, a third-party middleware's rejection) it keeps its status and message, and `code` is derived from the status. Wrapped by anything it is `INTERNAL`.
+- **A request that does not parse is the client's fault.** The `*fiber.BindError` that `c.Bind()` returns for a malformed body or a value of the wrong type is answered 400 `INVALID_ARGUMENT` with the detail `malformed request body` (or `query`, `header`, `uri`, `cookie`); the parser's own text is logged, not sent. A failed `validate:` tag is a `VALIDATION` error from the [struct validator](/lakta/modules/validation/#fiber). A handler returns either one as it is.
+- **Cancellation is 499.** A handler that returns `context.Canceled` after the client went away is answered `CANCELED` with status 499, logged at warn level.
+- **A panic is `INTERNAL` whatever its value.** `panic(apperrors.NotFound("x"))` is a crash, not a 404.
+
+Each failed request is logged once, as `http request failed`, with `procedure`, `code` (the HTTP status sent), `error_code` (the code of the answer, such as `NOT_FOUND`), the request ID and the returned error under `error`, which includes the cause the response does not carry. The level is error for a status of 500 or above and warn otherwise. With an error handler of your own in the slot the line is still written, and `error_code` is then derived from the status it sent.
 
 ## Multi-instance
 
@@ -212,7 +242,7 @@ fiberserver.NewModule(
 - A function or interface (`JSONEncoder`) can only be set here.
 - A plain setting without a key of the module's own (`ServerHeader`) is used as given unless the `native` block sets it.
 - A setting that is also a config key (`ReadTimeout`) becomes that key's code default, so configuration can still override it. A zero value in the literal means "not set" and leaves the module's default in place.
-- The error handler and struct validator come from the `SlotErrorBoundary` and `SlotValidate` [slots](#request-pipeline), which win over `WithDefaults` unless the slot is emptied.
+- The error handler and struct validator belong to the `SlotErrorBoundary` and `SlotValidate` [slots](#request-pipeline): set them with `WithErrorHandler` and `WithStructValidator`. `Init` fails when `WithDefaults` carries an `ErrorHandler` or a `StructValidator` while that slot still holds one, because the slot would replace it; it is accepted only once the slot was emptied with `ReplaceSlot`.
 
 Validation rejects what Fiber would silently replace or ignore: `host` must be an IP address, `body_limit`, `read_buffer_size` and `write_buffer_size` must be positive, and every `trust_proxy_config.proxies` entry must be an IP address or CIDR range. A timeout of `0` means no limit (for `idle_timeout`, the read timeout is used).
 

@@ -5,7 +5,7 @@ description: Built-in struct and message validation for fiber, gRPC and Connect 
 
 Request validation is on by default on every server transport. Each server module seeds its `SlotValidate` [slot](/lakta/core-concepts/pipeline/): struct-tag validation behind `c.Bind()` on fiber, protovalidate over request messages on gRPC and Connect. There is nothing to wire; this page covers what the built-ins do and how to replace or disable them.
 
-All three fail as an `*errors.AppError{Code: VALIDATION}` carrying one field violation per failed field, so the error boundary produces the same violation shape on every transport: `application/problem+json` with `invalid_params` on fiber, `InvalidArgument` with `errdetails.BadRequest` on gRPC and Connect.
+All three fail as an [`*apperrors.AppError`](/lakta/modules/errors/) with the code `VALIDATION`, carrying one field violation per failed field, so the error boundary produces the same violation shape on every transport: `application/problem+json` with `invalid_params` on fiber, `InvalidArgument` with `errdetails.BadRequest` on gRPC and Connect.
 
 | | Fiber | gRPC | Connect |
 |---|---|---|---|

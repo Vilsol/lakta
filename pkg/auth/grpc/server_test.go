@@ -40,6 +40,15 @@ func (subjectHealthServer) Watch(_ *healthpb.HealthCheckRequest, stream healthpb
 	return stream.Send(&healthpb.HealthCheckResponse{Status: healthpb.HealthCheckResponse_SERVING}) //nolint:wrapcheck // test double
 }
 
+func verifierSettings() map[string]any {
+	return map[string]any{
+		"modules": map[string]any{"auth": map[string]any{"verifier": map[string]any{"default": map[string]any{
+			"static_key":  map[string]any{"secret": testSecret, "profiles": []string{"test"}},
+			"scope_claim": "scope",
+		}}}},
+	}
+}
+
 func TestWithSlot_VerifierListedAfterTheServer(t *testing.T) {
 	t.Parallel()
 
@@ -53,12 +62,7 @@ func TestWithSlot_VerifierListedAfterTheServer(t *testing.T) {
 		grpcserver.WithRequiredSlots(grpcserver.SlotAuth),
 	)
 
-	testkit.NewSlice(t, server, verifier.NewModule()).WithConfig(map[string]any{
-		"modules": map[string]any{"auth": map[string]any{"verifier": map[string]any{"default": map[string]any{
-			"static_key":  map[string]any{"secret": testSecret, "profiles": []string{"test"}},
-			"scope_claim": "scope",
-		}}}},
-	}).Start()
+	testkit.NewSlice(t, server, verifier.NewModule()).WithConfig(verifierSettings()).Start()
 
 	conn, err := grpc.NewClient(testkit.WaitForAddr(t, server).String(), grpc.WithTransportCredentials(insecure.NewCredentials()))
 	testza.AssertNil(t, err)

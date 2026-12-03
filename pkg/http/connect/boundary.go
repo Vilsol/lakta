@@ -4,6 +4,7 @@ import (
 	"context"
 	stderrors "errors"
 	"log/slog"
+	"net/http"
 
 	"connectrpc.com/connect"
 	apperrors "github.com/Vilsol/lakta/pkg/errors"
@@ -12,21 +13,23 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
+	grpccodes "google.golang.org/grpc/codes"
 )
 
 // errorBoundaryInterceptor is the single place a failed call is rendered,
 // logged and recorded. Everything inner (recovery, limits, deadline, auth,
-// authz, validation, handler) returns plain errors; the boundary maps them to
-// the wire as AppErrors so no oops context, stack or cause leaks.
+// authz, validation, handler) returns plain errors; the boundary decides what
+// the caller is told, so no oops context, stack or cause leaks.
 type errorBoundaryInterceptor struct {
 	mappers *apperrors.Mappers
 }
 
 // NewErrorBoundary is the built-in of SlotErrorBoundary with the mappers of
-// your choice instead of the *apperrors.Mappers from DI; nil means none. A
-// *connect.Error passes through with its own code and message, an AppError is
-// rendered with its code, reason and field violations, and any other error is
-// offered to the mappers before it becomes an opaque INTERNAL.
+// your choice instead of the *apperrors.Mappers from DI; nil means none. The
+// rules are those of every lakta transport, first match wins: an AppError
+// anywhere in the chain is the answer; a *connect.Error that is the returned
+// error itself passes through unchanged; anything else is offered to the
+// mappers and then to apperrors.FromError, which ends in an opaque INTERNAL.
 //
 //	connect.ReplaceSlot(connect.SlotErrorBoundary, connect.NewErrorBoundary(mappers))
 func NewErrorBoundary(mappers *apperrors.Mappers) connect.Interceptor { //nolint:ireturn // connect.Interceptor is the library's composition unit
@@ -57,51 +60,36 @@ func (b errorBoundaryInterceptor) WrapStreamingHandler(next connect.StreamingHan
 }
 
 func (b errorBoundaryInterceptor) render(ctx context.Context, procedure string, err error) error {
-	app := b.classify(err)
-	if app == nil {
-		// A *connect.Error from a handler or an inner slot is already wire-shaped: pass it through.
-		var cerr *connect.Error
-		stderrors.As(err, &cerr)
-		logFailure(ctx, procedure, err, cerr.Code().String(), "", serverClass(cerr.Code()))
-		return err
-	}
-
-	logFailure(ctx, procedure, err, app.ReasonOrCode(), app.Domain, app.HTTP >= 500) //nolint:mnd // 5xx boundary
-	recordSpan(ctx, err, app)
-
-	return toConnectError(app)
-}
-
-// classify maps err to an AppError, or returns nil for a bare *connect.Error
-// that carries no oops/AppError underneath.
-func (b errorBoundaryInterceptor) classify(err error) *apperrors.AppError {
-	switch {
-	case stderrors.Is(err, context.DeadlineExceeded):
-		return apperrors.New(apperrors.CodeDeadlineExceeded, "deadline exceeded").WithCause(err)
-	case stderrors.Is(err, context.Canceled):
-		return apperrors.New(apperrors.CodeAborted, "canceled").WithCause(err)
-	}
-
 	var appErr *apperrors.AppError
-	if _, isOops := oops.AsOops(err); !isOops && !stderrors.As(err, &appErr) {
-		var cerr *connect.Error
-		if stderrors.As(err, &cerr) {
-			return nil
+	if !stderrors.As(err, &appErr) {
+		// Only the returned error itself: a *connect.Error under a wrap came
+		// from a call this service made and is not its answer.
+		if native, ok := err.(*connect.Error); ok { //nolint:errorlint // a wrapped *connect.Error must not match
+			logFailure(ctx, procedure, err, native.Code(), apperrors.New(apperrors.CodeFromGRPC(grpccodes.Code(native.Code())), ""))
+			return err
 		}
+
+		appErr = b.mappers.FromError(err)
 	}
 
-	return b.mappers.FromError(err)
+	wire := appErr.Wire()
+	logFailure(ctx, procedure, err, connect.Code(wire.GRPC), wire)
+	recordSpan(ctx, err, appErr)
+
+	return toConnectError(wire)
 }
 
-func logFailure(ctx context.Context, procedure string, err error, code, domain string, server bool) {
+// logFailure writes the one line a failed call gets, with the cause the
+// response does not carry. answer is what the caller is told.
+func logFailure(ctx context.Context, procedure string, err error, code connect.Code, answer *apperrors.AppError) {
 	level := slog.LevelWarn
-	if server {
+	if answer.HTTP >= http.StatusInternalServerError {
 		level = slog.LevelError
 	}
 	slox.Log(ctx, level, "connect call failed",
 		slog.String("procedure", procedure),
-		slog.String("error_code", code),
-		slog.String("error_domain", domain),
+		slog.String("code", code.String()),
+		slog.String("error_code", string(answer.Code)),
 		slog.Any("error", err))
 }
 
@@ -120,17 +108,7 @@ func recordSpan(ctx context.Context, err error, app *apperrors.AppError) {
 	}
 	span.RecordError(err, trace.WithAttributes(attrs...))
 
-	if app.HTTP >= 500 { //nolint:mnd // 5xx boundary
+	if app.HTTP >= http.StatusInternalServerError {
 		span.SetStatus(codes.Error, app.ReasonOrCode())
-	}
-}
-
-func serverClass(code connect.Code) bool {
-	switch code {
-	case connect.CodeUnknown, connect.CodeInternal, connect.CodeUnavailable, connect.CodeDataLoss,
-		connect.CodeDeadlineExceeded, connect.CodeUnimplemented:
-		return true
-	default:
-		return false
 	}
 }

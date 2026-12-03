@@ -16,8 +16,6 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-const internalMessage = "internal error"
-
 // handlerInterceptor adapts a pair of server-side wrappers to connect.Interceptor;
 // client streams pass through untouched (server chain only).
 type handlerInterceptor struct {
@@ -79,14 +77,19 @@ type recoveryInterceptor struct{}
 
 func (recoveryInterceptor) WrapUnary(next connect.UnaryFunc) connect.UnaryFunc {
 	return func(ctx context.Context, req connect.AnyRequest) (connect.AnyResponse, error) {
-		var (
-			resp connect.AnyResponse
-			err  error
-		)
-		if perr := oops.Recoverf(func() { resp, err = next(ctx, req) }, "panic in connect handler"); perr != nil {
-			return nil, perr //nolint:wrapcheck // already an oops error carrying the panic stack
+		var resp connect.AnyResponse
+
+		err := recovered(func() error {
+			var err error
+			resp, err = next(ctx, req)
+
+			return err
+		})
+		if err != nil {
+			return nil, err
 		}
-		return resp, err
+
+		return resp, nil
 	}
 }
 
@@ -96,12 +99,21 @@ func (recoveryInterceptor) WrapStreamingClient(next connect.StreamingClientFunc)
 
 func (recoveryInterceptor) WrapStreamingHandler(next connect.StreamingHandlerFunc) connect.StreamingHandlerFunc {
 	return func(ctx context.Context, conn connect.StreamingHandlerConn) error {
-		var err error
-		if perr := oops.Recoverf(func() { err = next(ctx, conn) }, "panic in connect handler"); perr != nil {
-			return perr //nolint:wrapcheck // already an oops error carrying the panic stack
-		}
-		return err
+		return recovered(func() error { return next(ctx, conn) })
 	}
+}
+
+// recovered runs call and returns a panic in it as an error. The panic value
+// is formatted, not wrapped: a panic with an AppError is still a crash, and
+// must not be answered as that AppError.
+func recovered(call func() error) (err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			err = oops.Errorf("panic in connect handler: %v", p)
+		}
+	}()
+
+	return call()
 }
 
 // NewValidation is the built-in of SlotValidate with the validator of your
@@ -187,17 +199,12 @@ func reason(v *protovalidate.Violation) string {
 	return v.Proto.GetMessage()
 }
 
-// toConnectError renders an *AppError as a connect.Error: connect.Code cast from
-// AppError.GRPC (shared canonical numbering), errdetails.ErrorInfo{Reason,
-// Domain, Metadata} always, and errdetails.BadRequest when Fields is non-empty.
-// INTERNAL renders the opaque message.
+// toConnectError renders what AppError.Wire returned as a connect.Error:
+// connect.Code cast from AppError.GRPC (shared canonical numbering),
+// errdetails.ErrorInfo{Reason, Domain, Metadata} always, and
+// errdetails.BadRequest when Fields is non-empty.
 func toConnectError(e *apperrors.AppError) *connect.Error {
-	message := e.Message
-	if e.Code == apperrors.CodeInternal {
-		message = internalMessage
-	}
-
-	cerr := connect.NewError(connect.Code(e.GRPC), stderrors.New(message))
+	cerr := connect.NewError(connect.Code(e.GRPC), stderrors.New(e.Message))
 
 	if info, err := connect.NewErrorDetail(&errdetails.ErrorInfo{Reason: e.ReasonOrCode(), Domain: e.Domain, Metadata: e.Meta}); err == nil {
 		cerr.AddDetail(info)

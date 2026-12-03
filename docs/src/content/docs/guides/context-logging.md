@@ -24,7 +24,7 @@ func (m *MyModule) handleRequest(ctx context.Context, req *Request) {
     )
 
     if err := m.process(ctx, req); err != nil {
-        slox.Error(ctx, "processing failed", slog.Any("err", err))
+        slox.Error(ctx, "processing failed", slog.Any("error", err))
         return
     }
 
@@ -38,7 +38,7 @@ func (m *MyModule) handleRequest(ctx context.Context, req *Request) {
 slox.Debug(ctx, "cache miss", slog.String("key", key))
 slox.Info(ctx, "server started", slog.String("addr", addr))
 slox.Warn(ctx, "retry attempt", slog.Int("attempt", n))
-slox.Error(ctx, "fatal query", slog.Any("err", err))
+slox.Error(ctx, "fatal query", slog.Any("error", err))
 ```
 
 ## Injecting fields into the context logger

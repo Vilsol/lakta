@@ -7,6 +7,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	errfiber "github.com/Vilsol/lakta/pkg/errors/fiber"
 	"github.com/Vilsol/lakta/pkg/lakta"
 	"github.com/Vilsol/slox"
 	"github.com/gofiber/fiber/v3"
@@ -62,9 +63,9 @@ func newAccessLog() fiber.Handler {
 }
 
 // atBoundary wraps the app's error handler, where a failed request leaves the
-// pipeline. It logs the failure with its cause, which the response of an
-// internal error does not carry, and finishes the access-log line with the
-// status the handler rendered.
+// pipeline. It logs the failure with its cause, which the response does not
+// carry, in the fields of the other transports' failure lines, and finishes
+// the access-log line with the status the handler rendered.
 func atBoundary(render fiber.ErrorHandler) fiber.ErrorHandler {
 	if render == nil {
 		render = fiber.DefaultErrorHandler
@@ -88,6 +89,7 @@ func atBoundary(render fiber.ErrorHandler) fiber.ErrorHandler {
 		slox.Log(c.Context(), level, "http request failed",
 			slog.String("procedure", c.Method()+" "+patterns.of(c)),
 			slog.Int("code", status),
+			slog.String("error_code", string(errfiber.Code(c))),
 			slog.Any("error", err))
 
 		if finish, ok := c.Locals(pendingAccessLog{}).(func()); ok {

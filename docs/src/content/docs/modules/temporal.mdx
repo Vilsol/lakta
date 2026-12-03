@@ -70,9 +70,14 @@ func (a *Activities) UpdateOrderStatus(ctx context.Context, orderID string, stat
         OrderId:   orderID,
         NewStatus: status,
     })
-    return err
+    if apperrors.DownstreamCode(err) == apperrors.CodeNotFound {
+        return apperrors.NotFound("order not found") // permanent: Temporal does not retry it
+    }
+    return err // any other failure of the call is retried
 }
 ```
+
+What an activity returns decides whether Temporal retries it: see [Errors and retries](#errors-and-retries).
 
 The activity context is derived from the runtime context, so `slox` logging and `lakta.Invoke[T](ctx)` work inside activities for ad-hoc lookups.
 
@@ -113,7 +118,7 @@ func (s *WorkflowServer) StartOrderWorkflow(ctx context.Context, req *v1.StartOr
         TaskQueue: taskQueue,
     }, OrderWorkflow, req.GetOrderId())
     if err != nil {
-        return nil, status.Error(codes.Internal, err.Error())
+        return nil, oops.Wrapf(err, "start order workflow") // INTERNAL to the caller, the cause in the log
     }
 
     return &v1.StartOrderWorkflowResponse{}, nil
@@ -145,17 +150,56 @@ temporal.NewModule(
 
 Slots run outer to inner in the order `lakta.Slot` declares, whatever order the options are written in. The error a middleware returns is the one Temporal receives, so return the activity's error unchanged unless you mean to change how it is retried.
 
-The Temporal worker already does part of what the other task-running modules need a slot for, so only one slot is filled by default:
+The Temporal worker already does part of what the other task-running modules need a slot for, so only two slots are filled by default:
 
 | Slot | Default | Why |
 |------|---------|-----|
 | `SlotTelemetry` | empty | Tracing is a native interceptor, outside the pipeline. |
 | `SlotRequestID` | `lakta.TaskRequestID()` | Keeps the request ID that came with the workflow (below), otherwise generates one. |
-| `SlotErrorBoundary` | empty | The worker logs a failed activity itself, through the lakta logger: `Activity error.` with `WorkflowID`, `RunID`, `ActivityType`, `Attempt` and the cause as `Error`. |
+| `SlotErrorBoundary` | Maps an `AppError`'s code to retryable or not ([below](#errors-and-retries)) | It does not log: the worker logs a failed activity itself, through the lakta logger: `Activity error.` with `WorkflowID`, `RunID`, `ActivityType`, `Attempt` and the cause as `Error`. |
 | `SlotRecovery` | empty | The worker recovers an activity panic, logs `Activity panic.` with the stack and reports it as Temporal's `PanicError`, which retry policies can name. |
 | `SlotDeadline` | empty | Activity timeouts (`StartToCloseTimeout` and the others) already bound the run. |
 
 The worker's failure line is not written with the activity's context, so it has no `request_id`. Add `temporal.WithSlot(lakta.SlotErrorBoundary, lakta.TaskFailureLog())` for a line that has it; each failure is then logged twice. Adding `lakta.TaskRecovery()` to `SlotRecovery` turns a panic into an ordinary error before the worker sees it, which loses the `PanicError` type.
+
+### Errors and retries
+
+Temporal retries a failed activity unless the failure says not to. The default of `SlotErrorBoundary` says so for you, from the code of the `AppError` ([errors](/lakta/modules/errors/)) the activity returned:
+
+| The activity returns | Temporal receives | Retried |
+|---|---|---|
+| An `AppError` with a code that the same call would get again: `NOT_FOUND`, `INVALID_ARGUMENT`, `VALIDATION`, `ALREADY_EXISTS`, `PERMISSION_DENIED`, `UNAUTHENTICATED`, `FAILED_PRECONDITION`, `UNIMPLEMENTED` | A non-retryable application error whose type is the code | No |
+| An `AppError` with any other code, such as `UNAVAILABLE` or `INTERNAL` | A retryable application error whose type is the code | Yes, as the retry policy allows |
+| Anything else: a plain or oops error, a `DownstreamError`, an error built with the Temporal SDK | The error, untouched | Yes, unless it is a Temporal error that says otherwise |
+
+- **An `AppError` anywhere in the chain counts**, so `oops.Wrapf(apperrors.NotFound("order not found"), "load order")` is permanent too. The activity's error is the cause of the application error and is written to the workflow history with it.
+- **A downstream failure returned unchanged stays retryable.** The `*apperrors.DownstreamError` of a gRPC or Connect client is the callee's answer, not this activity's, whatever its code. Make it permanent by answering yourself (`apperrors.NotFound(...)`, as in [Activities](#activities)) or by adopting the callee's answer with `apperrors.Forward(err)`.
+- **An application error the activity built itself is left alone**, even when it wraps an `AppError`: `temporal.NewNonRetryableApplicationError` and `temporal.NewApplicationError` already say how they are retried.
+- **The code is the failure type**, in workflow code (`appErr.Type() == "NOT_FOUND"` on the `*temporal.ApplicationError`) and in a retry policy:
+
+```go compile=decl
+import (
+    "time"
+
+    "go.temporal.io/sdk/temporal"
+    "go.temporal.io/sdk/workflow"
+
+    apperrors "github.com/Vilsol/lakta/pkg/errors"
+)
+
+func withOrderActivities(ctx workflow.Context) workflow.Context {
+    return workflow.WithActivityOptions(ctx, workflow.ActivityOptions{
+        StartToCloseTimeout: 10 * time.Second,
+        RetryPolicy: &temporal.RetryPolicy{
+            MaximumAttempts: 5,
+            // RESOURCE_EXHAUSTED is retried by default; this workflow gives up on it at once.
+            NonRetryableErrorTypes: []string{string(apperrors.CodeResourceExhausted)},
+        },
+    })
+}
+```
+
+`temporal.ReplaceSlot(lakta.SlotErrorBoundary)` empties the slot. Temporal then retries every error that is not one of its own non-retryable ones, and names an `AppError` failure `AppError` whatever its code.
 
 ### Workflows are not in the pipeline
 

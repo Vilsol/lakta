@@ -5,6 +5,7 @@ import (
 	"context"
 	stderrors "errors"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
@@ -170,6 +171,44 @@ func TestNew_WithRegistryNeedsNoVerifierModule(t *testing.T) {
 
 	m := connectmod.NewModule(connectmod.WithSlot(connectmod.SlotAuth, authconnect.New(authconnect.WithRegistry(&verifier.Registry{}))))
 	testza.AssertNil(t, lakta.NewRuntime(m).Validate())
+}
+
+// A handler mounted by hand, outside any lakta module: the plain interceptor,
+// and the module's error boundary rendering what it returns.
+func TestInterceptor_OnAPlainHandler(t *testing.T) {
+	t.Parallel()
+
+	jwks := testkit.NewJWKS(t)
+	h := testkit.NewHarness(t)
+	lakta.ProvideValue(h.Ctx(), config.Profile("test"))
+	m := verifier.NewModule(func(c *verifier.Config) {
+		c.Issuers = []verifier.IssuerConfig{{Issuer: jwks.IssuerURL("qms-internal"), Audience: []string{audience}, Algorithms: []string{"RS256"}}}
+	})
+	testza.AssertNoError(t, lakta.InitModule(h.Ctx(), m))
+	t.Cleanup(func() { _ = m.Shutdown(h.Ctx()) })
+	reg := lakta.MustInvoke[*verifier.Registry](h.Ctx())
+
+	opts := connect.WithInterceptors(
+		connectmod.NewErrorBoundary(nil),
+		authconnect.Interceptor(reg, authconnect.WithPublic(func(p string) bool { return p == publicRPC })),
+	)
+	mux := http.NewServeMux()
+	mux.Handle(privateRPC, connect.NewUnaryHandler(privateRPC, whoami, opts))
+	mux.Handle(publicRPC, connect.NewUnaryHandler(publicRPC, whoami, opts))
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+
+	_, err := call(t, srv.URL, privateRPC, "")
+	testza.AssertEqual(t, connect.CodeUnauthenticated, connect.CodeOf(err))
+
+	got, err := call(t, srv.URL, publicRPC, "")
+	testza.AssertNil(t, err)
+	testza.AssertEqual(t, "anonymous", got)
+
+	tok := jwks.Sign(map[string]any{"iss": jwks.IssuerURL("qms-internal"), "aud": audience, "sub": "user-1", "sid": "sess-1"})
+	got, err = call(t, srv.URL, privateRPC, tok)
+	testza.AssertNil(t, err)
+	testza.AssertEqual(t, "user-1|sess-1|"+tok, got)
 }
 
 func TestMissingToken_RejectedAndLogged(t *testing.T) {

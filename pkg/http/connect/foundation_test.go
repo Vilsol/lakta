@@ -56,13 +56,15 @@ func (behaviorServer) Echo(ctx context.Context, req *connect.Request[testv1.Echo
 	switch req.Msg.GetMessage() {
 	case "panic":
 		panic("secret-panic-value")
+	case "panic-apperror":
+		panic(apperrors.NotFound("secret-panic-value"))
 	case "native":
 		return nil, connect.NewError(connect.CodeFailedPrecondition, stderrors.New("not ready yet"))
 	case "foreign":
 		return nil, foreignError{}
 	case "notfound":
-		return nil, oops.In("note").Code("NOTE_NOT_FOUND").Tags(apperrors.ClassNotFound).
-			With("email", "jane@example.com").Public("note not found").Errorf("lookup jane@example.com")
+		return nil, apperrors.NotFound("note not found").WithReason("NOTE_NOT_FOUND").WithDomain("note").
+			WithCause(oops.With("email", "jane@example.com").Errorf("lookup jane@example.com"))
 	case "injector":
 		return connect.NewResponse(&testv1.EchoResponse{Message: strconv.FormatBool(lakta.HasInjector(ctx))}), nil
 	case "reqid":
@@ -136,7 +138,7 @@ func errorInfo(t *testing.T, err error) *errdetails.ErrorInfo {
 	return nil
 }
 
-func TestBoundary_OopsErrorMappedWithoutLeak(t *testing.T) {
+func TestBoundary_AppErrorRenderedWithoutLeak(t *testing.T) {
 	t.Parallel()
 
 	base, logs := startBehavior(t)
@@ -154,16 +156,30 @@ func TestBoundary_OopsErrorMappedWithoutLeak(t *testing.T) {
 	testza.AssertContains(t, logs.String(), "jane@example.com")
 }
 
-func TestBoundary_PanicIsOpaqueInternalAndLoggedAsError(t *testing.T) {
+func TestBoundary_PanicIsOpaqueInternalAndLoggedOnce(t *testing.T) {
 	t.Parallel()
 
-	base, logs := startBehavior(t)
-	_, err := echo(t, base, "panic")
+	// A panic is a crash whatever its value: an AppError in it is not the answer.
+	for _, msg := range []string{"panic", "panic-apperror"} {
+		base, logs := startBehavior(t)
+		_, err := echo(t, base, msg)
 
-	testza.AssertEqual(t, connect.CodeInternal, connect.CodeOf(err))
-	testza.AssertNotContains(t, err.Error(), "secret-panic-value")
-	testza.AssertContains(t, logs.String(), `"level":"ERROR"`)
-	testza.AssertContains(t, logs.String(), "secret-panic-value")
+		testza.AssertEqual(t, connect.CodeInternal, connect.CodeOf(err))
+		testza.AssertEqual(t, "INTERNAL", errorInfo(t, err).GetReason())
+		testza.AssertNotContains(t, err.Error(), "secret-panic-value")
+
+		// The boundary's line is the only one, and it has the value and the stack.
+		mentions := 0
+		for line := range strings.Lines(logs.String()) {
+			if strings.Contains(line, "secret-panic-value") {
+				mentions++
+			}
+		}
+		testza.AssertEqual(t, 1, mentions)
+		testza.AssertContains(t, logs.String(), `"level":"ERROR","msg":"connect call failed"`)
+		testza.AssertContains(t, logs.String(), "panic in connect handler: secret-panic-value")
+		testza.AssertContains(t, logs.String(), "behaviorServer.Echo")
+	}
 }
 
 // rejectAll is a full interceptor (unary + streaming) standing in for an auth slot.
@@ -171,7 +187,7 @@ type rejectAll struct{}
 
 func (rejectAll) WrapUnary(connect.UnaryFunc) connect.UnaryFunc {
 	return func(context.Context, connect.AnyRequest) (connect.AnyResponse, error) {
-		return nil, oops.Code("TOKEN_MISSING").Tags(apperrors.ClassUnauthenticated).Public("unauthenticated").Errorf("no token")
+		return nil, apperrors.Unauthenticated("unauthenticated").WithReason("TOKEN_MISSING").WithCause(stderrors.New("no token"))
 	}
 }
 
@@ -181,7 +197,7 @@ func (rejectAll) WrapStreamingClient(next connect.StreamingClientFunc) connect.S
 
 func (rejectAll) WrapStreamingHandler(connect.StreamingHandlerFunc) connect.StreamingHandlerFunc {
 	return func(context.Context, connect.StreamingHandlerConn) error {
-		return oops.Code("TOKEN_MISSING").Tags(apperrors.ClassUnauthenticated).Public("unauthenticated").Errorf("no token")
+		return apperrors.Unauthenticated("unauthenticated").WithReason("TOKEN_MISSING").WithCause(stderrors.New("no token"))
 	}
 }
 

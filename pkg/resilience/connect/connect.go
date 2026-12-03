@@ -5,6 +5,9 @@
 //	connect.WithSlot(connect.SlotLimits, resconnect.New("api"))
 //	connectclient.WithSlot(lakta.ClientSlotResilience, resconnect.NewClient("upstream"))
 //
+// Interceptor is the server-side check as a plain connect.Interceptor, for one
+// handler's own options or a handler that is not mounted on a lakta module.
+//
 // Retry policies re-run the handler, which is rarely safe server-side; prefer
 // rate_limit, bulkhead, circuit_breaker, and timeout policies in server
 // interceptors and keep retries on the client.
@@ -12,16 +15,10 @@ package resconnect
 
 import (
 	"context"
-	"errors"
 
 	"connectrpc.com/connect"
 	"github.com/Vilsol/lakta/pkg/resilience/policy"
 	"github.com/failsafe-go/failsafe-go"
-	"github.com/failsafe-go/failsafe-go/adaptivelimiter"
-	"github.com/failsafe-go/failsafe-go/bulkhead"
-	"github.com/failsafe-go/failsafe-go/circuitbreaker"
-	"github.com/failsafe-go/failsafe-go/ratelimiter"
-	"github.com/failsafe-go/failsafe-go/timeout"
 	"github.com/samber/oops"
 )
 
@@ -61,8 +58,8 @@ func New(policyName string, opts ...Option) any {
 // its error mapping, so the policy decides on the downstream's own Connect
 // error. Streaming calls are left alone: a stream that has sent messages
 // cannot be replayed. A rejection by the policy itself (an open circuit
-// breaker, an exceeded rate limit or timeout) is returned as the policy's own
-// error, which the client's error mapping turns into UNAVAILABLE.
+// breaker, an exceeded rate limit or timeout) is returned as the AppError
+// policy.Rejection gives it; the call's own failure is returned as it is.
 //
 // Like New, it takes the *policy.Registry from DI unless WithRegistry is given.
 func NewClient(policyName string, opts ...Option) any {
@@ -83,7 +80,7 @@ func NewClient(policyName string, opts ...Option) any {
 					return next(exec.Context(), req)
 				})
 				if err != nil {
-					return nil, err //nolint:wrapcheck // the downstream's or the policy's error, for the client's error mapping
+					return nil, rejected(err)
 				}
 
 				resp, _ := result.(connect.AnyResponse)
@@ -100,12 +97,14 @@ func NewClient(policyName string, opts ...Option) any {
 	return build
 }
 
-// Interceptor runs unary and streaming handlers through the named policy,
-// mapping policy rejections to Connect codes: rate limit to ResourceExhausted,
-// bulkhead/adaptive-limiter overload and an open circuit breaker to
-// Unavailable, timeout to DeadlineExceeded. Other errors pass through
-// untouched. It is the direct form for one handler's own options; use New for
-// the module's limits slot.
+// Interceptor runs unary and streaming handlers through the named policy. A
+// rejection by the policy is returned as the AppError policy.Rejection gives
+// it (rate limit and overload RESOURCE_EXHAUSTED, open circuit breaker
+// UNAVAILABLE, timeout DEADLINE_EXCEEDED); other errors pass through.
+//
+// It is the plain form of New, for one handler's own options. The connect
+// module's error boundary renders the AppError; a handler mounted elsewhere
+// needs the module's NewErrorBoundary outside this interceptor for that.
 func Interceptor(reg *policy.Registry, policyName string) (connect.Interceptor, error) { //nolint:ireturn // a slot holds the interface
 	ex, err := reg.Executor(policyName)
 	if err != nil {
@@ -125,7 +124,7 @@ func (i *interceptor) WrapUnary(next connect.UnaryFunc) connect.UnaryFunc {
 			return next(exec.Context(), req)
 		})
 		if err != nil {
-			return nil, translate(err)
+			return nil, rejected(err)
 		}
 
 		resp, _ := result.(connect.AnyResponse)
@@ -140,26 +139,18 @@ func (i *interceptor) WrapStreamingClient(next connect.StreamingClientFunc) conn
 
 func (i *interceptor) WrapStreamingHandler(next connect.StreamingHandlerFunc) connect.StreamingHandlerFunc {
 	return func(ctx context.Context, conn connect.StreamingHandlerConn) error {
-		return translate(i.executor.WithContext(ctx).RunWithExecution(func(exec failsafe.Execution[any]) error {
+		return rejected(i.executor.WithContext(ctx).RunWithExecution(func(exec failsafe.Execution[any]) error {
 			return next(exec.Context(), conn)
 		}))
 	}
 }
 
-// translate rewrites failsafe policy sentinels to Connect errors, which the
-// connect module's error boundary passes through with their code; nil and
-// every other error are returned as they are.
-func translate(err error) error {
-	switch {
-	case errors.Is(err, ratelimiter.ErrExceeded):
-		return connect.NewError(connect.CodeResourceExhausted, errors.New("rate limit exceeded"))
-	case errors.Is(err, bulkhead.ErrFull), errors.Is(err, adaptivelimiter.ErrExceeded):
-		return connect.NewError(connect.CodeUnavailable, errors.New("overloaded"))
-	case errors.Is(err, circuitbreaker.ErrOpen):
-		return connect.NewError(connect.CodeUnavailable, errors.New("circuit breaker open"))
-	case errors.Is(err, timeout.ErrExceeded):
-		return connect.NewError(connect.CodeDeadlineExceeded, errors.New("request timed out"))
-	default:
-		return err
+// rejected turns a rejection by the policy into its AppError, for the error
+// boundary to render; nil and every other error are returned as they are.
+func rejected(err error) error {
+	if appErr, ok := policy.Rejection(err); ok {
+		return appErr
 	}
+
+	return err
 }

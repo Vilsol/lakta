@@ -12,12 +12,15 @@ import (
 
 	"connectrpc.com/connect"
 	"github.com/MarvinJWendt/testza"
+	apperrors "github.com/Vilsol/lakta/pkg/errors"
 	"github.com/Vilsol/lakta/pkg/lakta"
 	resconnect "github.com/Vilsol/lakta/pkg/resilience/connect"
 	"github.com/Vilsol/lakta/pkg/resilience/policy"
 	"github.com/failsafe-go/failsafe-go"
+	"github.com/failsafe-go/failsafe-go/circuitbreaker"
 	"github.com/failsafe-go/failsafe-go/ratelimiter"
 	"github.com/failsafe-go/failsafe-go/retrypolicy"
+	"github.com/failsafe-go/failsafe-go/timeout"
 	"google.golang.org/protobuf/types/known/wrapperspb"
 )
 
@@ -95,25 +98,50 @@ func TestNewClient_ExhaustedRetriesKeepTheDownstreamError(t *testing.T) {
 	client := connect.NewClient[wrapperspb.StringValue, wrapperspb.StringValue](http.DefaultClient, base+unaryRPC, opt)
 	_, err := client.CallUnary(t.Context(), connect.NewRequest(wrapperspb.String("hi")))
 
-	// What the client's error mapping classifies the failure by.
+	// What the client's error mapping classifies the failure by: the call's
+	// own failure is not a rejection by the policy.
 	testza.AssertEqual(t, connect.CodeUnavailable, connect.CodeOf(err))
 	testza.AssertEqual(t, int32(2), up.calls.Load())
+
+	var appErr *apperrors.AppError
+	testza.AssertFalse(t, stderrors.As(err, &appErr))
 }
 
-func TestNewClient_PolicyRejectionIsThePolicysOwnError(t *testing.T) {
+func TestNewClient_PolicyRejectionIsAnAppError(t *testing.T) {
 	t.Parallel()
 
-	up := &upstream{}
-	base := up.start(t)
-	opt := policyClient(t, ratelimiter.NewBursty[any](1, time.Minute))
+	breaker := circuitbreaker.NewBuilder[any]().WithFailureThreshold(1).Build()
+	breaker.Open()
 
-	client := connect.NewClient[wrapperspb.StringValue, wrapperspb.StringValue](http.DefaultClient, base+unaryRPC, opt)
-	_, err := client.CallUnary(t.Context(), connect.NewRequest(wrapperspb.String("hi")))
-	testza.AssertNil(t, err)
+	spent := ratelimiter.NewBursty[any](1, time.Minute)
+	testza.AssertTrue(t, spent.TryAcquirePermit())
 
-	_, err = client.CallUnary(t.Context(), connect.NewRequest(wrapperspb.String("hi")))
-	testza.AssertTrue(t, stderrors.Is(err, ratelimiter.ErrExceeded))
-	testza.AssertEqual(t, int32(1), up.calls.Load())
+	tests := map[string]struct {
+		policy   failsafe.Policy[any]
+		msg      string
+		sentinel error
+		code     apperrors.Code
+	}{
+		"rate limit":   {spent, "hi", ratelimiter.ErrExceeded, apperrors.CodeResourceExhausted},
+		"open breaker": {breaker, "hi", circuitbreaker.ErrOpen, apperrors.CodeUnavailable},
+		"timeout":      {timeout.New[any](50 * time.Millisecond), "wait", timeout.ErrExceeded, apperrors.CodeDeadlineExceeded},
+	}
+
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			up := &upstream{}
+			client := connect.NewClient[wrapperspb.StringValue, wrapperspb.StringValue](http.DefaultClient, up.start(t)+unaryRPC, policyClient(t, tt.policy))
+			_, err := client.CallUnary(t.Context(), connect.NewRequest(wrapperspb.String(tt.msg)))
+
+			var appErr *apperrors.AppError
+			testza.AssertTrue(t, stderrors.As(err, &appErr))
+			testza.AssertEqual(t, tt.code, appErr.Code)
+			testza.AssertEqual(t, tt.code, apperrors.CodeOf(err))
+			testza.AssertErrorIs(t, err, tt.sentinel)
+		})
+	}
 }
 
 func TestNewClient_StreamsPassThrough(t *testing.T) {

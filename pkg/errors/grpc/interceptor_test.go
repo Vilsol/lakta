@@ -6,7 +6,7 @@ import (
 	"testing"
 
 	"github.com/MarvinJWendt/testza"
-	errpkg "github.com/Vilsol/lakta/pkg/errors"
+	apperrors "github.com/Vilsol/lakta/pkg/errors"
 	errgrpc "github.com/Vilsol/lakta/pkg/errors/grpc"
 	"github.com/Vilsol/lakta/pkg/lakta"
 	"github.com/samber/oops"
@@ -18,10 +18,10 @@ import (
 
 var errDriverNoRows = stderrors.New("driver: no rows")
 
-func noRowsMappers() *errpkg.Mappers {
-	return errpkg.NewMappers(func(err error) (*errpkg.AppError, bool) {
+func noRowsMappers() *apperrors.Mappers {
+	return apperrors.NewMappers(func(err error) (*apperrors.AppError, bool) {
 		if stderrors.Is(err, errDriverNoRows) {
-			return errpkg.NotFound("no such row"), true
+			return apperrors.NotFound("no such row"), true
 		}
 		return nil, false
 	})
@@ -77,7 +77,7 @@ func TestUnaryInterceptorPassesThroughNil(t *testing.T) {
 
 func TestUnaryInterceptorRendersAppError(t *testing.T) {
 	t.Parallel()
-	st := invokeUnary(t, errpkg.NotFound("gone").WithMeta("resource", "user"))
+	st := invokeUnary(t, apperrors.NotFound("gone").WithMeta("resource", "user"))
 
 	testza.AssertEqual(t, codes.NotFound, st.Code())
 	testza.AssertEqual(t, "gone", st.Message())
@@ -92,7 +92,7 @@ func TestUnaryInterceptorRendersAppError(t *testing.T) {
 
 func TestUnaryInterceptorRendersBadRequest(t *testing.T) {
 	t.Parallel()
-	st := invokeUnary(t, errpkg.Validation("invalid").
+	st := invokeUnary(t, apperrors.Validation("invalid").
 		WithField("user.email", "required").
 		WithField("user.age", "min"))
 
@@ -142,24 +142,6 @@ func TestUnaryInterceptorKeepsStatusDetails(t *testing.T) {
 	testza.AssertEqual(t, "LOCKED", findErrorInfo(st).GetReason())
 }
 
-func TestUnaryInterceptorOopsWrappedStatusIsInternal(t *testing.T) {
-	t.Parallel()
-
-	downstream := status.Error(codes.PermissionDenied, "downstream says no")
-	st := invokeUnary(t, oops.Wrapf(downstream, "failed to call downstream"))
-
-	testza.AssertEqual(t, codes.Internal, st.Code())
-	testza.AssertEqual(t, "internal error", st.Message())
-}
-
-func TestUnaryInterceptorContextErrors(t *testing.T) {
-	t.Parallel()
-
-	testza.AssertEqual(t, codes.DeadlineExceeded, invokeUnary(t, context.DeadlineExceeded).Code())
-	testza.AssertEqual(t, codes.DeadlineExceeded, invokeUnary(t, oops.Wrapf(context.DeadlineExceeded, "query")).Code())
-	testza.AssertEqual(t, codes.Canceled, invokeUnary(t, context.Canceled).Code())
-}
-
 func TestUnaryInterceptorUsesMappers(t *testing.T) {
 	t.Parallel()
 
@@ -176,7 +158,7 @@ func TestStreamInterceptorRendersAppError(t *testing.T) {
 	t.Parallel()
 	interceptor := errgrpc.StreamServerInterceptor()
 	err := interceptor(nil, contextStream{}, &grpc.StreamServerInfo{},
-		func(_ any, _ grpc.ServerStream) error { return errpkg.PermissionDenied("nope") })
+		func(_ any, _ grpc.ServerStream) error { return apperrors.PermissionDenied("nope") })
 	st, ok := status.FromError(err)
 	testza.AssertTrue(t, ok)
 	testza.AssertEqual(t, codes.PermissionDenied, st.Code())
@@ -196,7 +178,7 @@ func TestStreamInterceptorReturnsStatusErrorUnchanged(t *testing.T) {
 }
 
 // build calls New's constructor against a container holding mappers, if any.
-func build(t *testing.T, mappers *errpkg.Mappers) errgrpc.Interceptors {
+func build(t *testing.T, mappers *apperrors.Mappers) errgrpc.Interceptors {
 	t.Helper()
 
 	ctx := lakta.NewContext(t.Context())

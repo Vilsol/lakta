@@ -9,7 +9,9 @@ package main
 
 import (
 	"context"
+	stdsql "database/sql"
 	"embed"
+	"errors"
 	"log/slog"
 	"os"
 
@@ -17,6 +19,7 @@ import (
 	"github.com/Vilsol/lakta/pkg/config"
 	"github.com/Vilsol/lakta/pkg/db/drivers/pgx"
 	"github.com/Vilsol/lakta/pkg/db/sql"
+	apperrors "github.com/Vilsol/lakta/pkg/errors"
 	grpcserver "github.com/Vilsol/lakta/pkg/grpc/server"
 	"github.com/Vilsol/lakta/pkg/health"
 	"github.com/Vilsol/lakta/pkg/lakta"
@@ -51,6 +54,7 @@ func main() {
 		health.NewModule(),
 		pgx.NewModule(pgx.WithName(pgxInstance), pgx.WithMigrations(migrationsFS)),
 		sql.NewModule(),
+		lakta.Provide(newErrorMappers),
 		grpcserver.NewModule(
 			grpcserver.WithService(&v1.DataService_ServiceDesc, NewServer),
 		),
@@ -60,6 +64,18 @@ func main() {
 		os.Exit(1)
 		return
 	}
+}
+
+// newErrorMappers says once what the driver's "no rows" means to a caller, so
+// the handlers wrap a failed query the same way whether or not the row exists.
+func newErrorMappers() *apperrors.Mappers {
+	return apperrors.NewMappers(func(err error) (*apperrors.AppError, bool) {
+		if errors.Is(err, stdsql.ErrNoRows) {
+			return apperrors.NotFound("not found"), true
+		}
+
+		return nil, false
+	})
 }
 
 // runMigrate loads this service's pgx config from the standard config sources

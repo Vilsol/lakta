@@ -4,6 +4,9 @@
 //
 //	grpcserver.WithSlot(grpcserver.SlotAuth, authgrpc.New(authgrpc.WithPublic(isPublic)))
 //
+// UnaryServerInterceptor and StreamServerInterceptor are the same check for a
+// plain grpc.Server, given the registry directly.
+//
 // A missing token passes only for public procedures; an invalid token is
 // always rejected. Every failure is an AppError that the error boundary
 // renders as an opaque Unauthenticated/PermissionDenied status.
@@ -13,7 +16,7 @@ import (
 	"context"
 
 	"github.com/Vilsol/lakta/pkg/auth/verifier"
-	errpkg "github.com/Vilsol/lakta/pkg/errors"
+	apperrors "github.com/Vilsol/lakta/pkg/errors"
 	middleware "github.com/grpc-ecosystem/go-grpc-middleware/v2"
 	"github.com/grpc-ecosystem/go-grpc-middleware/v2/interceptors/auth"
 	"github.com/samber/oops"
@@ -47,7 +50,8 @@ type options struct {
 // Option configures the interceptors.
 type Option func(*options)
 
-// WithRegistry uses r instead of the *verifier.Registry from DI.
+// WithRegistry uses r instead of the *verifier.Registry from DI. It is for
+// New: the plain interceptors are given their registry directly.
 func WithRegistry(r *verifier.Registry) Option {
 	return func(o *options) {
 		o.registry = r
@@ -62,34 +66,80 @@ func WithPublic(fn func(procedure string) bool) Option {
 	return func(o *options) { o.public = fn }
 }
 
-// New returns a constructor for grpcserver.WithSlot. Its *verifier.Registry
+// New returns a constructor for grpcserver.WithSlot: UnaryServerInterceptor
+// and StreamServerInterceptor as one slot entry. Its *verifier.Registry
 // parameter makes the server module depend on the verifier, wherever the two
 // are listed; with WithRegistry the constructor takes no parameters.
 func New(opts ...Option) any {
+	var o options
+	for _, opt := range opts {
+		opt(&o)
+	}
+
+	build := func(reg *verifier.Registry) (Interceptors, error) {
+		if reg == nil {
+			return Interceptors{}, oops.Errorf("auth: registry must not be nil")
+		}
+
+		return Interceptors{Unary: UnaryServerInterceptor(reg, opts...), Stream: StreamServerInterceptor(reg, opts...)}, nil
+	}
+
+	if o.registrySet {
+		return func() (Interceptors, error) { return build(o.registry) }
+	}
+
+	return build
+}
+
+// UnaryServerInterceptor verifies the bearer token of unary calls against reg
+// and stashes the *verifier.Principal in the handler's context. It takes the
+// options New takes.
+//
+// It is the plain form of New, for a grpc.Server built by hand. The gRPC
+// server module's error boundary renders the AppError it returns; a plain
+// server needs errgrpc.UnaryServerInterceptor outside this one for that.
+func UnaryServerInterceptor(reg *verifier.Registry, opts ...Option) grpc.UnaryServerInterceptor {
+	authenticate := authenticator(reg, opts)
+
+	return func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
+		ctx, err := authenticate(ctx, info.FullMethod)
+		if err != nil {
+			return nil, err
+		}
+		return handler(ctx, req)
+	}
+}
+
+// StreamServerInterceptor is UnaryServerInterceptor for streaming RPCs.
+func StreamServerInterceptor(reg *verifier.Registry, opts ...Option) grpc.StreamServerInterceptor {
+	authenticate := authenticator(reg, opts)
+
+	return func(srv any, ss grpc.ServerStream, info *grpc.StreamServerInfo, handler grpc.StreamHandler) error {
+		ctx, err := authenticate(ss.Context(), info.FullMethod)
+		if err != nil {
+			return err
+		}
+
+		wrapped := middleware.WrapServerStream(ss)
+		wrapped.WrappedContext = ctx
+
+		return handler(srv, wrapped)
+	}
+}
+
+func authenticator(reg *verifier.Registry, opts []Option) func(ctx context.Context, procedure string) (context.Context, error) {
 	o := options{public: func(string) bool { return false }}
 	for _, opt := range opts {
 		opt(&o)
 	}
 
-	if o.registrySet {
-		return func() (Interceptors, error) { return newInterceptors(o.registry, o.public) }
-	}
-
-	return func(reg *verifier.Registry) (Interceptors, error) { return newInterceptors(reg, o.public) }
-}
-
-func newInterceptors(reg *verifier.Registry, public func(string) bool) (Interceptors, error) {
-	if reg == nil {
-		return Interceptors{}, oops.Errorf("auth: registry must not be nil")
-	}
-
-	authenticate := func(ctx context.Context, procedure string) (context.Context, error) {
+	return func(ctx context.Context, procedure string) (context.Context, error) {
 		token, err := auth.AuthFromMD(ctx, bearerScheme)
 		if err != nil {
-			if public(procedure) {
+			if o.public(procedure) {
 				return ctx, nil
 			}
-			return ctx, errpkg.Unauthenticated(unauthenticatedMessage)
+			return ctx, verifier.Reject(verifier.ReasonMissing, nil)
 		}
 
 		p, err := reg.Verify(ctx, token)
@@ -99,27 +149,6 @@ func newInterceptors(reg *verifier.Registry, public func(string) bool) (Intercep
 
 		return verifier.ContextWithPrincipal(ctx, p), nil
 	}
-
-	return Interceptors{
-		Unary: func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
-			ctx, err := authenticate(ctx, info.FullMethod)
-			if err != nil {
-				return nil, err
-			}
-			return handler(ctx, req)
-		},
-		Stream: func(srv any, ss grpc.ServerStream, info *grpc.StreamServerInfo, handler grpc.StreamHandler) error {
-			ctx, err := authenticate(ss.Context(), info.FullMethod)
-			if err != nil {
-				return err
-			}
-
-			wrapped := middleware.WrapServerStream(ss)
-			wrapped.WrappedContext = ctx
-
-			return handler(srv, wrapped)
-		},
-	}, nil
 }
 
 // RequireScope is an in-handler guard: PermissionDenied when the ctx Principal
@@ -127,10 +156,10 @@ func newInterceptors(reg *verifier.Registry, public func(string) bool) (Intercep
 func RequireScope(ctx context.Context, scope string) error {
 	p, ok := verifier.PrincipalFrom(ctx)
 	if !ok {
-		return errpkg.Unauthenticated(unauthenticatedMessage)
+		return apperrors.Unauthenticated(unauthenticatedMessage)
 	}
 	if !p.HasScope(scope) {
-		return errpkg.PermissionDenied(forbiddenMessage)
+		return apperrors.PermissionDenied(forbiddenMessage)
 	}
 	return nil
 }
@@ -139,10 +168,10 @@ func RequireScope(ctx context.Context, scope string) error {
 func RequireRole(ctx context.Context, role string) error {
 	p, ok := verifier.PrincipalFrom(ctx)
 	if !ok {
-		return errpkg.Unauthenticated(unauthenticatedMessage)
+		return apperrors.Unauthenticated(unauthenticatedMessage)
 	}
 	if !p.HasRole(role) {
-		return errpkg.PermissionDenied(forbiddenMessage)
+		return apperrors.PermissionDenied(forbiddenMessage)
 	}
 	return nil
 }

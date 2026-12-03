@@ -192,3 +192,31 @@ testza.AssertNoError(t, err)
 testza.AssertNotNil(t, result)
 testza.AssertEqual(t, expected, actual)
 ```
+
+### Errors from handlers and services
+
+Assert on the code a caller would be told, not on the error text. `apperrors.CodeOf(err)` returns it for any error: the code of an `AppError` anywhere in the chain, `INTERNAL` for any other error, and `""` for nil. `apperrors.FromError(err)` gives the whole `*AppError` when the test also checks the reason, the metadata or the field violations.
+
+```go compile=decl
+import (
+    "testing"
+
+    "github.com/MarvinJWendt/testza"
+
+    apperrors "github.com/Vilsol/lakta/pkg/errors"
+)
+
+// findNote stands in for the handler or service method under test.
+func findNote(id string) error {
+    return apperrors.NotFound("note not found").WithReason("NOTE_NOT_FOUND").WithMeta("note_id", id)
+}
+
+func TestFindNote_Missing(t *testing.T) {
+    err := findNote("missing")
+
+    testza.AssertEqual(t, apperrors.CodeNotFound, apperrors.CodeOf(err))
+    testza.AssertEqual(t, "NOTE_NOT_FOUND", apperrors.FromError(err).Reason)
+}
+```
+
+`CodeOf` does not consult the [mappers](/lakta/modules/errors/#mapping-foreign-errors) a service provides. For code that relies on one, such as a repository that returns the driver's `sql.ErrNoRows`, ask the mappers: `mappers.FromError(err).Code`. To fake a failed call to another service, return `apperrors.Downstream(apperrors.CodeNotFound, nil)` from the fake client.
