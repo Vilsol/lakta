@@ -1434,6 +1434,7 @@ Also:
 - A custom `ErrorHandler` inside `fiberserver.WithDefaults(fiber.Config{...})` is no longer used. Pass it with `fiberserver.WithErrorHandler`.
 - A rejection by a resilience policy is an `AppError` on every transport, so it is rendered with `ErrorInfo` or problem+json like any other answer: `RESOURCE_EXHAUSTED` (429) for a rate limit, a full bulkhead and the adaptive limiter, `UNAVAILABLE` (503) for an open circuit breaker, `DEADLINE_EXCEEDED` (504) for a policy timeout. In v0.5.1 a full bulkhead and the adaptive limiter were a 503 on fiber and `UNAVAILABLE` on gRPC, and `resgrpc` left an open circuit breaker and a policy timeout unclassified.
 - On Connect, `WithSlot` on a slot with a built-in now adds to it instead of replacing it.
+- A service whose telemetry collector is unreachable now exits 0 on SIGTERM, within the otel module's `shutdown_timeout` (default `5s`). In v0.5.1 it waited out the runtime's shutdown window and exited 1. Set `required: true` to keep a failed flush fatal.
 
 ### Log messages and fields
 

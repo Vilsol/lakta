@@ -2,10 +2,12 @@ package main
 
 import (
 	"context"
+	"log/slog"
 	"time"
 
 	v1 "github.com/Vilsol/lakta/examples/microservices/gen/go/example/v1"
 	apperrors "github.com/Vilsol/lakta/pkg/errors"
+	"github.com/Vilsol/slox"
 	"github.com/samber/oops"
 	"go.temporal.io/sdk/workflow"
 )
@@ -47,6 +49,9 @@ func SingleOrderWorkflow(ctx workflow.Context, orderID string) error {
 }
 
 func (a *Activities) UpdateOrderStatus(ctx context.Context, orderID string, orderStatus v1.OrderStatus) error {
+	// Carries the request_id of the HTTP request that placed the order.
+	slox.Info(ctx, "updating order status", slog.String("order_id", orderID), slog.String("status", orderStatus.String()))
+
 	_, err := a.data.UpdateOrderStatus(ctx, &v1.UpdateOrderStatusRequest{
 		OrderId:   orderID,
 		NewStatus: orderStatus,

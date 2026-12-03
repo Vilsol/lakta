@@ -13,6 +13,8 @@ import (
 const (
 	exampleModule  = "github.com/example/app"
 	exampleVersion = "v1.0.0"
+
+	exampleRuntimeModule = exampleModule + "@" + exampleVersion
 )
 
 // zeroFrame returns an empty frame used when no specific caller is needed.
@@ -70,7 +72,7 @@ func TestStackRewriter_WithAttrs_PreservesModuleFields(t *testing.T) {
 
 	r := stackRewriter{
 		upstream:          &recordingHandler{},
-		runtimeModule:     "github.com/example/app@v1.0.0",
+		runtimeModule:     exampleRuntimeModule,
 		allModules:        map[string]string{exampleModule: exampleVersion},
 		mainModulePath:    exampleModule,
 		mainModuleVersion: exampleVersion,
@@ -90,7 +92,7 @@ func TestStackRewriter_WithGroup_PreservesModuleFields(t *testing.T) {
 
 	r := stackRewriter{
 		upstream:          &recordingHandler{},
-		runtimeModule:     "github.com/example/app@v1.0.0",
+		runtimeModule:     exampleRuntimeModule,
 		allModules:        map[string]string{exampleModule: exampleVersion},
 		mainModulePath:    exampleModule,
 		mainModuleVersion: exampleVersion,
@@ -135,7 +137,7 @@ func TestDetermineModule_MainPackage(t *testing.T) {
 
 	modules := map[string]string{exampleModule: exampleVersion}
 	result := determineModule("/app/main.go", "main.main", exampleModule, exampleVersion, modules)
-	testza.AssertEqual(t, "github.com/example/app@v1.0.0", result)
+	testza.AssertEqual(t, exampleRuntimeModule, result)
 }
 
 func TestDetermineModule_KnownModule(t *testing.T) {
@@ -204,4 +206,42 @@ func TestExtractModuleFromPkgMod_InsufficientParts(t *testing.T) {
 
 	result := extractModuleFromPkgMod("/no/pkg/mod/separator/here.go")
 	testza.AssertEqual(t, unknownModule, result)
+}
+
+// logThroughWrapper stands in for slox.Info: small enough to be inlined, so the
+// PC its record carries is an inline mark in the caller, not a call instruction.
+func logThroughWrapper(h slog.Handler) {
+	emitFromWrapper(h)
+}
+
+//go:noinline
+func emitFromWrapper(h slog.Handler) {
+	const skipToWrapperCaller = 3 // runtime.Callers, emitFromWrapper, logThroughWrapper
+
+	var pcs [1]uintptr
+	runtime.Callers(skipToWrapperCaller, pcs[:])
+	_ = h.Handle(context.Background(), slog.NewRecord(time.Now(), slog.LevelInfo, "from a wrapper", pcs[0]))
+}
+
+func TestStackRewriter_Handle_KeepsCallSiteWithoutRuntimeModuleFrame(t *testing.T) {
+	t.Parallel()
+
+	upstream := &recordingHandler{}
+	r := stackRewriter{
+		upstream:          upstream,
+		runtimeModule:     exampleRuntimeModule,
+		allModules:        map[string]string{exampleModule: exampleVersion},
+		mainModulePath:    exampleModule,
+		mainModuleVersion: exampleVersion,
+	}
+
+	_, _, line, _ := runtime.Caller(0)
+	logThroughWrapper(r) // must stay on the line after runtime.Caller
+
+	testza.AssertEqual(t, 1, len(upstream.records))
+
+	// Resolved the way a handler with AddSource does it.
+	frame, _ := runtime.CallersFrames([]uintptr{upstream.records[0].PC}).Next()
+	testza.AssertEqual(t, line+1, frame.Line)
+	testza.AssertContains(t, frame.Function, "TestStackRewriter_Handle_KeepsCallSiteWithoutRuntimeModuleFrame")
 }

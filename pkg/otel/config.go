@@ -70,6 +70,12 @@ type Config struct {
 	// must be positive.
 	RuntimeInterval time.Duration `koanf:"runtime_interval"`
 
+	// ShutdownTimeout bounds the last flush of buffered telemetry at shutdown,
+	// so a collector that does not answer cannot hold the process for the
+	// runtime's whole shutdown window; it must be positive. Unless Required is
+	// set, a flush that fails is logged and the service still exits cleanly.
+	ShutdownTimeout time.Duration `koanf:"shutdown_timeout"`
+
 	// Enabled controls whether OTEL is set up. When false, noop providers are registered.
 	Enabled bool `koanf:"enabled"`
 
@@ -111,6 +117,8 @@ type Config struct {
 	Propagators []propagation.TextMapPropagator `koanf:"-"`
 }
 
+const defaultShutdownTimeout = 5 * time.Second
+
 // NewDefaultConfig returns default configuration
 func NewDefaultConfig() Config {
 	return Config{
@@ -120,6 +128,7 @@ func NewDefaultConfig() Config {
 		SampleRate:      1.0,
 		MetricInterval:  time.Minute,
 		RuntimeInterval: time.Second,
+		ShutdownTimeout: defaultShutdownTimeout,
 		Enabled:         true,
 		Required:        false,
 		Global:          true,
@@ -168,6 +177,10 @@ func (c *Config) Validate() error {
 
 	if c.RuntimeInterval <= 0 {
 		problems = append(problems, oops.Errorf("runtime_interval must be positive, got %s", c.RuntimeInterval))
+	}
+
+	if c.ShutdownTimeout <= 0 {
+		problems = append(problems, oops.Errorf("shutdown_timeout must be positive, got %s", c.ShutdownTimeout))
 	}
 
 	return errors.Join(problems...)

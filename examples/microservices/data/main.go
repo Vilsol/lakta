@@ -27,6 +27,7 @@ import (
 	"github.com/Vilsol/lakta/pkg/logging/tint"
 	"github.com/Vilsol/lakta/pkg/otel"
 	"github.com/Vilsol/slox"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 //go:embed migrations/*.sql
@@ -66,12 +67,21 @@ func main() {
 	}
 }
 
+// foreignKeyViolation is the SQLSTATE Postgres reports for a reference to a row that does not exist.
+const foreignKeyViolation = "23503"
+
 // newErrorMappers says once what the driver's "no rows" means to a caller, so
 // the handlers wrap a failed query the same way whether or not the row exists.
 func newErrorMappers() *apperrors.Mappers {
 	return apperrors.NewMappers(func(err error) (*apperrors.AppError, bool) {
 		if errors.Is(err, stdsql.ErrNoRows) {
 			return apperrors.NotFound("not found"), true
+		}
+
+		// An ID that names nothing: the client's mistake, not a broken query.
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Code == foreignKeyViolation {
+			return apperrors.FailedPrecondition("a referenced record does not exist"), true
 		}
 
 		return nil, false

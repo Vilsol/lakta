@@ -1921,6 +1921,12 @@
           "type": "string",
           "description": "Included as semconv.ServiceVersionKey in the resource"
         },
+        "shutdown_timeout": {
+          "type": "string",
+          "description": "Bounds the last flush of buffered telemetry at shutdown, so a collector that does not answer cannot hold the process for the runtime's whole shutdown window; it must be positive. Unless Required is set, a flush that fails is logged and the service still exits cleanly",
+          "default": "5s",
+          "pattern": "^([0-9]+(ns|us|µs|ms|s|m|h))+$"
+        },
         "signals": {
           "type": "array",
           "description": "Lists which telemetry signals to enable: \"traces\", \"metrics\", \"logs\". An empty list enables none",

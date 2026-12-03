@@ -128,6 +128,9 @@ func NewActivities(data v1.DataServiceClient) *Activities {
 
 // Activity calls back into the data service
 func (a *Activities) UpdateOrderStatus(ctx context.Context, orderID string, orderStatus v1.OrderStatus) error {
+    // Carries the request_id of the HTTP request that placed the order.
+    slox.Info(ctx, "updating order status", slog.String("order_id", orderID), slog.String("status", orderStatus.String()))
+
     _, err := a.data.UpdateOrderStatus(ctx, &v1.UpdateOrderStatusRequest{
         OrderId:   orderID,
         NewStatus: orderStatus,
@@ -165,6 +168,8 @@ func (s *WorkflowServer) StartOrderWorkflow(ctx context.Context, req *v1.StartOr
     // ...
 }
 ```
+
+The activity logs through the context it is given. The Temporal module carries the request ID of the call that started the workflow into every activity, so this line, the api service's access log and the data service's log of the update all share one `request_id`.
 
 The activity's error decides whether Temporal runs it again. The gRPC client reports the data service's failure as an `*apperrors.DownstreamError`; returned as it is, the activity is retried, which is right when the data service is down. A missing order will not appear on a later attempt, so the activity answers that case with a `NOT_FOUND` of its own, and the Temporal module turns an `AppError` with a permanent code into a non-retryable failure. See [Errors and retries](/lakta/modules/temporal/#errors-and-retries).
 
@@ -251,8 +256,13 @@ Where the callee's answer is one this service's caller should hear, the handler 
 
 ```go
 func (h *handlers) getRestaurant(c fiber.Ctx) error {
+    id, err := uuidParam(c, "id")
+    if err != nil {
+        return err
+    }
+
     resp, err := h.data.GetRestaurant(c.Context(), &v1.GetRestaurantRequest{
-        Id: c.Params("id"),
+        Id: id,
     })
     if err != nil {
         if apperrors.DownstreamCode(err) == apperrors.CodeNotFound {
@@ -268,7 +278,20 @@ func (h *handlers) getRestaurant(c fiber.Ctx) error {
 }
 ```
 
-`postOrder` also has two errors that involve no other service. It returns the error of `c.Bind().Body(o)` as it is, which the fiber module answers with `400 INVALID_ARGUMENT` for a body that does not parse, and it returns `apperrors.Validation(...).WithField("items[0].menu_item_id", "not on the menu")` for an item the restaurant does not sell.
+Input the caller got wrong is answered here, before any other service is asked. The data service keys its tables by UUID, and Postgres rejects anything else with an error the data service can only report as `INTERNAL`. So every route with an `:id` reads it through `uuidParam`:
+
+```go
+func uuidParam(c fiber.Ctx, name string) (string, error) {
+    id, err := uuid.Parse(c.Params(name))
+    if err != nil {
+        return "", apperrors.Validation("malformed path parameter").WithField(name, "uuid").WithCause(err)
+    }
+
+    return id.String(), nil
+}
+```
+
+`postOrder` has three such errors. It returns the error of `c.Bind().Body(o)` as it is: the fiber module answers `400 INVALID_ARGUMENT` for a body that does not parse and `400 VALIDATION` for one that fails a `validate:"required,uuid"` tag on the order's IDs. And it returns `apperrors.Validation(...).WithField("items[0].menu_item_id", "not on the menu")` for an item the restaurant does not sell.
 
 ## A missing restaurant, end to end
 
@@ -343,3 +366,26 @@ modules:
 ```
 
 Because the file is shared, each service finds blocks in it that none of its modules read: the api service has no pgx or Temporal module, for example. Every service logs one warning at startup listing those sections (`config sections no module in this service reads`). That is expected here, and the reason [`config.WithStrict()`](/lakta/core-concepts/configuration/#sections-no-module-reads), which turns the warning into a startup error, is not used in this example. Keys inside a block a service does read are still checked strictly: a misspelled key under `modules.http.fiber.default` stops the api service.
+
+## End-to-end test
+
+`examples/microservices/e2e` runs the example as a system: it builds the three binaries, starts them as processes against a real Postgres and a Temporal dev server, and talks to the api service over HTTP. It checks what a unit test of one module cannot:
+
+- an order placed over HTTP is driven to `READY` by the workflow;
+- the `X-Request-Id` of that request is on the log lines of all three services, including the one logged inside each activity;
+- errors arrive as `application/problem+json` with the codes described above, a malformed ID or body is a `400`, and a stopped data service is a `503 UNAVAILABLE` that names no address;
+- a workflow started for an order that does not exist fails after one activity attempt, with the failure type `NOT_FOUND`;
+- every request has one `finished http request` line and a failed one also has `http request failed` with the cause;
+- a service started with an unknown config key exits with an error that names the key;
+- each service exits `0` on `SIGTERM`.
+
+The test needs a Postgres on `localhost:5432` (user, password and database `test`) and downloads the Temporal dev server on first use. It creates its own database, applies the schema with the data service's `migrate` subcommand and loads `db_data.sql`. Ports, the DSN and the service targets are set through `LAKTA_MODULES__...` environment variables on top of the shared `lakta.yaml`; the OTLP exporters are set to `none` the same way, as no collector is running.
+
+```bash
+mise run test-integration   # with the other integration tests
+
+cd examples/microservices
+LAKTA_INTEGRATION=1 go test -tags integration -count=1 ./e2e/...
+```
+
+Without `LAKTA_INTEGRATION` the test is skipped. When it fails it prints the captured log of every service.

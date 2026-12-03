@@ -1,0 +1,1057 @@
+//go:build integration
+
+// Package e2e_test boots the three example services as real processes against
+// a real Postgres and a Temporal dev server, and checks what only the composed
+// system can show: one request ID across HTTP, gRPC and a workflow activity,
+// the error model on the wire, the access and failure logs, strict config and
+// graceful shutdown.
+package e2e_test
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io/fs"
+	"net"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/MarvinJWendt/testza"
+	v1 "github.com/Vilsol/lakta/examples/microservices/gen/go/example/v1"
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"go.temporal.io/sdk/temporal"
+	"go.temporal.io/sdk/testsuite"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials/insecure"
+	healthpb "google.golang.org/grpc/health/grpc_health_v1"
+	"google.golang.org/grpc/metadata"
+)
+
+const (
+	// The Postgres the integration job provides; the test creates its own
+	// database on it so it shares nothing with the other integration tests.
+	postgresDSN = "postgres://test:test@localhost:5432/" //nolint:gosec // the throwaway test database CI provides
+	adminDB     = "test"
+	dsnOptions  = "?sslmode=disable"
+
+	loopback = "127.0.0.1"
+
+	svcAPI          = "api"
+	svcData         = "data"
+	svcOrchestrator = "orchestrator"
+
+	readyTimeout    = time.Minute
+	workflowTimeout = 30 * time.Second
+	logTimeout      = 10 * time.Second
+	requestTimeout  = 30 * time.Second
+	probeTimeout    = time.Second
+	pollInterval    = 50 * time.Millisecond
+	// The runtime's own graceful-shutdown budget: a service that needs longer
+	// than this to stop was not shut down gracefully.
+	shutdownTimeout = 30 * time.Second
+	failFastTimeout = 20 * time.Second
+
+	envPrefix         = "LAKTA_"
+	envGRPCServerPort = "LAKTA_MODULES__GRPC__SERVER__DEFAULT__PORT"
+	envFiberPort      = "LAKTA_MODULES__HTTP__FIBER__DEFAULT__PORT"
+
+	requestIDHeader = "X-Request-Id"
+	problemJSON     = "application/problem+json"
+
+	pathRestaurants = "/restaurants"
+	pathOrders      = "/orders"
+
+	// Seed rows from db_data.sql.
+	seedCustomer   = "c0000004-0000-0000-0000-000000000004"
+	seedRestaurant = "22222222-2222-2222-2222-222222222222"
+	seedMenuItem   = "b3333333-3333-3333-3333-333333333333"
+	// On the menu of another restaurant.
+	foreignMenuItem = "a1111111-1111-1111-1111-111111111111"
+
+	seedRestaurants     = 4
+	seedMenuItemCents   = 650
+	orderQuantity       = 2
+	orderSubtotalCents  = orderQuantity * seedMenuItemCents
+	orderDeliveryCents  = 500
+	orderTaxCents       = orderSubtotalCents / 10
+	orderTotalCents     = orderSubtotalCents + orderDeliveryCents + orderTaxCents
+	workflowTransitions = 3
+
+	msgFinishedHTTP = "finished http request"
+	msgFailedHTTP   = "http request failed"
+	msgFinishedGRPC = "finished grpc call"
+	msgActivity     = "updating order status"
+
+	codeNotFound   = "NOT_FOUND"
+	codeValidation = "VALIDATION"
+
+	levelWarn  = " WRN "
+	levelError = " ERR "
+)
+
+// logBuffer collects a process's stdout and stderr while the test reads it.
+type logBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *logBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	return b.buf.Write(p) //nolint:wrapcheck // bytes.Buffer.Write never fails
+}
+
+func (b *logBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	return b.buf.String()
+}
+
+// linesWith returns the log lines that contain every one of parts.
+func (b *logBuffer) linesWith(parts ...string) []string {
+	var matched []string
+
+	for line := range strings.SplitSeq(b.String(), "\n") {
+		if containsAll(line, parts...) {
+			matched = append(matched, line)
+		}
+	}
+
+	return matched
+}
+
+func containsAll(s string, parts ...string) bool {
+	for _, part := range parts {
+		if !strings.Contains(s, part) {
+			return false
+		}
+	}
+
+	return true
+}
+
+type process struct {
+	name    string
+	cmd     *exec.Cmd
+	logs    *logBuffer
+	exited  chan struct{}
+	waitErr error
+	stopped sync.Once
+}
+
+// stop asks the process to shut down the way an orchestrator would and holds
+// it to a clean exit inside the runtime's shutdown budget.
+func (p *process) stop(t *testing.T) {
+	t.Helper()
+
+	p.stopped.Do(func() {
+		select {
+		case <-p.exited:
+			t.Errorf("%s exited before it was asked to: %v", p.name, p.waitErr)
+			return
+		default:
+		}
+
+		testza.AssertNoError(t, p.cmd.Process.Signal(syscall.SIGTERM))
+
+		select {
+		case <-p.exited:
+			testza.AssertNoError(t, p.waitErr, "%s must exit 0 after SIGTERM", p.name)
+		case <-time.After(shutdownTimeout):
+			_ = p.cmd.Process.Kill()
+			<-p.exited
+			t.Errorf("%s did not exit within %s of SIGTERM", p.name, shutdownTimeout)
+		}
+	})
+}
+
+// awaitLines waits for want log lines containing every one of parts and fails
+// when there are more. The process writes its log through a pipe, so a line
+// can trail the response it belongs to.
+func (p *process) awaitLines(t *testing.T, want int, parts ...string) []string {
+	t.Helper()
+
+	var lines []string
+
+	eventually(t, logTimeout, strconv.Itoa(want)+" "+p.name+" log line(s) with "+strings.Join(parts, ", "), func() bool {
+		lines = p.logs.linesWith(parts...)
+		return len(lines) >= want
+	})
+
+	testza.AssertLen(t, lines, want, "%s log lines with %v", p.name, parts)
+
+	return lines
+}
+
+// awaitLine is awaitLines for a line that must be logged exactly once.
+func (p *process) awaitLine(t *testing.T, parts ...string) string {
+	t.Helper()
+
+	return p.awaitLines(t, 1, parts...)[0]
+}
+
+type stack struct {
+	root   string
+	binDir string
+	env    []string
+	http   *http.Client
+
+	temporal *testsuite.DevServer
+
+	apiURL           string
+	dataAddr         string
+	orchestratorAddr string
+
+	api, data, orchestrator *process
+}
+
+type reply struct {
+	status      int
+	contentType string
+	requestID   string
+	body        []byte
+}
+
+type invalidParam struct {
+	Name   string `json:"name"`
+	Reason string `json:"reason"`
+}
+
+// problem lists every field the example's errors may carry. Decoding is strict,
+// so a response with anything else in it (metadata, a cause, a stack) fails.
+type problem struct {
+	Type          string         `json:"type"`
+	Title         string         `json:"title"`
+	Status        int            `json:"status"`
+	Detail        string         `json:"detail"`
+	Code          string         `json:"code"`
+	Reason        string         `json:"reason"`
+	InvalidParams []invalidParam `json:"invalid_params"`
+}
+
+type orderRequest struct {
+	CustomerID      string             `json:"customer_id"`
+	RestaurantID    string             `json:"restaurant_id"`
+	DeliveryAddress string             `json:"delivery_address"`
+	Items           []orderRequestItem `json:"items"`
+}
+
+type orderRequestItem struct {
+	MenuItemID string `json:"menu_item_id"`
+	Quantity   int32  `json:"quantity"`
+}
+
+type orderReply struct {
+	Order *v1.Order `json:"order"`
+}
+
+//nolint:paralleltest // the cases share three processes and run in order: the last one stops the data service
+func TestMicroservices(t *testing.T) {
+	requireIntegration(t)
+
+	s := newStack(t)
+
+	t.Run("happy path", s.happyPath)
+	t.Run("one request ID end to end", s.requestIDEndToEnd)
+	t.Run("generated request ID", s.generatedRequestID)
+	t.Run("errors", s.errorResponses)
+	t.Run("access and failure logs", s.accessAndFailureLogs)
+	t.Run("an activity's NOT_FOUND is not retried", s.activityNotFound)
+	t.Run("a downstream failure is not forwarded", s.downstreamFailure)
+}
+
+func TestConfigStrictness(t *testing.T) {
+	t.Parallel()
+	requireIntegration(t)
+
+	root := moduleRoot(t)
+	binDir := buildServices(t, root, svcAPI)
+
+	ctx, cancel := context.WithTimeout(t.Context(), failFastTimeout)
+	defer cancel()
+
+	cmd := exec.CommandContext(ctx, filepath.Join(binDir, svcAPI)) //nolint:gosec // runs the binary this test just built
+	cmd.Dir = root
+	cmd.Env = append(
+		baseEnv(),
+		envFiberPort+"="+strconv.Itoa(freePorts(t, 1)[0]),
+		// "prot" for "port": a key the fiber module does not have.
+		"LAKTA_MODULES__HTTP__FIBER__DEFAULT__PROT=8080",
+	)
+
+	out, err := cmd.CombinedOutput()
+	t.Logf("api output:\n%s", out)
+
+	testza.AssertNoError(t, ctx.Err(), "a service with an unknown config key must fail fast, not start")
+
+	var exitErr *exec.ExitError
+	if !errors.As(err, &exitErr) {
+		t.Fatalf("the service must exit on its own with a failure status, got %v", err)
+	}
+
+	testza.AssertEqual(t, 1, exitErr.ExitCode())
+	testza.AssertContains(t, string(out), "modules.http.fiber.default.prot")
+}
+
+// A collector that is not there must neither hold a stopping service for its
+// whole shutdown window nor turn a clean stop into a failed exit.
+func TestShutdownWithoutACollector(t *testing.T) {
+	t.Parallel()
+	requireIntegration(t)
+
+	const flushBound = 10 * time.Second
+
+	root := moduleRoot(t)
+	binDir := buildServices(t, root, svcAPI)
+	url := "http://127.0.0.1:" + strconv.Itoa(freePorts(t, 1)[0])
+
+	logs := &logBuffer{}
+	cmd := exec.CommandContext(t.Context(), filepath.Join(binDir, svcAPI)) //nolint:gosec // runs the binary this test just built
+	cmd.Dir = root
+	cmd.Stdout, cmd.Stderr = logs, logs
+	cmd.Env = append(
+		baseEnv(),
+		envFiberPort+"="+url[strings.LastIndex(url, ":")+1:],
+		"LAKTA_MODULES__OTEL__OTEL__DEFAULT__EXPORTERS__TRACES=otlp",
+		"LAKTA_MODULES__OTEL__OTEL__DEFAULT__ENDPOINT=127.0.0.1:1",
+		"LAKTA_MODULES__OTEL__OTEL__DEFAULT__INSECURE=true",
+		"LAKTA_MODULES__OTEL__OTEL__DEFAULT__SHUTDOWN_TIMEOUT=300ms",
+	)
+	testza.AssertNoError(t, cmd.Start())
+
+	exited := make(chan error, 1)
+	go func() { exited <- cmd.Wait() }()
+
+	// Any answer will do: it means the service is up and has a span to flush.
+	eventually(t, readyTimeout, "api to answer", func() bool {
+		ctx, cancel := context.WithTimeout(t.Context(), probeTimeout)
+		defer cancel()
+
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, url+pathRestaurants, nil)
+		if err != nil {
+			return false
+		}
+
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			return false
+		}
+
+		return resp.Body.Close() == nil
+	})
+
+	testza.AssertNoError(t, cmd.Process.Signal(syscall.SIGTERM))
+
+	select {
+	case err := <-exited:
+		testza.AssertNoError(t, err, "api must exit 0 although its telemetry could not be delivered:\n%s", logs)
+	case <-time.After(flushBound):
+		_ = cmd.Process.Kill()
+		t.Fatalf("api did not exit within %s of SIGTERM:\n%s", flushBound, logs)
+	}
+
+	testza.AssertContains(t, logs.String(), "failed to flush telemetry on shutdown")
+}
+
+func (s *stack) happyPath(t *testing.T) {
+	var restaurants struct {
+		Restaurants []*v1.Restaurant `json:"restaurants"`
+	}
+
+	s.call(t, http.MethodGet, pathRestaurants, "", "").decodeOK(t, &restaurants)
+	testza.AssertLen(t, restaurants.Restaurants, seedRestaurants)
+
+	var menu struct {
+		Items []*v1.MenuItem `json:"items"`
+	}
+
+	s.call(t, http.MethodGet, pathRestaurants+"/"+seedRestaurant+"/menu", "", "").decodeOK(t, &menu)
+
+	prices := make(map[string]int64, len(menu.Items))
+	for _, item := range menu.Items {
+		prices[item.GetId()] = item.GetPriceCents()
+	}
+
+	testza.AssertEqual(t, int64(seedMenuItemCents), prices[seedMenuItem])
+
+	var created orderReply
+
+	s.call(t, http.MethodPost, pathOrders, orderBody(t, seedMenuItem), "").decodeOK(t, &created)
+	testza.AssertEqual(t, v1.OrderStatus_ORDER_STATUS_PLACED, created.Order.GetStatus())
+	testza.AssertEqual(t, seedCustomer, created.Order.GetCustomerId())
+	testza.AssertEqual(t, int64(orderSubtotalCents), created.Order.GetSubtotalCents())
+	testza.AssertEqual(t, int64(orderTotalCents), created.Order.GetTotalCents())
+
+	// The workflow walks the order through CONFIRMED and PREPARING to READY.
+	order := s.awaitOrderReady(t, created.Order.GetId())
+	testza.AssertEqual(t, int64(orderTotalCents), order.GetTotalCents())
+	testza.AssertEqual(t, int64(orderDeliveryCents), order.GetDeliveryFeeCents())
+	testza.AssertEqual(t, int64(orderTaxCents), order.GetTaxCents())
+}
+
+func (s *stack) requestIDEndToEnd(t *testing.T) {
+	id := uuid.NewString()
+	attr := requestIDAttr(id)
+
+	var created orderReply
+
+	resp := s.call(t, http.MethodPost, pathOrders, orderBody(t, seedMenuItem), id)
+	resp.decodeOK(t, &created)
+	testza.AssertEqual(t, id, resp.requestID)
+
+	s.awaitOrderReady(t, created.Order.GetId())
+
+	// HTTP -> gRPC: the handler's calls to both services.
+	s.api.awaitLine(t, msgFinishedHTTP, attr, `procedure="POST /orders"`)
+	s.data.awaitLine(t, msgFinishedGRPC, attr, "procedure=/example.v1.DataService/CreateOrder")
+	s.orchestrator.awaitLine(t, msgFinishedGRPC, attr, "procedure=/example.v1.WorkflowService/StartOrderWorkflow")
+
+	// gRPC -> Temporal header -> activity: every activity run of this order's
+	// workflow logs with the ID of the HTTP request that placed the order.
+	for _, line := range s.orchestrator.awaitLines(t, workflowTransitions, msgActivity, "order_id="+created.Order.GetId()) {
+		testza.AssertContains(t, line, attr)
+	}
+
+	// Activity -> gRPC: the calls the activities made.
+	s.data.awaitLines(t, workflowTransitions, msgFinishedGRPC, attr, "procedure=/example.v1.DataService/UpdateOrderStatus")
+}
+
+func (s *stack) generatedRequestID(t *testing.T) {
+	first := s.call(t, http.MethodGet, pathRestaurants, "", "")
+	second := s.call(t, http.MethodGet, pathRestaurants, "", "")
+
+	testza.AssertEqual(t, http.StatusOK, first.status)
+	testza.AssertNotEqual(t, "", first.requestID)
+	testza.AssertNotEqual(t, first.requestID, second.requestID)
+
+	s.api.awaitLine(t, msgFinishedHTTP, requestIDAttr(first.requestID), `procedure="GET /restaurants"`)
+	// The ID is forwarded like one the caller sent.
+	s.data.awaitLine(t, msgFinishedGRPC, requestIDAttr(first.requestID), "procedure=/example.v1.DataService/ListRestaurants")
+
+	// A header that is no UUID or ULID is not trusted into the logs.
+	const forged = "not-an-id request_id=forged"
+
+	replaced := s.call(t, http.MethodGet, pathRestaurants, "", forged)
+	testza.AssertNotEqual(t, "", replaced.requestID)
+	testza.AssertNotEqual(t, forged, replaced.requestID)
+	s.api.awaitLine(t, msgFinishedHTTP, requestIDAttr(replaced.requestID))
+	testza.AssertLen(t, s.api.logs.linesWith("forged"), 0)
+}
+
+func (s *stack) errorResponses(t *testing.T) {
+	missing := uuid.NewString()
+
+	p := s.call(t, http.MethodGet, pathRestaurants+"/"+missing, "", "").problem(t, http.StatusNotFound)
+	testza.AssertEqual(t, problem{
+		Type:   "urn:lakta:error:NOT_FOUND",
+		Title:  "Not Found",
+		Status: http.StatusNotFound,
+		Detail: "restaurant not found",
+		Code:   codeNotFound,
+		Reason: "RESTAURANT_NOT_FOUND",
+	}, p)
+
+	p = s.call(t, http.MethodGet, pathOrders+"/"+missing, "", "").problem(t, http.StatusNotFound)
+	testza.AssertEqual(t, codeNotFound, p.Code)
+	testza.AssertEqual(t, "ORDER_NOT_FOUND", p.Reason)
+	testza.AssertEqual(t, "order not found", p.Detail)
+
+	// A route nothing registered is the router's own 404, in the same shape.
+	p = s.call(t, http.MethodGet, "/nothing-here", "", "").problem(t, http.StatusNotFound)
+	testza.AssertEqual(t, codeNotFound, p.Code)
+
+	p = s.call(t, http.MethodPost, pathOrders, orderBody(t, foreignMenuItem), "").problem(t, http.StatusBadRequest)
+	testza.AssertEqual(t, codeValidation, p.Code)
+	testza.AssertEqual(t, []invalidParam{{Name: "items[0].menu_item_id", Reason: "not on the menu"}}, p.InvalidParams)
+
+	// A customer that does not exist is the client's mistake, though only the database can tell.
+	p = s.call(t, http.MethodPost, pathOrders, orderBodyFor(t, missing, seedMenuItem), "").problem(t, http.StatusBadRequest)
+	testza.AssertEqual(t, "INVALID_ARGUMENT", p.Code)
+	testza.AssertEqual(t, "unknown customer or restaurant", p.Detail)
+
+	p = s.call(t, http.MethodPost, pathOrders, `{"customer_id": `, "").problem(t, http.StatusBadRequest)
+	testza.AssertEqual(t, "INVALID_ARGUMENT", p.Code)
+
+	// Bad client input must never surface as Postgres's 22P02 turned into a 500.
+	for _, path := range []string{
+		pathRestaurants + "/not-a-uuid",
+		pathRestaurants + "/not-a-uuid/menu",
+		pathOrders + "/not-a-uuid",
+		"/customers/not-a-uuid/orders",
+	} {
+		p = s.call(t, http.MethodGet, path, "", "").problem(t, http.StatusBadRequest)
+		testza.AssertEqual(t, codeValidation, p.Code, path)
+		testza.AssertEqual(t, []invalidParam{{Name: "id", Reason: "uuid"}}, p.InvalidParams, path)
+	}
+
+	p = s.call(t, http.MethodPost, pathOrders, orderBody(t, "not-a-uuid"), "").problem(t, http.StatusBadRequest)
+	testza.AssertEqual(t, codeValidation, p.Code)
+	testza.AssertEqual(t, []invalidParam{{Name: "items[0].menu_item_id", Reason: "uuid"}}, p.InvalidParams)
+}
+
+func (s *stack) accessAndFailureLogs(t *testing.T) {
+	// The procedure is the route pattern, never the path with the ID in it.
+	const procedure = `procedure="GET /restaurants/:id"`
+
+	ok := s.call(t, http.MethodGet, pathRestaurants+"/"+seedRestaurant, "", "")
+	testza.AssertEqual(t, http.StatusOK, ok.status)
+
+	s.api.awaitLine(t, msgFinishedHTTP, requestIDAttr(ok.requestID), procedure, "code=200")
+	testza.AssertLen(t, s.api.logs.linesWith(msgFailedHTTP, requestIDAttr(ok.requestID)), 0)
+
+	failed := s.call(t, http.MethodGet, pathRestaurants+"/"+uuid.NewString(), "", "")
+	testza.AssertEqual(t, http.StatusNotFound, failed.status)
+
+	s.api.awaitLine(t, msgFinishedHTTP, requestIDAttr(failed.requestID), procedure, "code=404")
+
+	failure := s.api.awaitLine(t, msgFailedHTTP, requestIDAttr(failed.requestID))
+	testza.AssertContains(t, failure, levelWarn)
+	testza.AssertContains(t, failure, procedure)
+	testza.AssertContains(t, failure, "code=404")
+	testza.AssertContains(t, failure, "error_code="+codeNotFound)
+	// What the response left out: the callee's answer.
+	testza.AssertContains(t, failure, "downstream_code="+codeNotFound)
+
+	// Readiness probes hit both servers many times and are not in the access log.
+	testza.AssertLen(t, s.api.logs.linesWith(msgFinishedHTTP, "/health"), 0)
+	testza.AssertLen(t, s.data.logs.linesWith(msgFinishedGRPC, "grpc.health"), 0)
+
+	// The data service logs its side of the same request once, as a client error.
+	dataFailure := s.data.awaitLine(t, "grpc call failed", requestIDAttr(failed.requestID))
+	testza.AssertContains(t, dataFailure, levelWarn)
+	testza.AssertContains(t, dataFailure, "error_code="+codeNotFound)
+}
+
+// activityNotFound starts the workflow for an order that does not exist, the
+// way the api service would: the data service's NOT_FOUND becomes the
+// activity's own, and that code ends the workflow without another attempt.
+func (s *stack) activityNotFound(t *testing.T) {
+	orderID, id := uuid.NewString(), uuid.NewString()
+
+	conn, err := grpc.NewClient(s.orchestratorAddr, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if err != nil {
+		t.Fatalf("grpc client: %v", err)
+	}
+
+	defer func() { _ = conn.Close() }()
+
+	ctx, cancel := context.WithTimeout(metadata.AppendToOutgoingContext(t.Context(), requestIDHeader, id), workflowTimeout)
+	defer cancel()
+
+	_, err = v1.NewWorkflowServiceClient(conn).StartOrderWorkflow(ctx, &v1.StartOrderWorkflowRequest{OrderId: orderID})
+	testza.AssertNoError(t, err)
+
+	err = s.temporal.Client().GetWorkflow(ctx, "order-sequence-workflow-"+orderID, "").Get(ctx, nil)
+
+	var appErr *temporal.ApplicationError
+	if !errors.As(err, &appErr) {
+		t.Fatalf("the workflow must fail with the activity's application error, got %v", err)
+	}
+
+	testza.AssertEqual(t, codeNotFound, appErr.Type())
+	testza.AssertTrue(t, appErr.NonRetryable())
+
+	// One attempt, logged with the ID of the call that started the workflow.
+	attempt := s.orchestrator.awaitLine(t, msgActivity, "order_id="+orderID)
+	testza.AssertContains(t, attempt, requestIDAttr(id))
+}
+
+func (s *stack) downstreamFailure(t *testing.T) {
+	s.data.stop(t)
+
+	resp := s.call(t, http.MethodGet, pathRestaurants, "", "")
+	p := resp.problem(t, http.StatusServiceUnavailable)
+	testza.AssertEqual(t, "UNAVAILABLE", p.Code)
+	testza.AssertEqual(t, http.StatusServiceUnavailable, p.Status)
+	testza.AssertEqual(t, "", p.Reason)
+	assertNoInternals(t, resp.body, s.dataAddr, "dial", "connection", "refused")
+
+	failure := s.api.awaitLine(t, msgFailedHTTP, requestIDAttr(resp.requestID))
+	testza.AssertContains(t, failure, levelError)
+	testza.AssertContains(t, failure, `procedure="GET /restaurants"`)
+	testza.AssertContains(t, failure, "code=503")
+	testza.AssertContains(t, failure, "error_code=UNAVAILABLE")
+	// The cause the caller was not told: the failed call and the client's own error.
+	testza.AssertContains(t, failure, "downstream call failed: rpc error: code = Unavailable")
+
+	s.api.awaitLine(t, msgFinishedHTTP, requestIDAttr(resp.requestID), "code=503")
+}
+
+func requireIntegration(t *testing.T) {
+	t.Helper()
+
+	if os.Getenv("LAKTA_INTEGRATION") == "" {
+		t.Skip("integration test skipped: set LAKTA_INTEGRATION=1 to run")
+	}
+}
+
+func newStack(t *testing.T) *stack {
+	t.Helper()
+
+	// Outlives the test's own context, which is cancelled before cleanups run.
+	ctx := context.WithoutCancel(t.Context())
+
+	devServer, err := testsuite.StartDevServer(ctx, testsuite.DevServerOptions{
+		CachedDownload: testsuite.CachedDownload{Version: "default"},
+		LogLevel:       "error",
+	})
+	if err != nil {
+		t.Skipf("temporal dev server unavailable: %v", err)
+	}
+
+	s := &stack{
+		root:     moduleRoot(t),
+		http:     &http.Client{Timeout: requestTimeout},
+		temporal: devServer,
+	}
+
+	// Registered first so it runs last, after the services have logged their shutdown.
+	t.Cleanup(func() {
+		if !t.Failed() {
+			return
+		}
+
+		for _, p := range []*process{s.api, s.data, s.orchestrator} {
+			if p != nil {
+				t.Logf("==== %s ====\n%s", p.name, p.logs.String())
+			}
+		}
+	})
+	t.Cleanup(func() { _ = devServer.Stop() })
+
+	s.binDir = buildServices(t, s.root, svcAPI, svcData, svcOrchestrator)
+
+	const services = 3
+
+	ports := freePorts(t, services)
+	apiPort, dataPort, orchestratorPort := ports[0], ports[1], ports[2]
+	s.orchestratorAddr = net.JoinHostPort(loopback, strconv.Itoa(orchestratorPort))
+	s.apiURL = "http://" + net.JoinHostPort(loopback, strconv.Itoa(apiPort))
+	s.dataAddr = net.JoinHostPort(loopback, strconv.Itoa(dataPort))
+
+	s.env = append(
+		baseEnv(),
+		"LAKTA_MODULES__DB__PGX__MAIN__DSN="+createDatabase(t),
+		"LAKTA_MODULES__WORKFLOWS__TEMPORAL__DEFAULT__TARGET="+devServer.FrontendHostPort(),
+		"LAKTA_MODULES__GRPC__CLIENT__DATA__TARGET="+s.dataAddr,
+		"LAKTA_MODULES__GRPC__CLIENT__ORCHESTRATOR__TARGET="+s.orchestratorAddr,
+		"LAKTA_MODULES__GRPC__SERVER__DEFAULT__HOST="+loopback,
+		"LAKTA_MODULES__HTTP__FIBER__DEFAULT__HOST="+loopback,
+		envFiberPort+"="+strconv.Itoa(apiPort),
+	)
+
+	s.loadSchema(t)
+
+	s.data = s.start(t, svcData, envGRPCServerPort+"="+strconv.Itoa(dataPort))
+	s.orchestrator = s.start(t, svcOrchestrator, envGRPCServerPort+"="+strconv.Itoa(orchestratorPort))
+	s.api = s.start(t, svcAPI)
+
+	awaitGRPCHealth(t, s.data, s.dataAddr)
+	awaitGRPCHealth(t, s.orchestrator, s.orchestratorAddr)
+	s.awaitHTTPHealth(t)
+
+	return s
+}
+
+func moduleRoot(t *testing.T) string {
+	t.Helper()
+
+	root, err := filepath.Abs("..")
+	testza.AssertNoError(t, err)
+
+	return root
+}
+
+// baseEnv is the caller's environment without its LAKTA_ variables (the test
+// decides the whole configuration), plus what any service needs to run here:
+// plain log lines to match on and no OTLP exporter, as no collector is running.
+func baseEnv() []string {
+	var env []string
+
+	for _, kv := range os.Environ() {
+		if !strings.HasPrefix(kv, envPrefix) {
+			env = append(env, kv)
+		}
+	}
+
+	return append(
+		env,
+		"LAKTA_MODULES__LOGGING__TINT__DEFAULT__NATIVE__NO_COLOR=true",
+		"LAKTA_MODULES__OTEL__OTEL__DEFAULT__EXPORTERS__TRACES=none",
+		"LAKTA_MODULES__OTEL__OTEL__DEFAULT__EXPORTERS__METRICS=none",
+		"LAKTA_MODULES__OTEL__OTEL__DEFAULT__EXPORTERS__LOGS=none",
+	)
+}
+
+func buildServices(t *testing.T, root string, names ...string) string {
+	t.Helper()
+
+	binDir := t.TempDir()
+
+	args := make([]string, 0, len(names)+3) // "build", "-o" and the output directory
+	args = append(args, "build", "-o", binDir+string(filepath.Separator))
+	for _, name := range names {
+		args = append(args, "./"+name)
+	}
+
+	cmd := exec.CommandContext(t.Context(), "go", args...) //nolint:gosec // builds this module's own packages
+	cmd.Dir = root
+	// The services have no cgo; without this the build would need whatever C
+	// compiler a -race run of this test points CC at.
+	cmd.Env = append(os.Environ(), "CGO_ENABLED=0")
+
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("go build: %v\n%s", err, out)
+	}
+
+	return binDir
+}
+
+// freePorts returns n distinct ports nothing listens on. The listeners are
+// held open together so the kernel cannot hand out the same port twice.
+func freePorts(t *testing.T, n int) []int {
+	t.Helper()
+
+	var lc net.ListenConfig
+
+	ports := make([]int, 0, n)
+	listeners := make([]net.Listener, 0, n)
+
+	defer func() {
+		for _, l := range listeners {
+			_ = l.Close()
+		}
+	}()
+
+	for range n {
+		l, err := lc.Listen(t.Context(), "tcp", net.JoinHostPort(loopback, "0"))
+		if err != nil {
+			t.Fatalf("find a free port: %v", err)
+		}
+
+		listeners = append(listeners, l)
+
+		addr, ok := l.Addr().(*net.TCPAddr)
+		if !ok {
+			t.Fatalf("unexpected listener address %v", l.Addr())
+		}
+
+		ports = append(ports, addr.Port)
+	}
+
+	return ports
+}
+
+// createDatabase creates a database for this run and returns its DSN.
+func createDatabase(t *testing.T) string {
+	t.Helper()
+
+	name := "lakta_e2e_" + strconv.FormatInt(time.Now().UnixNano(), 36)
+	create := "CREATE DATABASE " + pgx.Identifier{name}.Sanitize()
+	drop := "DROP DATABASE IF EXISTS " + pgx.Identifier{name}.Sanitize() + " WITH (FORCE)"
+
+	execSQL(t, postgresDSN+adminDB+dsnOptions, create)
+	t.Cleanup(func() { execSQL(t, postgresDSN+adminDB+dsnOptions, drop) })
+
+	return postgresDSN + name + dsnOptions
+}
+
+func execSQL(t *testing.T, dsn, sql string) {
+	t.Helper()
+
+	// Also runs from cleanups, where the test's own context is already cancelled.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), requestTimeout)
+	defer cancel()
+
+	conn, err := pgx.Connect(ctx, dsn)
+	if err != nil {
+		t.Fatalf("connect to postgres: %v", err)
+	}
+
+	defer func() { _ = conn.Close(ctx) }()
+
+	if _, err = conn.Exec(ctx, sql); err != nil {
+		t.Fatalf("postgres: %v", err)
+	}
+}
+
+// loadSchema prepares the database the way the example means it to be done:
+// the schema through the data service's own `migrate` subcommand (the service
+// does not migrate on start unless migrations.run_on_start is set), then the
+// demo rows of db_data.sql, which no service ever applies.
+func (s *stack) loadSchema(t *testing.T) {
+	t.Helper()
+
+	cmd := exec.CommandContext(t.Context(), filepath.Join(s.binDir, svcData), "migrate") //nolint:gosec // runs the binary this test just built
+	cmd.Dir = s.root
+	cmd.Env = s.env
+
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("data migrate: %v\n%s", err, out)
+	}
+
+	seed, err := fs.ReadFile(os.DirFS(s.root), "db_data.sql")
+	if err != nil {
+		t.Fatalf("read seed: %v", err)
+	}
+
+	execSQL(t, s.dsn(t), string(seed))
+}
+
+func (s *stack) dsn(t *testing.T) string {
+	t.Helper()
+
+	const key = "LAKTA_MODULES__DB__PGX__MAIN__DSN="
+
+	for _, kv := range s.env {
+		if dsn, ok := strings.CutPrefix(kv, key); ok {
+			return dsn
+		}
+	}
+
+	t.Fatal("no DSN in the service environment")
+
+	return ""
+}
+
+// start runs a service from the module root, where the example's lakta.yaml
+// is, with the stack's overrides on top.
+func (s *stack) start(t *testing.T, name string, env ...string) *process {
+	t.Helper()
+
+	// The process must outlive the test's context to be stopped with SIGTERM.
+	cmd := exec.CommandContext(context.WithoutCancel(t.Context()), filepath.Join(s.binDir, name)) //nolint:gosec // runs the binary this test just built
+	cmd.Dir = s.root
+	cmd.Env = slices.Concat(s.env, env)
+
+	p := &process{name: name, cmd: cmd, logs: &logBuffer{}, exited: make(chan struct{})}
+	cmd.Stdout, cmd.Stderr = p.logs, p.logs
+
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start %s: %v", name, err)
+	}
+
+	go func() {
+		p.waitErr = cmd.Wait()
+		close(p.exited)
+	}()
+
+	t.Cleanup(func() { p.stop(t) })
+
+	return p
+}
+
+func eventually(t *testing.T, timeout time.Duration, what string, cond func() bool) {
+	t.Helper()
+
+	deadline := time.Now().Add(timeout)
+
+	for !cond() {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out after %s waiting for %s", timeout, what)
+		}
+
+		time.Sleep(pollInterval)
+	}
+}
+
+// awaitReady polls probe until it succeeds, giving up at once when the process dies.
+func awaitReady(t *testing.T, p *process, probe func(ctx context.Context) bool) {
+	t.Helper()
+
+	eventually(t, readyTimeout, p.name+" to report healthy", func() bool {
+		select {
+		case <-p.exited:
+			t.Fatalf("%s exited during startup: %v", p.name, p.waitErr)
+		default:
+		}
+
+		ctx, cancel := context.WithTimeout(t.Context(), probeTimeout)
+		defer cancel()
+
+		return probe(ctx)
+	})
+}
+
+func awaitGRPCHealth(t *testing.T, p *process, addr string) {
+	t.Helper()
+
+	conn, err := grpc.NewClient(addr, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if err != nil {
+		t.Fatalf("grpc client for %s: %v", p.name, err)
+	}
+
+	defer func() { _ = conn.Close() }()
+
+	health := healthpb.NewHealthClient(conn)
+
+	awaitReady(t, p, func(ctx context.Context) bool {
+		// The first dial races the server's listener; do not sit out its backoff.
+		conn.ResetConnectBackoff()
+
+		resp, err := health.Check(ctx, &healthpb.HealthCheckRequest{})
+
+		return err == nil && resp.GetStatus() == healthpb.HealthCheckResponse_SERVING
+	})
+}
+
+func (s *stack) awaitHTTPHealth(t *testing.T) {
+	t.Helper()
+
+	awaitReady(t, s.api, func(ctx context.Context) bool {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.apiURL+"/health", nil)
+		if err != nil {
+			return false
+		}
+
+		resp, err := s.http.Do(req)
+		if err != nil {
+			return false
+		}
+
+		defer func() { _ = resp.Body.Close() }()
+
+		return resp.StatusCode == http.StatusOK
+	})
+}
+
+// call sends one request to the api service. An empty body sends none and an
+// empty requestID leaves the header out.
+func (s *stack) call(t *testing.T, method, path, body, requestID string) reply {
+	t.Helper()
+
+	req, err := http.NewRequestWithContext(t.Context(), method, s.apiURL+path, strings.NewReader(body))
+	if err != nil {
+		t.Fatalf("build request: %v", err)
+	}
+
+	if body != "" {
+		req.Header.Set("Content-Type", "application/json")
+	}
+
+	if requestID != "" {
+		req.Header.Set(requestIDHeader, requestID)
+	}
+
+	resp, err := s.http.Do(req)
+	if err != nil {
+		t.Fatalf("%s %s: %v", method, path, err)
+	}
+
+	defer func() { _ = resp.Body.Close() }()
+
+	var buf bytes.Buffer
+	if _, err = buf.ReadFrom(resp.Body); err != nil {
+		t.Fatalf("%s %s: read body: %v", method, path, err)
+	}
+
+	return reply{
+		status:      resp.StatusCode,
+		contentType: resp.Header.Get("Content-Type"),
+		requestID:   resp.Header.Get(requestIDHeader),
+		body:        buf.Bytes(),
+	}
+}
+
+// decodeOK reads the body of a response that must be a 200.
+func (r reply) decodeOK(t *testing.T, into any) {
+	t.Helper()
+
+	if r.status != http.StatusOK {
+		t.Fatalf("status %d, want %d: %s", r.status, http.StatusOK, r.body)
+	}
+
+	if err := json.Unmarshal(r.body, into); err != nil {
+		t.Fatalf("decode %s: %v", r.body, err)
+	}
+}
+
+// problem reads an error response, which must be problem+json with the wanted
+// status and nothing internal in it.
+func (r reply) problem(t *testing.T, status int) problem {
+	t.Helper()
+
+	testza.AssertEqual(t, status, r.status, string(r.body))
+	testza.AssertEqual(t, problemJSON, r.contentType)
+	assertNoInternals(t, r.body)
+
+	var p problem
+
+	dec := json.NewDecoder(bytes.NewReader(r.body))
+	dec.DisallowUnknownFields()
+
+	if err := dec.Decode(&p); err != nil {
+		t.Fatalf("decode problem %s: %v", r.body, err)
+	}
+
+	testza.AssertEqual(t, status, p.Status)
+
+	return p
+}
+
+// assertNoInternals fails when an error body mentions how the service is
+// built: the callee, the driver, the error chain.
+func assertNoInternals(t *testing.T, body []byte, more ...string) {
+	t.Helper()
+
+	text := strings.ToLower(string(body))
+
+	for _, internal := range append([]string{"rpc", "downstream", "sql", "postgres", "pgx", "stacktrace", "oops", ".go"}, more...) {
+		testza.AssertNotContains(t, text, internal)
+	}
+}
+
+func requestIDAttr(id string) string {
+	return "request_id=" + id
+}
+
+func orderBody(t *testing.T, menuItemID string) string {
+	t.Helper()
+
+	return orderBodyFor(t, seedCustomer, menuItemID)
+}
+
+func orderBodyFor(t *testing.T, customerID, menuItemID string) string {
+	t.Helper()
+
+	body, err := json.Marshal(orderRequest{
+		CustomerID:      customerID,
+		RestaurantID:    seedRestaurant,
+		DeliveryAddress: "1 Test St",
+		Items:           []orderRequestItem{{MenuItemID: menuItemID, Quantity: orderQuantity}},
+	})
+	if err != nil {
+		t.Fatalf("encode order: %v", err)
+	}
+
+	return string(body)
+}
+
+// awaitOrderReady polls the order until the workflow has driven it to READY.
+func (s *stack) awaitOrderReady(t *testing.T, id string) *v1.Order {
+	t.Helper()
+
+	var got orderReply
+
+	eventually(t, workflowTimeout, "order "+id+" to be READY", func() bool {
+		got = orderReply{}
+		s.call(t, http.MethodGet, pathOrders+"/"+id, "", "").decodeOK(t, &got)
+
+		return got.Order.GetStatus() == v1.OrderStatus_ORDER_STATUS_READY
+	})
+
+	return got.Order
+}

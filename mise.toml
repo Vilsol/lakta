@@ -52,13 +52,14 @@ run = "go test -race -count=1 ./..."
 
 [tasks.test-integration]
 dir = "{{ config_root }}"
-description = "Run DB + Temporal integration tests against real services (needs Docker + Postgres on localhost:5432 with test/test/test)"
+description = "Run DB + Temporal integration tests and the microservices example end-to-end test against real services (needs Docker + Postgres on localhost:5432 with test/test/test)"
 env = { LAKTA_INTEGRATION = "1", CGO_ENABLED = "1", CC = "zig cc -target x86_64-linux-gnu", CXX = "zig c++ -target x86_64-linux-gnu" }
 run = """
 set -e
 ( cd ./pkg/db/drivers/pgx && go test -race -count=1 ./... )
 ( cd ./pkg/db/sql && go test -race -count=1 ./... )
 ( cd ./pkg/workflows/temporal && go test -race -tags integration -count=1 ./... )
+( cd ./examples/microservices && go test -race -tags integration -count=1 ./e2e/... )
 """
 
 [tasks.govulncheck]

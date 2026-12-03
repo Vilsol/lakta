@@ -17,7 +17,7 @@ func startDevServer(t *testing.T) *testsuite.DevServer {
 	t.Helper()
 
 	srv, err := testsuite.StartDevServer(context.Background(), testsuite.DevServerOptions{
-		CachedDownload: testsuite.CachedDownload{Version: "default"},
+		CachedDownload: testsuite.CachedDownload{Version: devServerVersion},
 		LogLevel:       "error",
 	})
 	if err != nil {

@@ -64,6 +64,38 @@ func TestExportersNone_ShutdownDoesNotWaitOnCollector(t *testing.T) {
 	testza.AssertTrue(t, time.Since(start) < time.Second)
 }
 
+// A collector that never answers must neither hold the process for the
+// runtime's whole shutdown window nor turn a clean stop into a failed exit.
+//
+//nolint:paralleltest // setup mutates OTel globals
+func TestUnreachableCollector_ShutdownIsBoundedAndCleanUnlessRequired(t *testing.T) {
+	for name, required := range map[string]bool{"optional": false, "required": true} {
+		h := testkit.NewHarness(t)
+		m := otel.NewModule(func(c *otel.Config) {
+			c.Endpoint = "127.0.0.1:1"
+			c.Insecure = true
+			c.ShutdownTimeout = 300 * time.Millisecond
+			c.Required = required
+		})
+		testza.AssertNil(t, lakta.InitModule(h.Ctx(), m), name)
+
+		tp, err := lakta.Invoke[oteltrace.TracerProvider](h.Ctx())
+		testza.AssertNil(t, err, name)
+		_, span := tp.Tracer("t").Start(t.Context(), "op")
+		span.End()
+
+		start := time.Now()
+		err = m.Shutdown(context.Background())
+		testza.AssertTrue(t, time.Since(start) < 3*time.Second, name)
+
+		if required {
+			testza.AssertNotNil(t, err, name)
+		} else {
+			testza.AssertNil(t, err, name)
+		}
+	}
+}
+
 //nolint:paralleltest // setup mutates OTel globals
 func TestDisabled_StillProvidesRegistry(t *testing.T) {
 	h := testkit.NewHarness(t)

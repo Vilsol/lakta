@@ -6,6 +6,7 @@ import (
 	v1 "github.com/Vilsol/lakta/examples/microservices/gen/go/example/v1"
 	apperrors "github.com/Vilsol/lakta/pkg/errors"
 	"github.com/gofiber/fiber/v3"
+	"github.com/google/uuid"
 	"github.com/samber/oops"
 )
 
@@ -33,6 +34,18 @@ func registerRoutes(app *fiber.App, h *handlers) {
 	app.Get("/customers/:id/orders", h.getCustomerOrders)
 }
 
+// uuidParam reads a path parameter the data service uses as a UUID key. Checked
+// here because a malformed one fails in Postgres, which this service's caller
+// would be told as an internal error.
+func uuidParam(c fiber.Ctx, name string) (string, error) {
+	id, err := uuid.Parse(c.Params(name))
+	if err != nil {
+		return "", apperrors.Validation("malformed path parameter").WithField(name, "uuid").WithCause(err)
+	}
+
+	return id.String(), nil
+}
+
 func (h *handlers) getRestaurants(c fiber.Ctx) error {
 	resp, err := h.data.ListRestaurants(c.Context(), &v1.ListRestaurantsRequest{
 		Limit:  uint64(fiber.Query[int](c, "limit", 20)),
@@ -48,8 +61,13 @@ func (h *handlers) getRestaurants(c fiber.Ctx) error {
 }
 
 func (h *handlers) getRestaurant(c fiber.Ctx) error {
+	id, err := uuidParam(c, "id")
+	if err != nil {
+		return err
+	}
+
 	resp, err := h.data.GetRestaurant(c.Context(), &v1.GetRestaurantRequest{
-		Id: c.Params("id"),
+		Id: id,
 	})
 	if err != nil {
 		if apperrors.DownstreamCode(err) == apperrors.CodeNotFound {
@@ -65,8 +83,13 @@ func (h *handlers) getRestaurant(c fiber.Ctx) error {
 }
 
 func (h *handlers) getRestaurantMenu(c fiber.Ctx) error {
+	id, err := uuidParam(c, "id")
+	if err != nil {
+		return err
+	}
+
 	resp, err := h.data.GetMenu(c.Context(), &v1.GetMenuRequest{
-		RestaurantId: c.Params("id"),
+		RestaurantId: id,
 	})
 	if err != nil {
 		return oops.Wrapf(err, "failed to get menu")
@@ -78,19 +101,21 @@ func (h *handlers) getRestaurantMenu(c fiber.Ctx) error {
 }
 
 type order struct {
-	CustomerId   string `json:"customer_id"`
-	RestaurantId string `json:"restaurant_id"`
+	CustomerId   string `json:"customer_id"   validate:"required,uuid"`
+	RestaurantId string `json:"restaurant_id" validate:"required,uuid"`
 	Items        []struct {
-		MenuItemId string `json:"menu_item_id"`
+		MenuItemId string `json:"menu_item_id" validate:"required,uuid"`
 		Quantity   int32  `json:"quantity"`
-	} `json:"items"`
+	} `json:"items" validate:"dive"`
+
 	DeliveryAddress string `json:"delivery_address"`
 }
 
 func (h *handlers) postOrder(c fiber.Ctx) error {
 	o := new(order)
 	if err := c.Bind().Body(o); err != nil {
-		// The fiber module answers a body that does not parse with INVALID_ARGUMENT.
+		// The fiber module answers a body that does not parse with INVALID_ARGUMENT
+		// and one that fails a validate tag with VALIDATION.
 		return err
 	}
 
@@ -139,6 +164,9 @@ func (h *handlers) postOrder(c fiber.Ctx) error {
 		TaxCents:         tax,
 		TotalCents:       total,
 	})
+	if apperrors.DownstreamCode(err) == apperrors.CodeFailedPrecondition {
+		return apperrors.InvalidArgument("unknown customer or restaurant").WithCause(err)
+	}
 	if err != nil {
 		return oops.Wrapf(err, "failed to create order")
 	}
@@ -156,8 +184,13 @@ func (h *handlers) postOrder(c fiber.Ctx) error {
 }
 
 func (h *handlers) getOrder(c fiber.Ctx) error {
+	id, err := uuidParam(c, "id")
+	if err != nil {
+		return err
+	}
+
 	resp, err := h.data.GetOrder(c.Context(), &v1.GetOrderRequest{
-		Id: c.Params("id"),
+		Id: id,
 	})
 	if err != nil {
 		if apperrors.DownstreamCode(err) == apperrors.CodeNotFound {
@@ -176,8 +209,13 @@ func (h *handlers) getOrder(c fiber.Ctx) error {
 }
 
 func (h *handlers) getCustomerOrders(c fiber.Ctx) error {
+	id, err := uuidParam(c, "id")
+	if err != nil {
+		return err
+	}
+
 	resp, err := h.data.ListCustomerOrders(c.Context(), &v1.ListCustomerOrdersRequest{
-		CustomerId: c.Params("id"),
+		CustomerId: id,
 		Limit:      uint64(fiber.Query[int](c, "limit", 20)),
 		Offset:     uint64(fiber.Query[int](c, "offset", 0)),
 	})

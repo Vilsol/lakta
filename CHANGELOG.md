@@ -49,6 +49,10 @@ covered step by step, with every removed option and renamed symbol, in the
   ...) fails the activity without a retry, and the failure's type is the code.
 
 ### Changed
+- The otel module bounds its shutdown flush with `shutdown_timeout` (default `5s`) and no longer
+  fails the exit when the collector is unreachable, unless `required` is set.
+- The example services have an end-to-end test (`examples/microservices/e2e`), run by
+  `mise run test-integration` together with new Temporal tests against a real dev server.
 - **Breaking:** a module's `Init` signature is its dependency declaration. `lakta.Module` is
   `Shutdown` only, every built-in module's `Init` has its own parameters and results, and tests
   drive it with `lakta.InitModule`.

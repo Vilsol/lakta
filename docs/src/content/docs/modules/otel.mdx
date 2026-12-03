@@ -84,6 +84,10 @@ modules:
         exporters: { traces: otlp, metrics: none, logs: none }
 ```
 
+## Shutdown
+
+At shutdown the module flushes buffered telemetry, for at most `shutdown_timeout` (default `5s`). A collector that does not answer cannot hold the process for the runtime's whole shutdown window, and a flush that fails is logged as `failed to flush telemetry on shutdown` without failing the exit: the service stopped cleanly, and telemetry nobody took is lost either way. With `required: true` a failed flush fails the shutdown, and the process exits non-zero.
+
 ## Validation
 
 The value sets and ranges are checked at startup, and a violation is a configuration error:
@@ -91,7 +95,7 @@ The value sets and ranges are checked at startup, and a violation is a configura
 - `protocol` is `grpc` (the default), `http/protobuf` or `http/json`. `http/json` is accepted for parity with `OTEL_EXPORTER_OTLP_PROTOCOL` and sent as `http/protobuf`.
 - `signals` entries and `exporters` keys are `traces`, `metrics` or `logs`; `exporters` values are `otlp` or `none`. An empty `signals` list enables no signal.
 - `sample_rate` is between `0` (never sample) and `1` (always sample, the default).
-- `metric_interval` (default `1m`) and `runtime_interval` (default `1s`) must be positive.
+- `metric_interval` (default `1m`), `runtime_interval` (default `1s`) and `shutdown_timeout` (default `5s`) must be positive.
 
 With `enabled: false` the module is still initialized and registers no-op providers; its config is validated all the same.
 

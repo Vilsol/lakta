@@ -1492,6 +1492,11 @@ modules:
         default: 1s
         envVar: LAKTA_MODULES__OTEL__OTEL__<NAME>__RUNTIME_INTERVAL
         description: Sets the minimum Go runtime stats collection interval; it must be positive
+      - key: shutdown_timeout
+        type: time.Duration
+        default: 5s
+        envVar: LAKTA_MODULES__OTEL__OTEL__<NAME>__SHUTDOWN_TIMEOUT
+        description: Bounds the last flush of buffered telemetry at shutdown, so a collector that does not answer cannot hold the process for the runtime's whole shutdown window; it must be positive. Unless Required is set, a flush that fails is logged and the service still exits cleanly
       - key: enabled
         type: bool
         default: "true"

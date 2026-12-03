@@ -92,7 +92,7 @@ func (t stackRewriter) Handle(ctx context.Context, record slog.Record) error {
 	for f.PC != 0 {
 		noSlox, inPackage := valid(f.File, f.Function)
 		if inPackage {
-			record.PC = f.PC
+			record.PC = returnPC(f)
 			changed = true
 			break
 		}
@@ -106,10 +106,19 @@ func (t stackRewriter) Handle(ctx context.Context, record slog.Record) error {
 	}
 
 	if !changed && noSloxF.PC != 0 {
-		record.PC = noSloxF.PC
+		record.PC = returnPC(noSloxF)
 	}
 
 	return t.upstream.Handle(ctx, record) //nolint:wrapcheck
+}
+
+// returnPC is the frame's PC in the form slog.Record.PC holds: a return
+// address as runtime.Callers reports it, one past what Frame.PC names. A
+// handler resolving the source steps back from it once more, which from
+// Frame.PC itself lands on the instruction before the call: for a logging
+// helper that was inlined, some unrelated line.
+func returnPC(f runtime.Frame) uintptr {
+	return f.PC + 1
 }
 
 func (t stackRewriter) WithAttrs(attrs []slog.Attr) slog.Handler {

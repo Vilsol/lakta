@@ -163,5 +163,17 @@ func (m *Module) handleSetupError(ctx context.Context, err error) error {
 
 // Shutdown gracefully stops the OTEL exporters.
 func (m *Module) Shutdown(ctx context.Context) error {
-	return m.providers.shutdown(ctx)
+	flushCtx, cancel := context.WithTimeout(ctx, m.config.ShutdownTimeout)
+	defer cancel()
+
+	err := m.providers.shutdown(flushCtx)
+	if err == nil || m.config.Required {
+		return err
+	}
+
+	// The service itself stopped cleanly, and telemetry a collector did not
+	// take is lost whichever way the process exits.
+	slox.Warn(ctx, "failed to flush telemetry on shutdown", slog.Any("error", err))
+
+	return nil
 }
