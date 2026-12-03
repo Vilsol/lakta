@@ -82,7 +82,7 @@ func atBoundary(render fiber.ErrorHandler) fiber.ErrorHandler {
 		if status >= fiber.StatusInternalServerError {
 			level = slog.LevelError
 		}
-		slox.Log(c.Context(), level, "http request failed",
+		slox.LogAttrs(c.Context(), level, "http request failed",
 			slog.String("procedure", c.Method()+" "+routePattern(c)),
 			slog.Int("code", status),
 			slog.String("error_code", string(errfiber.Code(c))),
@@ -97,7 +97,12 @@ func atBoundary(render fiber.ErrorHandler) fiber.ErrorHandler {
 }
 
 func logFinished(ctx context.Context, c fiber.Ctx, start time.Time) {
-	slox.Info(ctx, "finished http request",
+	// The procedure is a new string per request; not built when nothing logs it.
+	if !slox.Enabled(ctx, slog.LevelInfo) {
+		return
+	}
+
+	slox.InfoAttrs(ctx, "finished http request",
 		slog.String("procedure", c.Method()+" "+routePattern(c)),
 		slog.Int("code", c.Response().StatusCode()),
 		slog.Int64("duration_ms", time.Since(start).Milliseconds()))

@@ -67,7 +67,17 @@ func (e *AppError) Is(target error) bool {
 // out, including the cause, which carries its own stack when it is an oops
 // error.
 func (e *AppError) LogValue() slog.Value {
-	attrs := []slog.Attr{slog.String("message", e.Message), slog.String("code", string(e.Code))}
+	// Sized once: appending to a two-element slice would regrow it for a
+	// reason and again for a cause.
+	size := 2
+	for _, set := range [...]bool{e.Reason != "", e.Domain != "", len(e.Meta) > 0, len(e.Fields) > 0, e.cause != nil} {
+		if set {
+			size++
+		}
+	}
+
+	attrs := make([]slog.Attr, 0, size)
+	attrs = append(attrs, slog.String("message", e.Message), slog.String("code", string(e.Code)))
 	if e.Reason != "" {
 		attrs = append(attrs, slog.String("reason", e.Reason))
 	}
@@ -97,10 +107,13 @@ func (e *AppError) clone() *AppError {
 
 // WithField returns a copy with a FieldViolation appended.
 func (e *AppError) WithField(field, desc string) *AppError {
-	c := e.clone()
-	c.Fields = append(c.Fields, FieldViolation{Field: field, Description: desc})
+	c := *e
+	c.Meta = maps.Clone(e.Meta)
+	// Clipped, so that append copies the violations and adds the new one in a
+	// single allocation instead of cloning first and growing after.
+	c.Fields = append(slices.Clip(e.Fields), FieldViolation{Field: field, Description: desc})
 
-	return c
+	return &c
 }
 
 // WithMeta returns a copy with Meta[k] set to v.
@@ -233,24 +246,30 @@ func FromError(err error) *AppError {
 		return nil
 	}
 
-	var appErr *AppError
-	if stderrors.As(err, &appErr) {
+	if appErr, ok := stderrors.AsType[*AppError](err); ok {
 		return appErr
 	}
 
-	var down *DownstreamError
-	if stderrors.As(err, &down) {
+	if down, ok := stderrors.AsType[*DownstreamError](err); ok {
 		return down.answer(err)
 	}
 
 	switch {
 	case stderrors.Is(err, context.DeadlineExceeded):
-		return DeadlineExceeded(genericMessage(CodeDeadlineExceeded)).WithCause(err)
+		return caused(DeadlineExceeded(genericMessage(CodeDeadlineExceeded)), err)
 	case stderrors.Is(err, context.Canceled):
-		return Canceled(genericMessage(CodeCanceled)).WithCause(err)
+		return caused(Canceled(genericMessage(CodeCanceled)), err)
 	}
 
-	return Internal(genericMessage(CodeInternal)).WithCause(err)
+	return caused(Internal(genericMessage(CodeInternal)), err)
+}
+
+// caused sets the cause of an error nothing else holds yet, which WithCause
+// would copy first.
+func caused(e *AppError, cause error) *AppError {
+	e.cause = cause
+
+	return e
 }
 
 // CodeOf returns the code a caller would be told for err by FromError, and ""
@@ -263,8 +282,16 @@ func CodeOf(err error) Code {
 }
 
 func genericMessage(code Code) string {
-	if code == CodeInternal {
+	// The codes FromError answers with on its own, spelled out so that a
+	// request that timed out does not build its message from the code.
+	switch code {
+	case CodeInternal:
 		return "internal error"
+	case CodeDeadlineExceeded:
+		return "deadline exceeded"
+	case CodeCanceled:
+		return "canceled"
+	default:
+		return strings.ToLower(strings.ReplaceAll(string(code), "_", " "))
 	}
-	return strings.ToLower(strings.ReplaceAll(string(code), "_", " "))
 }

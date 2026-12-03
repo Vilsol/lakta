@@ -127,7 +127,7 @@ func (b boundary) render(ctx context.Context, procedure string, err error) error
 	if answer.HTTP >= http.StatusInternalServerError {
 		level = slog.LevelError
 	}
-	slox.Log(ctx, level, "grpc call failed",
+	slox.LogAttrs(ctx, level, "grpc call failed",
 		slog.String("procedure", procedure),
 		slog.String("code", CodeName(status.Code(rendered))),
 		slog.String("error_code", string(answer.Code)),
@@ -139,8 +139,8 @@ func (b boundary) render(ctx context.Context, procedure string, err error) error
 // answer returns what the caller is told about err, as the AppError that
 // describes it and as the status that goes on the wire.
 func (b boundary) answer(err error) (*apperrors.AppError, error) {
-	var appErr *apperrors.AppError
-	if !stderrors.As(err, &appErr) {
+	appErr, ok := stderrors.AsType[*apperrors.AppError](err)
+	if !ok {
 		// Only the returned error itself: a status under a wrap came from a
 		// call this service made, and grpc-go would send the wrap text along.
 		if _, native := err.(interface{ GRPCStatus() *status.Status }); native {

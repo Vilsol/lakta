@@ -71,11 +71,12 @@ func (s *StructValidator) Validate(out any) error {
 		return nil
 	}
 
-	var ve validator.ValidationErrors
-	if stderrors.As(err, &ve) {
+	if ve, ok := stderrors.AsType[validator.ValidationErrors](err); ok {
+		// Filled in place: WithField would copy the error once per violation.
 		appErr := pkgerrors.Validation("validation failed")
+		appErr.Fields = make([]pkgerrors.FieldViolation, 0, len(ve))
 		for _, fe := range ve {
-			appErr = appErr.WithField(fieldName(fe), fe.Tag())
+			appErr.Fields = append(appErr.Fields, pkgerrors.FieldViolation{Field: fieldName(fe), Description: fe.Tag()})
 		}
 		return appErr
 	}

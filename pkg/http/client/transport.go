@@ -98,8 +98,7 @@ func mapTransportFailure(next http.RoundTripper) http.RoundTripper {
 
 		// Turned away by a slot further in (a circuit breaker, a credentials
 		// failure): already said in this service's own words.
-		var own *apperrors.AppError
-		if errors.As(err, &own) {
+		if _, own := errors.AsType[*apperrors.AppError](err); own {
 			return nil, err //nolint:wrapcheck // the slot's own error passes through unchanged
 		}
 

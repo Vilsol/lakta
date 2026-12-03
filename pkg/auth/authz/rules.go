@@ -50,8 +50,11 @@ func Authenticated() Rule {
 // AnyScope allows a caller holding at least one of the scopes.
 func AnyScope(scopes ...string) Rule {
 	return Rule{check: func(_ context.Context, p *verifier.Principal) error {
-		if slices.ContainsFunc(scopes, p.HasScope) {
-			return nil
+		// A plain loop: handing p.HasScope to slices.ContainsFunc allocates a closure per call.
+		for _, scope := range scopes { //nolint:modernize // see above
+			if p.HasScope(scope) {
+				return nil
+			}
 		}
 		return fmt.Errorf("caller holds none of the scopes %v", scopes)
 	}}
@@ -72,8 +75,10 @@ func AllScopes(scopes ...string) Rule {
 // Role allows a caller holding at least one of the roles.
 func Role(roles ...string) Rule {
 	return Rule{check: func(_ context.Context, p *verifier.Principal) error {
-		if slices.ContainsFunc(roles, p.HasRole) {
-			return nil
+		for _, role := range roles { //nolint:modernize // slices.ContainsFunc would allocate a closure per call
+			if p.HasRole(role) {
+				return nil
+			}
 		}
 		return fmt.Errorf("caller holds none of the roles %v", roles)
 	}}
@@ -105,9 +110,10 @@ func (r Rules) Authorize(ctx context.Context, procedure string) error {
 	}
 
 	err := rule.check(ctx, principal)
-
-	var own *apperrors.AppError
-	if err == nil || errors.As(err, &own) {
+	if err == nil {
+		return nil
+	}
+	if _, own := errors.AsType[*apperrors.AppError](err); own {
 		return err
 	}
 

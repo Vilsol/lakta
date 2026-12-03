@@ -369,6 +369,30 @@ With these defaults a request ID accepted by any server transport follows every 
 
 Details per module: [gRPC client](/lakta/modules/grpc-client/#client-pipeline), [Connect client](/lakta/modules/connect/#client-pipeline), [HTTP client](/lakta/modules/http-client/#pipeline).
 
+## What the defaults cost
+
+Every default runs on every request, so each is measured. Allocations per request are exact; the times are from one desktop machine and only show proportion. Each row drives the transport in memory, with no collector configured, so telemetry runs on the no-op provider.
+
+| One request or call | Library alone | lakta defaults | Defaults without the telemetry slot |
+|---|---|---|---|
+| fiber, `GET` with a route parameter | 2 allocations, 0.25 µs | 87, 8.2 µs | 24, 2.0 µs |
+| Connect, unary | 28, 1.8 µs | 61, 5.1 µs | 43, 4.0 µs |
+| gRPC, unary, client and server together | 150, 17 µs | 225, 28 µs | 187, 26 µs |
+| gRPC client, unary, with its server | 151, 17 µs | 213, 24 µs | 178, 24 µs |
+| Connect client, unary, with its server | 68, 4.5 µs | 103, 7.4 µs | 84, 5.8 µs |
+| HTTP client, one round trip over a stub | 1, 0.03 µs | 37, 2.6 µs | 12, 0.6 µs |
+| A background task through the default task slots | 0, 3 ns | 3 inside a request, 14 outside one | no telemetry slot by default |
+
+What stands out:
+
+- **Telemetry is the largest default on every transport**, and it costs that much before anything is exported: on fiber it is 63 of the 87 allocations. The cost is in the instrumentation libraries. A service that exports no traces or metrics can empty the slot with `ReplaceSlot(SlotTelemetry)`.
+- **The request ID is the next**, at 13 to 15 allocations: generating or checking the ID, the response header, and giving the request's logger the `request_id` attribute.
+- **Access log, error boundary, recovery, deadline and validation cost almost nothing on a request that succeeds.** The access log formats one line; with the log level above `info` it builds nothing.
+- **A failed request costs more than a successful one**, since it is rendered and logged with its cause: about 10 more allocations on fiber and gRPC, 30 on Connect.
+- **On fiber, naming a request by its route pattern scans the routes in order**, like fiber's own router: about 0.5 µs for an early route and 1.3 µs for the fiftieth.
+
+The numbers come from benchmarks kept next to the code: `mise run bench` runs them all, and `mise run bench Request` runs those whose name matches. The pieces lakta owns also have allocation budgets, written as ordinary tests (`TestAllocBudget…`), so a change that makes the request path allocate more fails the normal test run.
+
 ## Writing an add-on
 
 An add-on is a function that returns a constructor. The constructor declares what it needs as parameters, so the application passes the add-on to `WithSlot` and lists the module providing those dependencies anywhere in the runtime.

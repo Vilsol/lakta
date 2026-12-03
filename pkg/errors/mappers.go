@@ -37,8 +37,7 @@ func (m *Mappers) FromError(err error) *AppError {
 		return nil
 	}
 
-	var appErr *AppError
-	if stderrors.As(err, &appErr) {
+	if appErr, ok := stderrors.AsType[*AppError](err); ok {
 		return appErr
 	}
 

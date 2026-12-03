@@ -37,3 +37,9 @@ func TestCodeName_MatchesConnectSpelling(t *testing.T) {
 		testza.AssertEqual(t, name, errgrpc.CodeName(code))
 	}
 }
+
+func TestCodeName_UnknownCodeIsSpelledFromGRPC(t *testing.T) {
+	t.Parallel()
+
+	testza.AssertEqual(t, "code(99)", errgrpc.CodeName(codes.Code(99)))
+}

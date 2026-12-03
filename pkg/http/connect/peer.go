@@ -55,14 +55,22 @@ func (c *Config) peerAuthActive() bool {
 // trusted_ip_callers. The raw header never reaches handlers.
 func (c *Config) peerMiddleware(next http.Handler) http.Handler {
 	errWriter := connect.NewErrorWriter()
+	// Canonical once: net/http canonicalizes "X-Client-IP" on every lookup, and
+	// that spelling is not canonical, so each lookup would copy it.
+	clientIPHeader := http.CanonicalHeaderKey(ClientIPHeader)
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ctx := r.Context()
 		peer := peerFromTLS(r.TLS)
 
+		// A plaintext request without a client IP keeps its context, and is
+		// then passed on as it is: WithContext copies the request.
+		derived := false
+
 		if peer != "" {
 			ctx = context.WithValue(ctx, peerIDKey{}, peer)
 			ctx = slox.With(ctx, slog.String("caller_spiffe_id", peer))
+			derived = true
 		}
 
 		if c.peerAuthActive() && (peer == "" || !slices.Contains(c.AllowedCallers, peer)) {
@@ -78,16 +86,21 @@ func (c *Config) peerMiddleware(next http.Handler) http.Handler {
 			return
 		}
 
-		raw := r.Header.Get(ClientIPHeader)
-		r.Header.Del(ClientIPHeader)
+		raw := r.Header.Get(clientIPHeader)
+		r.Header.Del(clientIPHeader)
 		if raw != "" && peer != "" && slices.Contains(c.TrustedIPCallers, peer) {
 			if addr, err := netip.ParseAddr(raw); err == nil {
 				ctx = WithClientIP(ctx, addr)
 				ctx = slox.With(ctx, slog.String("client_ip", addr.String()))
+				derived = true
 			}
 		}
 
-		next.ServeHTTP(w, r.WithContext(ctx))
+		if derived {
+			r = r.WithContext(ctx)
+		}
+
+		next.ServeHTTP(w, r)
 	})
 }
 

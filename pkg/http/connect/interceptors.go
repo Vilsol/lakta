@@ -64,7 +64,9 @@ func logFinished(ctx context.Context, procedure string, start time.Time, err err
 	if err != nil {
 		code = connect.CodeOf(err).String()
 	}
-	slox.Info(ctx, "finished connect call",
+	// InfoAttrs, not Info: attributes passed as ...any are each boxed, whether
+	// or not the level is on.
+	slox.InfoAttrs(ctx, "finished connect call",
 		slog.String("procedure", procedure),
 		slog.String("code", code),
 		slog.Int64("duration_ms", time.Since(start).Milliseconds()))

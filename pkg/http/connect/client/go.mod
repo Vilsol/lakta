@@ -12,6 +12,7 @@ require (
 	github.com/Vilsol/lakta/pkg/http/connect v0.5.1
 	github.com/Vilsol/lakta/pkg/testkit v0.5.1
 	github.com/samber/oops v1.23.0
+	go.opentelemetry.io/otel/sdk v1.44.0
 	golang.org/x/oauth2 v0.36.0
 	google.golang.org/genproto/googleapis/rpc v0.0.0-20260803160001-6ac0973c030d
 	google.golang.org/grpc v1.83.2

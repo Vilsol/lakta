@@ -145,8 +145,8 @@ func Code(c fiber.Ctx) apperrors.Code {
 }
 
 func (cfg config) problem(err error) problemDetail {
-	var appErr *apperrors.AppError
-	if !stderrors.As(err, &appErr) {
+	appErr, ok := stderrors.AsType[*apperrors.AppError](err)
+	if !ok {
 		// Only the returned error itself: a fiber.Error already says how it
 		// wants to be answered, but one under a wrap is another call's failure.
 		if fe, ok := err.(*fiber.Error); ok { //nolint:errorlint // a wrapped *fiber.Error must not match
@@ -154,8 +154,7 @@ func (cfg config) problem(err error) problemDetail {
 		}
 
 		// The parser's text names Go types and fields, so it stays in the log.
-		var bindErr *fiber.BindError
-		if stderrors.As(err, &bindErr) {
+		if bindErr, ok := stderrors.AsType[*fiber.BindError](err); ok {
 			appErr = apperrors.InvalidArgument("malformed request " + bindErr.Source).WithCause(err)
 		} else {
 			appErr = cfg.mappers.FromError(err)

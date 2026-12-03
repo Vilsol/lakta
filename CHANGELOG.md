@@ -58,6 +58,9 @@ covered step by step, with every removed option and renamed symbol, in the
   ...) fails the activity without a retry, and the failure's type is the code.
 
 ### Changed
+- The request path is measured: benchmarks sit next to the code (`mise run bench`), the pieces lakta
+  owns have allocation budgets as tests, and the per-request waste they exposed is removed (log
+  attributes built with the level off, `errors.As` on success paths, copies in `FromError`).
 - The otel module bounds its shutdown flush with `shutdown_timeout` (default `5s`) and no longer
   fails the exit when the collector is unreachable, unless `required` is set.
 - The example services have an end-to-end test (`examples/microservices/e2e`), run by

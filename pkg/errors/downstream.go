@@ -59,16 +59,15 @@ func (e *DownstreamError) LogValue() slog.Value {
 
 func (e *DownstreamError) answer(cause error) *AppError {
 	if e.Code.transient() {
-		return Unavailable("service unavailable").WithCause(cause)
+		return caused(Unavailable("service unavailable"), cause)
 	}
-	return Internal(genericMessage(CodeInternal)).WithCause(cause)
+	return caused(Internal(genericMessage(CodeInternal)), cause)
 }
 
 // DownstreamCode returns the code the callee answered when err is the failure
 // of a downstream call, and "" otherwise.
 func DownstreamCode(err error) Code {
-	var down *DownstreamError
-	if stderrors.As(err, &down) {
+	if down, ok := stderrors.AsType[*DownstreamError](err); ok {
 		return down.Code
 	}
 	return ""
@@ -79,8 +78,8 @@ func DownstreamCode(err error) Code {
 // this service's caller. It is for a gateway or a thin facade; any other err,
 // nil included, is returned unchanged.
 func Forward(err error) error {
-	var down *DownstreamError
-	if !stderrors.As(err, &down) {
+	down, ok := stderrors.AsType[*DownstreamError](err)
+	if !ok {
 		return err
 	}
 

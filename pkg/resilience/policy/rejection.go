@@ -25,9 +25,14 @@ import (
 //
 //	lakta.Provide(func() *apperrors.Mappers { return apperrors.NewMappers(policy.Rejection) })
 func Rejection(err error) (*apperrors.AppError, bool) {
+	// The add-ons ask after every execution, and nearly all of them succeed.
+	if err == nil {
+		return nil, false
+	}
+
 	// An AppError already in the chain is the answer, whatever it wraps.
-	var answered *apperrors.AppError
-	if errors.As(err, &answered) {
+	// AsType, not As: the target As is given is allocated on every call.
+	if _, answered := errors.AsType[*apperrors.AppError](err); answered {
 		return nil, false
 	}
 

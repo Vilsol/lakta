@@ -127,3 +127,28 @@ var (
 	_ authz.Coverage         = authz.Rules{}
 	_ authz.PublicProcedures = authz.Rules{}
 )
+
+// Authorization runs on every request, so allowing one must not allocate.
+//
+//nolint:paralleltest // testing.AllocsPerRun must not run beside other tests
+func TestRules_AllowingACallDoesNotAllocate(t *testing.T) {
+	if testing.CoverMode() != "" {
+		t.Skip("coverage instrumentation allocates")
+	}
+
+	table, ctx := rules(), as([]string{scopeRead}, roleAdmin)
+
+	for _, procedure := range []string{getNote, deleteNote, pingNote, exportAudit} {
+		allocs := testing.AllocsPerRun(100, func() { _ = table.IsPublic(procedure) })
+		testza.AssertEqual(t, 0.0, allocs, procedure)
+	}
+
+	for _, procedure := range []string{getNote, deleteNote, pingNote} {
+		allocs := testing.AllocsPerRun(100, func() {
+			if err := table.Authorize(ctx, procedure); err != nil {
+				t.Fatal(err)
+			}
+		})
+		testza.AssertEqual(t, 0.0, allocs, procedure)
+	}
+}

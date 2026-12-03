@@ -150,7 +150,9 @@ func Publish[T any](ctx context.Context, bus *Bus, event T) error {
 		bus.mu.RUnlock()
 		return ErrBusClosed
 	}
-	subs := slices.Clone(bus.subs[reflect.TypeFor[T]()])
+	// Not cloned: add only appends and its remove swaps in a copy, so the
+	// elements of a slice read under the lock never change.
+	subs := bus.subs[reflect.TypeFor[T]()]
 	bus.mu.RUnlock()
 
 	var errs []error

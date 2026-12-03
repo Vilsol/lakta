@@ -267,9 +267,9 @@ func exemptsHealth(slot Slot) bool {
 // skipForHealth wraps an entry so calls to the built-in health service go
 // straight to the next interceptor.
 func skipForHealth(entry Interceptors) Interceptors {
-	isHealth := func(fullMethod string) bool {
-		return strings.HasPrefix(fullMethod, "/"+healthpb.Health_ServiceDesc.ServiceName+"/")
-	}
+	// Built once: every call through an exempt slot asks.
+	prefix := "/" + healthpb.Health_ServiceDesc.ServiceName + "/"
+	isHealth := func(fullMethod string) bool { return strings.HasPrefix(fullMethod, prefix) }
 
 	wrapped := Interceptors{}
 

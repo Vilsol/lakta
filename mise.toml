@@ -62,6 +62,19 @@ set -e
 ( cd ./examples/microservices && go test -race -tags integration -count=1 ./e2e/... )
 """
 
+[tasks.bench]
+dir = "{{ config_root }}"
+description = "Run the benchmarks of every package that has any, with allocation counts (mise run bench Request narrows by name)"
+usage = '''
+arg "[pattern]" help="Regexp matched against benchmark names" default="."
+'''
+run = '''
+set -e
+for d in $(grep -rl --include='*_test.go' '^func Benchmark' pkg | xargs -n1 dirname | sort -u); do
+  ( cd "$d" && go test -run '^$' -bench "$usage_pattern" -benchmem . )
+done
+'''
+
 [tasks.govulncheck]
 run = "go run golang.org/x/vuln/cmd/govulncheck@latest ./..."
 

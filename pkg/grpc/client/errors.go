@@ -69,8 +69,7 @@ func mapError(ctx context.Context, err error) error {
 
 	// Rejected by a slot further in (a circuit breaker, a credentials
 	// failure): already said in this service's own words.
-	var own *apperrors.AppError
-	if errors.As(err, &own) {
+	if _, own := errors.AsType[*apperrors.AppError](err); own {
 		return err
 	}
 

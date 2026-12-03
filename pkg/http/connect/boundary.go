@@ -60,8 +60,8 @@ func (b errorBoundaryInterceptor) WrapStreamingHandler(next connect.StreamingHan
 }
 
 func (b errorBoundaryInterceptor) render(ctx context.Context, procedure string, err error) error {
-	var appErr *apperrors.AppError
-	if !stderrors.As(err, &appErr) {
+	appErr, own := stderrors.AsType[*apperrors.AppError](err)
+	if !own {
 		// Only the returned error itself: a *connect.Error under a wrap came
 		// from a call this service made and is not its answer.
 		if native, ok := err.(*connect.Error); ok { //nolint:errorlint // a wrapped *connect.Error must not match
@@ -86,7 +86,7 @@ func logFailure(ctx context.Context, procedure string, err error, code connect.C
 	if answer.HTTP >= http.StatusInternalServerError {
 		level = slog.LevelError
 	}
-	slox.Log(ctx, level, "connect call failed",
+	slox.LogAttrs(ctx, level, "connect call failed",
 		slog.String("procedure", procedure),
 		slog.String("code", code.String()),
 		slog.String("error_code", string(answer.Code)),

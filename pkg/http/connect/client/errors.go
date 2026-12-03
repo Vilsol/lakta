@@ -20,8 +20,7 @@ import (
 func mapError(ctx context.Context, err error) error {
 	// Rejected by a slot further in (a circuit breaker, the credentials):
 	// already said in this service's own words.
-	var own *apperrors.AppError
-	if stderrors.As(err, &own) {
+	if _, own := stderrors.AsType[*apperrors.AppError](err); own {
 		return err
 	}
 
@@ -29,8 +28,8 @@ func mapError(ctx context.Context, err error) error {
 		return fmt.Errorf("%w: %w", ctxErr, err)
 	}
 
-	var cerr *connect.Error
-	if !stderrors.As(err, &cerr) {
+	cerr, ok := stderrors.AsType[*connect.Error](err)
+	if !ok {
 		return err
 	}
 

@@ -88,15 +88,18 @@ func (r TaskRunner) Run(ctx context.Context, task Task, fn func(context.Context)
 // where an escaped panic would end the process. SlotRecovery sits inside the
 // outer slots and can be emptied, so a panic that gets past it is caught
 // here, logged and returned as an error.
-func (r TaskRunner) RunGuarded(ctx context.Context, task Task, fn func(context.Context) error) error {
-	var err error
-	if recovered := panics.Try(func() { err = r.Run(ctx, task, fn) }); recovered != nil {
-		slox.Error(ctx, "task panicked outside the recovery slot", slog.String("kind", task.Kind), slog.String("task", task.Name),
-			slog.String("panic", recovered.String()))
-		return recovered.AsError() //nolint:wrapcheck // the recovered panic is the error
-	}
+func (r TaskRunner) RunGuarded(ctx context.Context, task Task, fn func(context.Context) error) (err error) {
+	// Recovered here and not through panics.Try, which allocates on every call.
+	defer func() {
+		if p := recover(); p != nil {
+			recovered := panics.NewRecovered(1, p)
+			slox.Error(ctx, "task panicked outside the recovery slot", slog.String("kind", task.Kind), slog.String("task", task.Name),
+				slog.String("panic", recovered.String()))
+			err = recovered.AsError()
+		}
+	}()
 
-	return err
+	return r.Run(ctx, task, fn)
 }
 
 // DefaultTaskSlots is the pipeline every task-running module starts from: the
@@ -131,12 +134,16 @@ func TaskRequestID() TaskMiddleware {
 // TaskRecovery turns a panic in the task into an error, which TaskFailureLog
 // logs with its stack.
 func TaskRecovery() TaskMiddleware {
-	return func(ctx context.Context, _ Task, next func(context.Context) error) error {
-		var err error
-		if recovered := panics.Try(func() { err = next(ctx) }); recovered != nil {
-			return recovered.AsError()
-		}
-		return err
+	return func(ctx context.Context, _ Task, next func(context.Context) error) (err error) {
+		// Recovered here and not through panics.Try, which allocates on every task.
+		defer func() {
+			if p := recover(); p != nil {
+				recovered := panics.NewRecovered(1, p)
+				err = recovered.AsError()
+			}
+		}()
+
+		return next(ctx)
 	}
 }
 
@@ -150,12 +157,11 @@ func TaskFailureLog() TaskMiddleware {
 			return nil
 		}
 
-		var recovered *panics.ErrRecovered
-		if errors.As(err, &recovered) {
-			slox.Error(ctx, "task panicked", slog.String("kind", task.Kind), slog.String("task", task.Name),
+		if recovered, ok := errors.AsType[*panics.ErrRecovered](err); ok {
+			slox.ErrorAttrs(ctx, "task panicked", slog.String("kind", task.Kind), slog.String("task", task.Name),
 				slog.String("panic", recovered.String()))
 		} else {
-			slox.Error(ctx, "task failed", slog.String("kind", task.Kind), slog.String("task", task.Name),
+			slox.ErrorAttrs(ctx, "task failed", slog.String("kind", task.Kind), slog.String("task", task.Name),
 				slog.Any("error", err))
 		}
 
@@ -175,7 +181,7 @@ func TaskLog() TaskMiddleware {
 		if err != nil {
 			code = "error"
 		}
-		slox.Info(ctx, "finished task", slog.String("kind", task.Kind), slog.String("task", task.Name),
+		slox.InfoAttrs(ctx, "finished task", slog.String("kind", task.Kind), slog.String("task", task.Name),
 			slog.String("code", code), slog.Int64("duration_ms", time.Since(start).Milliseconds()))
 
 		return err

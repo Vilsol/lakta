@@ -21,5 +21,10 @@ func RequestID(ctx context.Context) string {
 // context logger as request_id. Transports call it from their request-ID slot.
 func WithRequestID(ctx context.Context, id string) context.Context {
 	ctx = context.WithValue(ctx, requestIDKey{}, id)
-	return slox.With(ctx, slog.String("request_id", id))
+
+	// Not slox.With: its variadic any boxes the attribute for slog to unbox
+	// again, on every request.
+	logger := slog.New(slox.From(ctx).Handler().WithAttrs([]slog.Attr{slog.String("request_id", id)}))
+
+	return slox.Into(ctx, logger)
 }

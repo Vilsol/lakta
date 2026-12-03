@@ -46,7 +46,9 @@ func accessLogInterceptors(c *Config) Interceptors {
 }
 
 func logFinished(ctx context.Context, procedure string, start time.Time, err error) {
-	slox.Info(ctx, "finished grpc call",
+	// InfoAttrs, not Info: attributes passed as ...any are each boxed, whether
+	// or not the level is on.
+	slox.InfoAttrs(ctx, "finished grpc call",
 		slog.String("procedure", procedure),
 		slog.String("code", errgrpc.CodeName(status.Code(err))),
 		slog.Int64("duration_ms", time.Since(start).Milliseconds()))

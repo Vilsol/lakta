@@ -10,12 +10,14 @@ require (
 	github.com/Vilsol/lakta/pkg/errors/fiber v0.5.1
 	github.com/Vilsol/lakta/pkg/http/fiber v0.5.1
 	github.com/Vilsol/lakta/pkg/testkit v0.5.1
+	github.com/Vilsol/slox v0.1.0
 	github.com/gofiber/fiber/v3 v3.4.0
 	github.com/hellofresh/health-go/v5 v5.5.5
 	github.com/knadh/koanf/providers/confmap v1.0.0
 	github.com/knadh/koanf/v2 v2.3.5
 	github.com/lestrrat-go/jwx/v3 v3.2.0
 	github.com/samber/oops v1.23.0
+	github.com/valyala/fasthttp v1.72.0
 )
 
 require (
@@ -23,7 +25,6 @@ require (
 	atomicgo.dev/cursor v0.2.0 // indirect
 	atomicgo.dev/keyboard v0.2.10 // indirect
 	atomicgo.dev/schedule v0.1.0 // indirect
-	github.com/Vilsol/slox v0.1.0 // indirect
 	github.com/andybalholm/brotli v1.2.2 // indirect
 	github.com/cespare/xxhash/v2 v2.3.0 // indirect
 	github.com/clipperhouse/uax29/v2 v2.7.0 // indirect
@@ -76,7 +77,6 @@ require (
 	github.com/spf13/pflag v1.0.10 // indirect
 	github.com/tinylib/msgp v1.6.4 // indirect
 	github.com/valyala/bytebufferpool v1.0.0 // indirect
-	github.com/valyala/fasthttp v1.72.0 // indirect
 	github.com/valyala/fastjson v1.6.10 // indirect
 	github.com/xo/terminfo v0.0.0-20220910002029-abceb7e1c41e // indirect
 	go.opentelemetry.io/auto/sdk v1.2.1 // indirect

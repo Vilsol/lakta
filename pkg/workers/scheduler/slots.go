@@ -79,9 +79,9 @@ func jobSpan(tp lakta.Optional[oteltrace.TracerProvider]) lakta.TaskMiddleware {
 		err := next(ctx)
 
 		// The recovery slot further in has turned a panic into this error.
-		var recovered *panics.ErrRecovered
+		_, panicked := errors.AsType[*panics.ErrRecovered](err)
 		switch {
-		case errors.As(err, &recovered):
+		case panicked:
 			span.SetStatus(codes.Error, "panic")
 		case err != nil:
 			span.SetStatus(codes.Error, err.Error())

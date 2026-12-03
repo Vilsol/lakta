@@ -26,8 +26,9 @@ func (requestIDInterceptor) WrapUnary(next connect.UnaryFunc) connect.UnaryFunc 
 		if resp != nil {
 			resp.Header().Set(RequestIDHeader, id)
 		}
-		var cerr *connect.Error
-		if stderrors.As(err, &cerr) {
+		// AsType, not As: the target As is given is allocated on every call,
+		// whether or not it failed.
+		if cerr, ok := stderrors.AsType[*connect.Error](err); ok {
 			cerr.Meta().Set(RequestIDHeader, id)
 		}
 		return resp, err
