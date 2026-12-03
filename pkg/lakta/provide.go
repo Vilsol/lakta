@@ -19,6 +19,11 @@ type provideModule struct {
 func Provide(constructors ...any) Module { //nolint:ireturn
 	m := &provideModule{}
 	for _, fn := range constructors {
+		// The call shape of the removed lakta.Provide(ctx, provider) still compiles.
+		if _, isContext := fn.(context.Context); isContext {
+			panic("lakta.Provide: got a context.Context; Provide takes constructor functions and returns a module for NewRuntime. " +
+				"To register a value inside Init, return it from Init or use lakta.ProvideValue(ctx, value)")
+		}
 		m.constructors = append(m.constructors, NewConstructor(fn))
 	}
 	return m

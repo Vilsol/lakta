@@ -126,6 +126,7 @@ func (r *Runtime) run(ctx context.Context) error {
 
 	// Init durations and states are now recorded; render the wiring report.
 	emitWiringReport(ctx, info)
+	warnOnVersionSkew(ctx)
 
 	// Phase 1: Start async modules (non-blocking setup).
 	if err := startAsync(ctx, sorted, info); err != nil {

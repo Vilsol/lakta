@@ -4,6 +4,102 @@ All modules are versioned in lockstep; one entry per repo version.
 
 ## Unreleased
 
+This release breaks wiring, module, config and middleware APIs. Upgrading from v0.5.1 is
+covered step by step, with every removed option and renamed symbol, in the
+[migration guide](https://vilsol.github.io/lakta/guides/migrating-to-06/)
+(`docs/src/content/docs/guides/migrating-to-0.6.md`).
+
+### Added
+- Constructor injection: `lakta.Provide(constructors...)` builds application values at startup,
+  and the options that host application code accept constructors (gRPC `WithService`, fiber
+  `WithRouter`, Connect `WithService`/`WithHandler`, Temporal `WithRegistrar`, scheduler
+  `WithJob`). `lakta.Optional[T]`, `lakta.Instances[T]`, `lakta.InvokeNamed`,
+  `lakta.MustInvoke`, `lakta.NewContext` and `lakta.InitModule`.
+- Named module instances: values are registered per instance name, so two instances of a
+  module that provide the same type run side by side. `config.Base[C]`, `lakta.Disableable`
+  and `Runtime.Ready()` for module authors.
+- Strict, validated configuration: unknown keys, `required`/`enum` tags and `Validate()`
+  methods are checked before any module initialises and reported together.
+  `config.WithStrict()` also rejects sections no module reads.
+- A `native` config block (`config.Native[T]`) exposes the remaining fields of a library's
+  config struct on fiber, Connect, the management server, pgx, tint and Temporal.
+- One request pipeline for fiber, gRPC and Connect: `WithSlot`, `ReplaceSlot` and
+  `WithRequiredSlots` over a fixed order of slots, with built-in telemetry, request ID, access
+  log, error rendering, panic recovery, deadline and validation. `apperrors.Mappers` maps
+  foreign errors once for all transports; `lakta.RequestID` reads the request ID on any of them.
+- The same slots around background work (`lakta.TaskMiddleware` on the scheduler, the worker
+  pool, the event bus and Temporal activities) and around outbound calls (`lakta.ClientSlot` on
+  the gRPC and Connect clients).
+- New modules `pkg/http/client` (an `*http.Client` per instance), `pkg/resilience/http` and
+  `pkg/resilience/connect`.
+- gRPC keepalive settings, `default_deadline` on the gRPC and fiber servers and `max_deadline`
+  on the gRPC server, `grpcserver.WithServerOptions`, `grpcserver.WithTapHandle` and
+  `grpcclient.WithDialOptions`.
+- One error vocabulary. An `*apperrors.AppError` is the only way to say what a caller should
+  see; any other error a handler returns, oops errors included, is `INTERNAL` and goes to the
+  log. `WithReason` and `WithDomain`, constructors for every code, the code `CANCELED` (499),
+  `apperrors.CodeOf`, and `AppError.LogValue`, so a failure line shows the code, reason,
+  metadata and cause.
+- `*apperrors.DownstreamError`: what the gRPC and Connect clients return for a failed call,
+  with the callee's answer as data. `apperrors.DownstreamCode` reads the callee's code and
+  `apperrors.Forward` passes its answer on.
+- problem+json carries `reason`, `domain` and `metadata`, as `ErrorInfo` does on gRPC and
+  Connect. A request body fiber cannot parse is `INVALID_ARGUMENT` instead of a 500.
+- Temporal activities: an `AppError` with a permanent code (`NOT_FOUND`, `INVALID_ARGUMENT`,
+  ...) fails the activity without a retry, and the failure's type is the code.
+
+### Changed
+- **Breaking:** a module's `Init` signature is its dependency declaration. `lakta.Module` is
+  `Shutdown` only, every built-in module's `Init` has its own parameters and results, and tests
+  drive it with `lakta.InitModule`.
+- **Breaking:** unknown config keys, values outside a declared set and zeros a library used to
+  replace are startup errors. fiber's passthrough keys move under `native`; slog's
+  `global_default` is `global`.
+- **Breaking:** the add-on packages are named `authfiber`, `authgrpc`, `errfiber`, `errgrpc`,
+  `resfiber`, `resgrpc`, `valfiber` and `valgrpc` (import paths unchanged) and are built with
+  `New(opts...)` for a slot. `connect.WithSlot` appends instead of replacing, `connect.SlotOtel`
+  is `SlotTelemetry`, `connect.RequestID` is `lakta.RequestID`.
+- **Breaking:** fiber and gRPC servers render errors, validate requests, assign request IDs
+  and (fiber) write an access log by default; their handlers receive the real request context.
+  The gRPC access and failure logs and the scheduler, pool and bus failure logs have new
+  messages and field names.
+- **Breaking:** gRPC client unary calls are capped by `max_deadline` (30s) and forward the
+  request ID.
+- **Breaking:** the three server boundaries classify a returned error the same way. An oops
+  error is always `INTERNAL` (the `Class*` tags and the canonical-`Code()` rule are gone), a
+  native status passes through only when returned bare, and a cancelled request is `CANCELED`
+  on every transport (it was `INTERNAL` on fiber and gRPC and `ABORTED` on Connect).
+- **Breaking:** the error of a gRPC client call returned from a handler is `UNAVAILABLE` or
+  `INTERNAL`; the callee's status is no longer forwarded from a gRPC handler unless the handler
+  calls `apperrors.Forward`.
+- **Breaking:** the `AppError` builders (`WithField`, `WithMeta`, `WithCause`) return a copy
+  instead of changing the receiver.
+- **Breaking:** `apperrors.New` with a code outside the canonical set is `INTERNAL`; use
+  `WithReason`. An `INTERNAL` answer sends no reason, domain, metadata or field violations.
+- **Breaking:** resilience rejections are `AppError`s on every transport, and a full bulkhead
+  or an exceeded adaptive limiter is `RESOURCE_EXHAUSTED` (429) instead of `UNAVAILABLE`.
+- The failure lines `grpc call failed`, `connect call failed` and `http request failed` share
+  their fields: `procedure`, `code`, `error_code` and `error`.
+- The microservices example and the documentation follow the one rule for errors: handlers
+  return an `AppError` or a wrapped failure and never write an error response.
+- The pgx health check is named `postgres-<instance>`; pgx provides its pool during `Init`.
+  A disabled actuator no longer shuts the service down at boot.
+
+### Removed
+- `github.com/samber/do/v2`, and with it `lakta.Provide[T](ctx, provider)`, `lakta.GetInjector`,
+  `lakta.WithInjector`, `testkit.WithProvider`, `testkit.SliceProvide` and the `Injector()`
+  accessors.
+- 72 `WithXxx` options that only set one config field; set the field in a `func(*Config)`
+  literal.
+- `config.Passthrough`, the per-module `Config.LoadFromKoanf` methods,
+  `fiberserver.WithRouterCtx`, `sql.Module.GetInstance`, `reflectcfg.ParseGoMod`, and the
+  per-kind auth and resilience constructors (`authgrpc.NewUnaryServerInterceptor`,
+  `resgrpc.NewUnaryClientInterceptor` and their siblings).
+- The `apperrors.Class*` oops tags and `connectclient.DownstreamCode` (now
+  `apperrors.DownstreamCode`).
+
+## 0.5.x
+
 ### Added
 - `connect.WithRequiredSlots`: `Init` fails when a listed interceptor slot is empty, or when a
   handler is mounted outside the slot chain (a `WithHandler` entry or a non-protobuf path).

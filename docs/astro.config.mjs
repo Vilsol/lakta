@@ -113,6 +113,7 @@ export default defineConfig({
 						{ label: 'Deploying to Production', slug: 'guides/deployment' },
 						{ label: 'Production Checklist', slug: 'guides/production-checklist' },
 						{ label: 'Microservices Example', slug: 'guides/microservices-example' },
+						{ label: 'Migrating to v0.6', slug: 'guides/migrating-to-06' },
 					],
 				},
 				{
