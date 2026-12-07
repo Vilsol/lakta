@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"log/slog"
+	"slices"
 	"strings"
 	"testing"
 
@@ -34,6 +35,11 @@ func initModule(t *testing.T, ctx context.Context, m *Module) {
 	t.Cleanup(func() { _ = m.Shutdown(context.Background()) })
 }
 
+// sortedFields exists because a composite propagator reports its fields in no fixed order.
+func sortedFields(propagator propagation.TextMapPropagator) []string {
+	return slices.Sorted(slices.Values(propagator.Fields()))
+}
+
 // injects reports whether propagator writes the trace context of a sampled span.
 func injects(t *testing.T, propagator propagation.TextMapPropagator) bool {
 	t.Helper()
@@ -59,7 +65,7 @@ func TestInit_ProvidesThePropagatorWithoutTheGlobals(t *testing.T) {
 
 	propagator, err := lakta.Invoke[propagation.TextMapPropagator](h.Ctx())
 	testza.AssertNil(t, err)
-	testza.AssertEqual(t, []string{headerTraceparent, "tracestate"}, propagator.Fields())
+	testza.AssertEqual(t, []string{headerTraceparent, "tracestate"}, sortedFields(propagator))
 	testza.AssertTrue(t, injects(t, propagator))
 
 	marker.assertCurrent(t)
@@ -114,7 +120,7 @@ func TestInit_SetupFnProvidesWhatItInstalled(t *testing.T) {
 
 	propagator, err := lakta.Invoke[propagation.TextMapPropagator](h.Ctx())
 	testza.AssertNil(t, err)
-	testza.AssertEqual(t, installed.propagator.Fields(), propagator.Fields())
+	testza.AssertEqual(t, sortedFields(installed.propagator), sortedFields(propagator))
 
 	_, err = lakta.Invoke[otellog.LoggerProvider](h.Ctx())
 	testza.AssertNil(t, err)
