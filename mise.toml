@@ -179,6 +179,20 @@ run = "git diff --exit-code -- lakta.schema.json docs/public/lakta.schema.json"
 dir = "{{ config_root }}"
 run = "go run ./cmd/apicheck"
 
+[tasks.apidiff]
+dir = "{{ config_root }}"
+description = "Regenerate api-changes.txt: every incompatible Go API change of each module since its latest release tag"
+run = "go run ./cmd/apidiff"
+
+[tasks.apidiff-check]
+dir = "{{ config_root }}"
+depends = ["apidiff"]
+run = """
+if ! git diff --exit-code -- api-changes.txt; then
+  echo "api-changes.txt is stale: an incompatible API change is missing from it, or a listed one is gone. Run 'mise run apidiff', review the diff above and commit the file."; exit 1
+fi
+"""
+
 [tasks.verify-isolation]
 dir = "{{ config_root }}"
 description = "Core deps match the golden allowlist; integrations carry no sibling heavy deps"

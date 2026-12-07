@@ -21,6 +21,7 @@ go get github.com/Vilsol/lakta/pkg/workflows/temporal@latest
 
 This is a multi-module workspace. After pulling changes that touch
 dependencies, run `go work sync`. CI runs every module via `mise run ci-all`.
+A change that breaks an exported Go API comes with a regenerated `api-changes.txt`: `mise run apidiff`.
 
 ## Libraries
 
