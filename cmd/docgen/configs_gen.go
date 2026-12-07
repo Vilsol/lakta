@@ -8,6 +8,7 @@ import (
 	pkg_auth_spiffe "github.com/Vilsol/lakta/pkg/auth/spiffe"
 	pkg_auth_verifier "github.com/Vilsol/lakta/pkg/auth/verifier"
 	pkg_cache_memory "github.com/Vilsol/lakta/pkg/cache/memory"
+	pkg_config "github.com/Vilsol/lakta/pkg/config"
 	pkg_db_drivers_pgx "github.com/Vilsol/lakta/pkg/db/drivers/pgx"
 	pkg_debug_actuator "github.com/Vilsol/lakta/pkg/debug/actuator"
 	pkg_events_bus "github.com/Vilsol/lakta/pkg/events/bus"
@@ -33,6 +34,7 @@ var defaultEntries = []reflectcfg.Entry{
 	reflectcfg.FromModule(pkg_auth_spiffe.NewModule(), pkg_auth_spiffe.NewDefaultConfig()),
 	reflectcfg.FromModule(pkg_auth_verifier.NewModule(), pkg_auth_verifier.NewDefaultConfig()),
 	reflectcfg.FromModule(pkg_cache_memory.NewModule(), pkg_cache_memory.NewDefaultConfig()),
+	reflectcfg.FromModule(pkg_config.NewModule(), pkg_config.NewDefaultConfig()),
 	reflectcfg.FromModule(pkg_db_drivers_pgx.NewModule(), pkg_db_drivers_pgx.NewDefaultConfig()),
 	reflectcfg.FromModule(pkg_debug_actuator.NewModule(), pkg_debug_actuator.NewDefaultConfig()),
 	reflectcfg.FromModule(pkg_events_bus.NewModule(), pkg_events_bus.NewDefaultConfig()),

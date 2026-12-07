@@ -1443,12 +1443,33 @@ grpcclient.NewModule(
 
 The built-ins per transport are listed under [Built-in defaults](/lakta/core-concepts/pipeline/#built-in-defaults).
 
+### Shutdown takes five seconds longer
+
+After `SIGTERM` or `SIGINT` a v0.5.1 service stopped accepting at once. A v0.6 service first reports not ready and keeps serving for a drain delay, `5s` by default, so that a load balancer has stopped routing to it by the time its listeners close. Then it stops and shuts down under the same 30-second deadline as before.
+
+| | v0.5.1 | v0.6 |
+|---|---|---|
+| Time from the signal to the listeners closing | none | `drain_delay`, default `5s`; `0` under the `dev` and `test` profiles and without a config module |
+| Longest possible shutdown | 30s | `drain_delay` + 30s |
+| Readiness after the signal (management `/ready`, fiber `health_path`, gRPC health service) | unchanged until the listener closed | not ready at once: `503` with a `lifecycle` failure, `NOT_SERVING` |
+| A request in flight on fiber or gRPC when the signal arrives | its context was cancelled, so its queries and downstream calls failed | runs to completion within the shutdown deadline |
+| A second signal | ignored | skips the rest of the drain delay |
+| `SyncCtx.RuntimeCtx()` | cancelled on the signal | never cancelled; `Start`'s own context says when to stop |
+
+What to do:
+
+- Raise `terminationGracePeriodSeconds` to more than the drain delay plus 30 seconds (`40` with the defaults) and remove a `preStop` sleep that was there for the same purpose. See [Graceful shutdown](/lakta/guides/deployment/#graceful-shutdown).
+- Point liveness probes at the management server's `/health`. A probe on a `health_path` route or the gRPC health service now fails during the drain, which is right for readiness and wrong for liveness. A second `health` instance kept for liveness needs `drain_check: false`.
+- Set the profile to `test` in tests that run a runtime with the config module (`config.WithProfile("test")` or `LAKTA_PROFILE=test`), and to `dev` for local runs, or set `modules.config.config.default.drain_delay: 0s`. Without a profile the service counts as production and each shutdown waits five seconds.
+- A module of your own that relied on `RuntimeCtx()` being cancelled at shutdown must watch the context passed to its `Start` instead.
+
 ### The request context in handlers
 
 In v0.5.1 fiber and gRPC handlers received the runtime context with the request's span. They now receive the request context, extended with the runtime's values.
 
 - On gRPC, incoming metadata, the peer and the client's deadline are now visible in the handler's context.
 - The context is cancelled when the request ends or the client goes away. A goroutine started in a handler with that context used to keep running until shutdown and is now cancelled with the request. Give work that must outlive the request `context.WithoutCancel(ctx)`.
+- The context is no longer cancelled when the service is told to shut down: a request in flight then is allowed to finish. On gRPC it is cancelled if the call is still running at the shutdown deadline.
 - `lakta.Invoke` and the context logger work as before.
 
 ### Error responses

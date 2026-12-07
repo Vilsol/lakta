@@ -1,6 +1,10 @@
 ### List all restaurants
 GET http://localhost:8080/restaurants
 
+### List all restaurants after simulated slow work: stop the api service
+### meanwhile and the request still completes
+GET http://localhost:8080/restaurants?delay=5s
+
 ### Get a single restaurant
 GET http://localhost:8080/restaurants/33333333-3333-3333-3333-333333333333
 

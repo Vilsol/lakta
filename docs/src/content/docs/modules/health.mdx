@@ -1,12 +1,12 @@
 ---
 title: Health Checks
-description: Liveness and readiness endpoints via hellofresh/health-go.
+description: The readiness registry behind every health endpoint, via hellofresh/health-go.
 ---
 
 import ModuleConfig from '../../../components/ModuleConfig.astro';
 import ModuleCodeOnly from '../../../components/ModuleCodeOnly.astro';
 
-`pkg/health` exposes HTTP health check endpoints using [`hellofresh/health-go`](https://github.com/hellofresh/health-go).
+`pkg/health` provides the registry of readiness checks, a `*health.Health` from [`hellofresh/health-go`](https://github.com/hellofresh/health-go), that every health endpoint in the framework answers from.
 
 ## Setup
 
@@ -17,18 +17,49 @@ lakta.NewRuntime(
         config.WithArgs(os.Args[1:]),
     ),
     slog.NewModule(),
-    fiber.NewModule(),  // health endpoints are registered on the HTTP server
     health.NewModule(),
+    management.NewModule(), // /health (liveness) and /ready (readiness) on their own port
+    fiber.NewModule(),      // readiness on health_path, when set
     myapp.NewModule(),
 )
 ```
 
 ## Endpoints
 
-| Path | Description |
-|------|-------------|
-| `GET /health/live` | Liveness — is the process alive? |
-| `GET /health/ready` | Readiness — can the service handle requests? |
+The module serves nothing itself. The servers answer from its registry:
+
+| Endpoint | Ready | Not ready |
+|------|-------------|-------------|
+| [Management server](/lakta/modules/management/) `GET /ready` | `200` | `503`, the failed checks in the body |
+| [fiber](/lakta/modules/http/#health-endpoint) `health_path` | `200` | `503`, the failed checks in the body |
+| [gRPC server](/lakta/modules/grpc-server/) `health_check` | `SERVING` | `NOT_SERVING` |
+
+All three are readiness. Liveness is the management server's `GET /health`, which runs no check and answers `200` for as long as the process serves.
+
+## Draining
+
+Under a runtime the module registers one check of its own, named `lifecycle`. It passes until the service receives a shutdown signal and fails from then on, so all three endpoints turn not-ready together at the start of the [drain delay](/lakta/guides/deployment/#graceful-shutdown), while the servers keep answering:
+
+```json
+{
+  "status": "Unavailable",
+  "timestamp": "2026-01-01T12:00:00Z",
+  "failures": { "lifecycle": "draining: the service is shutting down" },
+  "component": { "name": "orders", "version": "1.4.0" }
+}
+```
+
+An instance that is used for liveness only must not fail while the service drains: set `drain_check: false` on it.
+
+```yaml
+modules:
+  health:
+    health:
+      live:
+        drain_check: false
+```
+
+A check of your own that should follow the drain takes `*lakta.Lifecycle` as a parameter and reads `Draining()`.
 
 ## Registering custom checks
 

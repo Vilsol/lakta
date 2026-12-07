@@ -15,6 +15,14 @@ import (
 )
 
 const describedHealth = `entries:
+  - key: modules.config.config.default.drain_delay
+    type: time.Duration
+    value: 5s
+    default: 5s
+    origin: default
+    env: LAKTA_MODULES__CONFIG__CONFIG__DEFAULT__DRAIN_DELAY
+    reloadable: false
+    secret: false
   - key: modules.health.health.default.component_name
     type: string
     value: api
@@ -31,6 +39,14 @@ const describedHealth = `entries:
     env: LAKTA_MODULES__HEALTH__HEALTH__DEFAULT__COMPONENT_VERSION
     reloadable: false
     secret: false
+  - key: modules.health.health.default.drain_check
+    type: bool
+    value: "true"
+    default: "true"
+    origin: default
+    env: LAKTA_MODULES__HEALTH__HEALTH__DEFAULT__DRAIN_CHECK
+    reloadable: false
+    secret: false
   - key: modules.health.health.other.component_name
     type: string
     value: ""
@@ -45,6 +61,14 @@ const describedHealth = `entries:
     default: ""
     origin: default
     env: LAKTA_MODULES__HEALTH__HEALTH__OTHER__COMPONENT_VERSION
+    reloadable: false
+    secret: false
+  - key: modules.health.health.other.drain_check
+    type: bool
+    value: "true"
+    default: "true"
+    origin: default
+    env: LAKTA_MODULES__HEALTH__HEALTH__OTHER__DRAIN_CHECK
     reloadable: false
     secret: false
 `

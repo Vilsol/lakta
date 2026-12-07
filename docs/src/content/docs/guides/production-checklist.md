@@ -30,7 +30,9 @@ A pass over every switch worth flipping before a Lakta service takes real traffi
 
 ## Lifecycle
 
-- [ ] **`terminationGracePeriodSeconds` exceeds 30s** — the runtime needs its full shutdown deadline ([deployment](/lakta/guides/deployment/))
+- [ ] **`terminationGracePeriodSeconds` exceeds the drain delay plus 30s** — after `SIGTERM` the runtime reports not ready and keeps serving for `drain_delay` (default `5s`), then has its 30-second shutdown deadline; `40` fits the defaults, and no `preStop` sleep is needed ([deployment](/lakta/guides/deployment/#graceful-shutdown))
+- [ ] **The drain delay outlasts your load balancer** — a pod under replacement loses no request as long as traffic stops arriving within `drain_delay` of the signal: requests keep being served during the delay and those in flight at its end are completed. The default covers Kubernetes endpoint propagation; behind a load balancer that relies on its own health checks, set `modules.config.config.default.drain_delay` above check interval times unhealthy threshold. The profile must not be `dev` or `test` in production, where the default is `0` ([deployment](/lakta/guides/deployment/#the-drain-delay))
+- [ ] **Liveness and readiness probes hit different endpoints** — liveness on the management server's `/health`, which never changes; readiness on `/ready`, the fiber `health_path` or the gRPC health service, which turn not-ready during the drain ([deployment](/lakta/guides/deployment/#kubernetes-probes))
 - [ ] **Long-running work respects context cancellation** — `Start` blocks until ctx cancels; goroutines spawned in `StartAsync` must exit on cancel ([lifecycle](/lakta/getting-started/lifecycle/))
 - [ ] **Init order is declared, not assumed** — modules that need each other say so in their `Init` signature (parameters and results) rather than relying on argument order ([modules](/lakta/core-concepts/modules/))
 - [ ] **All lakta modules are at one version** — they are released and tested together. A startup log line `lakta modules are at different versions` names the ones a partial upgrade left behind; bump every `github.com/Vilsol/lakta/...` requirement together.
@@ -45,5 +47,5 @@ A pass over every switch worth flipping before a Lakta service takes real traffi
 
 ## Last
 
-- [ ] **Kill a pod under load** and watch it drain cleanly (no 5xx spike, no dropped in-flight requests)
+- [ ] **Replace a pod under load once** and confirm your own platform's numbers — that a draining service loses no routed request is tested by the framework (`examples/microservices/e2e`), given that traffic stops within the drain delay; what remains to check is that your load balancer does stop in that time and that no handler of yours runs longer than the 30-second deadline
 - [ ] **Run the service with `-race` in CI** — the framework's own gates do; yours should too

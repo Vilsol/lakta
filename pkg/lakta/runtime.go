@@ -23,6 +23,10 @@ import (
 
 const DefaultShutdownTimeout = 30 * time.Second
 
+// The signals that mean something: the first starts the shutdown, the second
+// cuts the drain delay short.
+const shutdownSignals = 2
+
 // Runtime orchestrates module initialization, startup, and shutdown.
 type Runtime struct {
 	modules   []Module
@@ -30,6 +34,10 @@ type Runtime struct {
 
 	ready     chan struct{}
 	readyOnce sync.Once
+
+	// Closed by a second shutdown signal: stop waiting out the drain delay.
+	hurry     chan struct{}
+	hurryOnce sync.Once
 }
 
 // NewRuntime creates a runtime with the given modules. Init order follows what
@@ -38,6 +46,7 @@ func NewRuntime(modules ...Module) *Runtime {
 	return &Runtime{
 		modules: modules,
 		ready:   make(chan struct{}),
+		hurry:   make(chan struct{}),
 	}
 }
 
@@ -48,16 +57,42 @@ func (r *Runtime) Ready() <-chan struct{} {
 	return r.ready
 }
 
-// Run starts the runtime, handling SIGTERM/SIGINT for graceful shutdown.
+// Run starts the runtime, handling SIGTERM/SIGINT for graceful shutdown. The
+// first signal starts the shutdown; a second one skips what is left of the
+// drain delay.
 func (r *Runtime) Run() error {
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
+	// signal.NotifyContext stops at the first signal; the second one matters here.
+	signals := make(chan os.Signal, shutdownSignals)
+	signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
+	defer signal.Stop(signals)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	returned := make(chan struct{})
+	defer close(returned)
+
+	go func() {
+		select {
+		case <-signals:
+			cancel()
+		case <-returned:
+			return
+		}
+
+		select {
+		case <-signals:
+			r.hurryOnce.Do(func() { close(r.hurry) })
+		case <-returned:
+		}
+	}()
 
 	return r.RunContext(ctx)
 }
 
 // RunContext initializes, starts, and manages graceful shutdown of all modules.
 // ctx cancellation is the shutdown trigger — callers are responsible for signal handling.
+// After it the runtime drains (see DrainDelay), then stops and shuts the modules down.
 func (r *Runtime) RunContext(ctx context.Context) error {
 	if mode, ok := os.LookupEnv(DescribeEnv); ok {
 		return r.describe(ctx, mode)
@@ -71,6 +106,11 @@ func (r *Runtime) run(ctx context.Context) error {
 	if !HasInjector(ctx) {
 		ctx = NewContext(ctx)
 	}
+
+	// Provided before anything is sorted or initialized, so every module and
+	// constructor can depend on it.
+	lifecycle := newLifecycle()
+	ProvideValue(ctx, lifecycle)
 
 	// Values already in the adopted container (test doubles) satisfy required
 	// dependencies no module provides.
@@ -147,7 +187,9 @@ func (r *Runtime) run(ctx context.Context) error {
 	// Phase 2: Start sync modules. The first sync module to return (clean OR error)
 	// records the originating cause and cancels syncCtx; siblings observe the
 	// cancellation and return, then the runtime proceeds to graceful shutdown.
-	syncCtx, cancelSync := context.WithCancel(ctx)
+	// syncCtx is detached from ctx: a shutdown signal cancels it only after
+	// the drain delay, during which the sync modules keep serving.
+	syncCtx, cancelSync := context.WithCancel(context.WithoutCancel(ctx))
 	defer cancelSync()
 
 	var (
@@ -208,11 +250,11 @@ func (r *Runtime) run(ctx context.Context) error {
 
 		select {
 		case <-ctx.Done():
-			slox.Info(ctx, "shutdown signal received")
+			r.drain(ctx, lifecycle, syncDone)
+			cancelSync()
 
-			// Sync modules see the same cancellation; let their Start return
-			// (e.g. a worker finishing in-flight tasks) before any Shutdown runs,
-			// within the one shutdown deadline.
+			// Let every Start return (e.g. a worker finishing in-flight tasks)
+			// before any Shutdown runs, within the one shutdown deadline.
 			stopCtx, cancel := shutdownContext(ctx)
 			defer cancel()
 
@@ -224,6 +266,10 @@ func (r *Runtime) run(ctx context.Context) error {
 
 			return r.shutdown(stopCtx, initialized, info)
 		case <-syncDone:
+			// Not ready any more, but with nothing left serving there is no
+			// drain delay to wait out.
+			lifecycle.startDrain()
+
 			// A sync module returned, so we are shutting down regardless. Surface the
 			// originating cause only if it was a genuine failure — not a clean exit
 			// and not a parent-context cancellation (SIGTERM).
@@ -244,13 +290,44 @@ func (r *Runtime) run(ctx context.Context) error {
 		}
 	} else {
 		<-ctx.Done()
-		slox.Info(ctx, "shutdown signal received")
+		r.drain(ctx, lifecycle, nil)
 	}
 
 	shutdownTimeout, cancel := shutdownContext(ctx)
 	defer cancel()
 
 	return r.shutdown(shutdownTimeout, initialized, info)
+}
+
+// drain is the first step after a shutdown signal: it marks the service as
+// draining, which turns readiness answers to not-ready, and keeps everything
+// running for the drain delay so that whatever routes traffic here has time to
+// stop doing so. It returns early on a second signal, or when the sync modules
+// stopped on their own (stopped), as nothing is left to serve.
+func (r *Runtime) drain(ctx context.Context, lifecycle *Lifecycle, stopped <-chan struct{}) {
+	lifecycle.startDrain()
+
+	// A missing value is the zero delay: no config module, nothing to wait for.
+	configured, _ := Invoke[DrainDelay](ctx)
+	delay := time.Duration(configured)
+
+	if delay <= 0 {
+		slox.Info(ctx, "shutdown signal received")
+		return
+	}
+
+	slox.Info(ctx, "shutdown signal received: reporting not ready and serving for the drain delay before stopping",
+		slog.Duration("drain_delay", delay))
+
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+
+	select {
+	case <-timer.C:
+	case <-r.hurry:
+		slox.Warn(ctx, "second shutdown signal received, skipping the rest of the drain delay")
+	case <-stopped:
+	}
 }
 
 // startAsync runs every async module's StartAsync concurrently and waits for

@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"time"
 
 	v1 "github.com/Vilsol/lakta/examples/microservices/gen/go/example/v1"
 	apperrors "github.com/Vilsol/lakta/pkg/errors"
@@ -13,6 +14,8 @@ import (
 const (
 	deliveryFeeCents = 500
 	taxPercent       = 0.1 // 10%
+
+	maxSimulatedWork = 10 * time.Second
 )
 
 type handlers struct {
@@ -46,7 +49,39 @@ func uuidParam(c fiber.Ctx, name string) (string, error) {
 	return id.String(), nil
 }
 
+// simulateWork holds the request for the duration in its "delay" query
+// parameter, standing in for slow work. It is how the example (and its
+// end-to-end test) shows that a request in flight when the service is told to
+// stop still gets its answer: the wait ends early only if the request's own
+// context does.
+func simulateWork(c fiber.Ctx) error {
+	raw := c.Query("delay")
+	if raw == "" {
+		return nil
+	}
+
+	delay, err := time.ParseDuration(raw)
+	if err != nil {
+		return apperrors.Validation("malformed query parameter").WithField("delay", "duration").WithCause(err)
+	}
+
+	if delay < 0 || delay > maxSimulatedWork {
+		return apperrors.Validation("malformed query parameter").WithField("delay", "between 0 and "+maxSimulatedWork.String())
+	}
+
+	select {
+	case <-time.After(delay):
+		return nil
+	case <-c.Context().Done():
+		return oops.Wrapf(c.Context().Err(), "request ended during simulated work")
+	}
+}
+
 func (h *handlers) getRestaurants(c fiber.Ctx) error {
+	if err := simulateWork(c); err != nil {
+		return err
+	}
+
 	resp, err := h.data.ListRestaurants(c.Context(), &v1.ListRestaurantsRequest{
 		Limit:  uint64(fiber.Query[int](c, "limit", 20)),
 		Offset: uint64(fiber.Query[int](c, "offset", 0)),

@@ -18,6 +18,12 @@ import (
 	"github.com/samber/oops"
 )
 
+const (
+	statusOK = `{"status":"OK"}`
+	// The shape health-go answers with, so a probe log reads the same either way.
+	statusDraining = `{"status":"Unavailable","failures":{"lifecycle":"draining: the service is shutting down"}}`
+)
+
 // Module serves /health, /ready and /metrics.
 type Module struct {
 	config.Base[Config]
@@ -42,25 +48,41 @@ func NewModule(options ...Option) *Module {
 
 // Init builds the routes. /ready runs every check registered on *health.Health
 // at request time, so checks added after Init (lazy clients) are included.
-// Without *health.Health, /ready answers OK; without a registry, /metrics 404s.
+// Without *health.Health, /ready answers OK until the service starts draining;
+// without a registry, /metrics 404s. /health is liveness and never changes.
 //
 // /metrics answers in the OpenMetrics format to a scraper that asks for it:
 // the only format that carries exemplars, the trace IDs on histogram buckets
 // that lead from a latency panel to a trace.
-func (m *Module) Init(h lakta.Optional[*health.Health], metrics lakta.Optional[*prometheus.Registry]) error {
+func (m *Module) Init(
+	h lakta.Optional[*health.Health],
+	metrics lakta.Optional[*prometheus.Registry],
+	lifecycle lakta.Optional[*lakta.Lifecycle],
+) error {
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"status":"OK"}`))
+		_, _ = w.Write([]byte(statusOK))
 	})
 
 	if checks, ok := h.Get(); ok {
 		mux.Handle("GET /ready", checks.Handler())
 	} else {
+		l, _ := lifecycle.Get()
+
 		mux.HandleFunc("GET /ready", func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{"status":"OK"}`))
+
+			// With a registry its lifecycle check says this; here nothing else would.
+			if l != nil && l.Draining() {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				_, _ = w.Write([]byte(statusDraining))
+
+				return
+			}
+
+			_, _ = w.Write([]byte(statusOK))
 		})
 	}
 

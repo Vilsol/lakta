@@ -4,7 +4,8 @@
 // a real Postgres and a Temporal dev server, and checks what only the composed
 // system can show: one request ID across HTTP, gRPC and a workflow activity,
 // the error model on the wire, the access and failure logs, one set of metrics
-// for every transport, strict config and graceful shutdown.
+// for every transport, strict config and graceful shutdown, including a
+// service stopped under load behind a load balancer.
 package e2e_test
 
 import (
@@ -22,6 +23,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -67,6 +69,23 @@ const (
 	envFiberPort      = "LAKTA_MODULES__HTTP__FIBER__DEFAULT__PORT"
 	// Each service names its management instance after itself.
 	envManagement = "LAKTA_MODULES__HTTP__MANAGEMENT__"
+	envDrainDelay = "LAKTA_MODULES__CONFIG__CONFIG__DEFAULT__DRAIN_DELAY"
+
+	pathHealth = "/health"
+	pathReady  = "/ready"
+
+	// The load balancer the drain cases put in front of an api instance.
+	probeInterval = 100 * time.Millisecond
+	drainDelay    = time.Second
+	// Longer than the drain delay: a request sent just before the signal is
+	// still running when the listener closes.
+	slowWork     = 2 * drainDelay
+	fastWorkers  = 8
+	slowWorkers  = 2
+	loadPause    = 5 * time.Millisecond
+	loadWarmup   = 500 * time.Millisecond
+	minimumLoad  = 50
+	dialInterval = 10 * time.Millisecond
 
 	requestIDHeader = "X-Request-Id"
 	problemJSON     = "application/problem+json"
@@ -289,6 +308,8 @@ func TestMicroservices(t *testing.T) {
 	t.Run("errors", s.errorResponses)
 	t.Run("access and failure logs", s.accessAndFailureLogs)
 	t.Run("an activity's NOT_FOUND is not retried", s.activityNotFound)
+	t.Run("a draining service loses no request", s.drainUnderLoad)
+	t.Run("without a drain delay requests are lost", s.stopWithoutDrainDelay)
 	t.Run("a downstream failure is not forwarded", s.downstreamFailure)
 }
 
@@ -647,6 +668,345 @@ func (s *stack) downstreamFailure(t *testing.T) {
 	s.api.awaitLine(t, msgFinishedHTTP, requestIDAttr(resp.requestID), "code=503")
 }
 
+// routed is one request the balancer sent to its backend.
+type routed struct {
+	path   string
+	sent   time.Time
+	done   time.Time
+	status int
+	body   string
+	err    error
+}
+
+func (r routed) failed() bool {
+	return r.err != nil || r.status != http.StatusOK
+}
+
+// balancer stands in for a load balancer in front of one api instance: it
+// probes the readiness endpoint every probeInterval, takes the backend out of
+// rotation at the first answer that is not a 200, and routes requests to it
+// only while it is in rotation.
+type balancer struct {
+	client *http.Client
+	// Health checks go over connections of their own, one per check.
+	prober *http.Client
+	pool   *http.Transport
+	base   string
+
+	inRotation atomic.Bool
+	// Receives after every probe, so a test can act right after one.
+	probed chan struct{}
+
+	mu       sync.Mutex
+	requests []routed
+	// The probe that took the backend out of rotation.
+	removal routed
+}
+
+func newBalancer(t *testing.T, base string) *balancer {
+	t.Helper()
+
+	// Its own connection pool, kept alive between requests as a proxy's is.
+	pool := &http.Transport{MaxIdleConnsPerHost: fastWorkers + slowWorkers}
+	t.Cleanup(pool.CloseIdleConnections)
+
+	b := &balancer{
+		client: &http.Client{Timeout: requestTimeout, Transport: pool},
+		prober: &http.Client{Timeout: probeTimeout, Transport: &http.Transport{DisableKeepAlives: true}},
+		pool:   pool,
+		base:   base,
+		probed: make(chan struct{}, 1),
+	}
+	b.inRotation.Store(true)
+
+	return b
+}
+
+func get(ctx context.Context, client *http.Client, url string) routed {
+	r := routed{path: url, sent: time.Now()}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		r.err = err
+		return r
+	}
+
+	resp, err := client.Do(req)
+	if err != nil {
+		r.done, r.err = time.Now(), err
+		return r
+	}
+
+	defer func() { _ = resp.Body.Close() }()
+
+	var buf bytes.Buffer
+	_, r.err = buf.ReadFrom(resp.Body)
+	r.done, r.status, r.body = time.Now(), resp.StatusCode, buf.String()
+
+	return r
+}
+
+// probe checks readiness until the backend leaves rotation.
+func (b *balancer) probe(ctx context.Context) {
+	ticker := time.NewTicker(probeInterval)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+
+		answer := get(ctx, b.prober, b.base+pathHealth)
+
+		if answer.failed() {
+			b.mu.Lock()
+			b.removal = answer
+			b.mu.Unlock()
+			b.inRotation.Store(false)
+
+			// A balancer drops its idle connections to a backend it removed.
+			// One that was opened and never used would otherwise hold the
+			// service's shutdown until the server's read timeout: fasthttp
+			// counts a connection as active from the moment it is accepted.
+			b.pool.CloseIdleConnections()
+
+			return
+		}
+
+		select {
+		case b.probed <- struct{}{}:
+		default:
+		}
+	}
+}
+
+// route sends one request to the backend if it is in rotation, and says
+// whether it did.
+func (b *balancer) route(ctx context.Context, path string) (routed, bool) {
+	if !b.inRotation.Load() {
+		return routed{}, false
+	}
+
+	r := get(ctx, b.client, b.base+path)
+
+	b.mu.Lock()
+	b.requests = append(b.requests, r)
+	b.mu.Unlock()
+
+	return r, true
+}
+
+// load keeps workers requesting path for as long as the backend is in rotation.
+func (b *balancer) load(ctx context.Context, wg *sync.WaitGroup, workers int, path string) {
+	for range workers {
+		wg.Go(func() {
+			for ctx.Err() == nil {
+				if _, ok := b.route(ctx, path); !ok {
+					return
+				}
+
+				time.Sleep(loadPause)
+			}
+		})
+	}
+}
+
+// stopped is what stopping an api instance under load looked like from outside.
+type stopped struct {
+	requests []routed
+	// A slow request that was running when the signal was sent.
+	inflight routed
+	// The probe that took the instance out of rotation.
+	removal routed
+	// The management server's answers right after that.
+	ready, live routed
+
+	// When SIGTERM was sent, when the service port stopped accepting, when the process was gone.
+	signalled, closed, exited time.Time
+	exitErr                   error
+	logs                      *logBuffer
+}
+
+func (r stopped) failures() []routed {
+	var failed []routed
+
+	for _, request := range r.requests {
+		if request.failed() {
+			failed = append(failed, request)
+		}
+	}
+
+	return failed
+}
+
+// stopUnderLoad starts one more api instance with the given drain delay, puts
+// a balancer and steady load in front of it, and sends it SIGTERM.
+func (s *stack) stopUnderLoad(t *testing.T, delay time.Duration) stopped {
+	t.Helper()
+
+	// One for the service, one for its management server.
+	ports := freePorts(t, 2)
+	addr := net.JoinHostPort(loopback, strconv.Itoa(ports[0]))
+	base := "http://" + addr
+	management := "http://" + net.JoinHostPort(loopback, strconv.Itoa(ports[1]))
+	slowPath := pathRestaurants + "?delay=" + slowWork.String()
+
+	p := s.start(
+		t, svcAPI,
+		envFiberPort+"="+strconv.Itoa(ports[0]),
+		envManagement+strings.ToUpper(svcAPI)+"__PORT="+strconv.Itoa(ports[1]),
+		envDrainDelay+"="+delay.String(),
+	)
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("==== %s under load ====\n%s", p.name, p.logs.String())
+		}
+	})
+
+	awaitHTTPHealth(t, p, s.http, base)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	var wg sync.WaitGroup
+
+	b := newBalancer(t, base)
+	wg.Go(func() { b.probe(ctx) })
+	b.load(ctx, &wg, fastWorkers, pathRestaurants)
+	b.load(ctx, &wg, slowWorkers, slowPath)
+
+	time.Sleep(loadWarmup)
+
+	run := stopped{logs: p.logs}
+
+	inflight := make(chan routed, 1)
+	go func() {
+		r, _ := b.route(ctx, slowPath)
+		inflight <- r
+	}()
+
+	// Signal right after a probe, so the balancer needs a whole interval to
+	// notice: the window in which it still routes to a stopping instance.
+	// The first receive may be a probe from a while ago.
+	for range 2 {
+		select {
+		case <-b.probed:
+		case <-time.After(requestTimeout):
+			t.Fatal("the balancer stopped probing before the instance was told to stop")
+		}
+	}
+
+	closed := make(chan time.Time, 1)
+	go func() {
+		dialer := net.Dialer{Timeout: probeTimeout}
+
+		for ctx.Err() == nil {
+			conn, err := dialer.DialContext(ctx, "tcp", addr)
+			if err != nil {
+				closed <- time.Now()
+				return
+			}
+
+			_ = conn.Close()
+
+			time.Sleep(dialInterval)
+		}
+	}()
+
+	p.stopped.Do(func() {
+		run.signalled = time.Now()
+		testza.AssertNoError(t, p.cmd.Process.Signal(syscall.SIGTERM))
+	})
+
+	eventually(t, requestTimeout, "the balancer to take the instance out of rotation", func() bool { return !b.inRotation.Load() })
+	run.ready = get(ctx, s.http, management+pathReady)
+	run.live = get(ctx, s.http, management+pathHealth)
+
+	select {
+	case <-p.exited:
+		run.exited, run.exitErr = time.Now(), p.waitErr
+	case <-time.After(delay + shutdownTimeout):
+		_ = p.cmd.Process.Kill()
+		<-p.exited
+		t.Fatalf("api did not exit within %s of SIGTERM", delay+shutdownTimeout)
+	}
+
+	run.closed = <-closed
+	run.inflight = <-inflight
+
+	wg.Wait()
+
+	b.mu.Lock()
+	run.requests, run.removal = b.requests, b.removal
+	b.mu.Unlock()
+
+	t.Logf(
+		"drain delay %s: %d requests routed, %d failed; left rotation %s after SIGTERM, listener closed after %s, exit after %s",
+		delay, len(run.requests), len(run.failures()),
+		run.removal.done.Sub(run.signalled).Round(time.Millisecond),
+		run.closed.Sub(run.signalled).Round(time.Millisecond),
+		run.exited.Sub(run.signalled).Round(time.Millisecond),
+	)
+
+	return run
+}
+
+// drainUnderLoad is a rolling restart seen from the callers' side: the service
+// reports not ready, keeps serving while the balancer catches up, and only
+// then stops accepting. No request routed to it fails, and one still running
+// when the listener closes gets its answer.
+func (s *stack) drainUnderLoad(t *testing.T) {
+	run := s.stopUnderLoad(t, drainDelay)
+
+	testza.AssertNoError(t, run.exitErr, "the api must exit 0 after SIGTERM")
+
+	testza.AssertTrue(t, len(run.requests) >= minimumLoad, "only %d requests were routed", len(run.requests))
+	for _, failed := range run.failures() {
+		t.Errorf("request %s sent %s after SIGTERM failed: status %d, error %v, body %s",
+			failed.path, failed.sent.Sub(run.signalled), failed.status, failed.err, failed.body)
+	}
+
+	// The instance said so itself, before its listener was gone.
+	testza.AssertNoError(t, run.removal.err, "readiness must be answered, not refused")
+	testza.AssertEqual(t, http.StatusServiceUnavailable, run.removal.status)
+	testza.AssertContains(t, run.removal.body, `"lifecycle":"draining`)
+	testza.AssertTrue(t, run.removal.done.Before(run.closed), "the listener closed before readiness turned not ready")
+	testza.AssertTrue(t, run.closed.Sub(run.signalled) >= drainDelay,
+		"the listener closed %s after SIGTERM, before the drain delay passed", run.closed.Sub(run.signalled))
+
+	// The management server: not ready with the same reason, alive throughout.
+	testza.AssertEqual(t, http.StatusServiceUnavailable, run.ready.status)
+	testza.AssertContains(t, run.ready.body, `"lifecycle":"draining`)
+	testza.AssertEqual(t, http.StatusOK, run.live.status)
+
+	testza.AssertTrue(t, run.inflight.sent.Before(run.signalled))
+	testza.AssertTrue(t, run.inflight.done.After(run.closed), "the slow request was not in flight when the listener closed")
+	testza.AssertNoError(t, run.inflight.err)
+	testza.AssertEqual(t, http.StatusOK, run.inflight.status, run.inflight.body)
+
+	took := run.exited.Sub(run.signalled)
+	testza.AssertTrue(t, took >= drainDelay, "shutdown took %s, less than the drain delay", took)
+	testza.AssertTrue(t, took < drainDelay+shutdownTimeout, "shutdown took %s", took)
+
+	testza.AssertLen(t, run.logs.linesWith("shutdown signal received", "drain_delay="+drainDelay.String()), 1)
+}
+
+// stopWithoutDrainDelay is the same restart with the delay configured away,
+// under the production profile: the listener closes while the balancer still
+// routes to it, and those requests fail. It is what the delay is for. A
+// request already in flight still completes: that does not depend on the delay.
+func (s *stack) stopWithoutDrainDelay(t *testing.T) {
+	run := s.stopUnderLoad(t, 0)
+
+	testza.AssertNoError(t, run.exitErr, "the api must exit 0 after SIGTERM")
+	testza.AssertTrue(t, len(run.failures()) > 0, "no request failed although the listener closed while the instance was in rotation")
+
+	testza.AssertNoError(t, run.inflight.err)
+	testza.AssertEqual(t, http.StatusOK, run.inflight.status, run.inflight.body)
+}
+
 func requireIntegration(t *testing.T) {
 	t.Helper()
 
@@ -729,7 +1089,7 @@ func newStack(t *testing.T) *stack {
 
 	awaitGRPCHealth(t, s.data, s.dataAddr)
 	awaitGRPCHealth(t, s.orchestrator, s.orchestratorAddr)
-	s.awaitHTTPHealth(t)
+	awaitHTTPHealth(t, s.api, s.http, s.apiURL)
 
 	return s
 }
@@ -745,7 +1105,9 @@ func moduleRoot(t *testing.T) string {
 
 // baseEnv is the caller's environment without its LAKTA_ variables (the test
 // decides the whole configuration), plus what any service needs to run here:
-// plain log lines to match on and no OTLP exporter, as no collector is running.
+// plain log lines to match on, no OTLP exporter, as no collector is running,
+// and no drain delay, as nothing routes traffic to a service a case stops
+// (the drain cases set their own).
 func baseEnv() []string {
 	var env []string
 
@@ -761,6 +1123,7 @@ func baseEnv() []string {
 		"LAKTA_MODULES__OTEL__OTEL__DEFAULT__EXPORTERS__TRACES=none",
 		"LAKTA_MODULES__OTEL__OTEL__DEFAULT__EXPORTERS__METRICS=none",
 		"LAKTA_MODULES__OTEL__OTEL__DEFAULT__EXPORTERS__LOGS=none",
+		envDrainDelay+"=0s",
 	)
 }
 
@@ -976,16 +1339,16 @@ func awaitGRPCHealth(t *testing.T, p *process, addr string) {
 	})
 }
 
-func (s *stack) awaitHTTPHealth(t *testing.T) {
+func awaitHTTPHealth(t *testing.T, p *process, client *http.Client, base string) {
 	t.Helper()
 
-	awaitReady(t, s.api, func(ctx context.Context) bool {
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.apiURL+"/health", nil)
+	awaitReady(t, p, func(ctx context.Context) bool {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+pathHealth, nil)
 		if err != nil {
 			return false
 		}
 
-		resp, err := s.http.Do(req)
+		resp, err := client.Do(req)
 		if err != nil {
 			return false
 		}

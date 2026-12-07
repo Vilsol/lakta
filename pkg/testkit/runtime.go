@@ -88,9 +88,20 @@ func (h *RuntimeHarness) Err() error {
 	return h.err
 }
 
+// WithDrainDelay returns a module that provides the runtime's drain delay, the
+// way the config module does in a service. A harness runtime has none, so its
+// Shutdown stops everything at once; a test of what a module does while the
+// service drains adds this.
+func WithDrainDelay(d time.Duration) lakta.Module { //nolint:ireturn // what NewRuntime takes
+	return lakta.Provide(func() lakta.DrainDelay { return lakta.DrainDelay(d) })
+}
+
 const (
 	waitForAddrTimeout  = 2 * time.Second
 	waitForAddrInterval = 10 * time.Millisecond
+
+	waitForClosedTimeout = 5 * time.Second
+	dialTimeout          = 200 * time.Millisecond
 )
 
 // addrProvider is implemented by server modules that expose their bound listener address.
@@ -111,4 +122,22 @@ func WaitForAddr(t *testing.T, m addrProvider) net.Addr {
 	}
 	t.Fatal("timed out waiting for server address")
 	return nil
+}
+
+// WaitForClosed polls until nothing accepts connections on addr or times out
+// after 5 seconds. Used in server module tests to wait for the moment a
+// stopping server closes its listener.
+func WaitForClosed(t *testing.T, addr net.Addr) {
+	t.Helper()
+	dialer := net.Dialer{Timeout: dialTimeout}
+	deadline := time.Now().Add(waitForClosedTimeout)
+	for time.Now().Before(deadline) {
+		conn, err := dialer.DialContext(context.Background(), addr.Network(), addr.String())
+		if err != nil {
+			return
+		}
+		_ = conn.Close()
+		time.Sleep(waitForAddrInterval)
+	}
+	t.Fatal("timed out waiting for the listener to close")
 }

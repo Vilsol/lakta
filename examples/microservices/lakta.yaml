@@ -1,4 +1,13 @@
 modules:
+  # After SIGTERM a service reports not ready and keeps serving for a drain
+  # delay before its listeners close: 5s by default, 0 under LAKTA_PROFILE=dev
+  # or test. A second Ctrl-C skips it. A value set here applies under every
+  # profile:
+  # config:
+  #   config:
+  #     default:
+  #       drain_delay: 10s
+
   otel:
     otel:
       default:

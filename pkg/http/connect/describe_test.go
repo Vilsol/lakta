@@ -14,12 +14,18 @@ import (
 	"github.com/Vilsol/lakta/pkg/lakta"
 )
 
+// describe returns what describe mode reports for the connect module; the
+// config module, which has a section of its own, is described next to it.
 func describe(t *testing.T, dir string) []lakta.DescribedConfig {
 	t.Helper()
 	var got []lakta.DescribedConfig
 	err := lakta.NewRuntime(config.NewModule(config.WithConfigDirs(dir)), connectmod.NewModule()).
 		WithDescriber(func(_ io.Writer, entries []lakta.DescribedConfig) error {
-			got = entries
+			for _, entry := range entries {
+				if _, ok := entry.Value.(connectmod.Config); ok {
+					got = append(got, entry)
+				}
+			}
 			return nil
 		}).
 		RunContext(t.Context())

@@ -92,4 +92,4 @@ A module that implements `Enabled() bool` (`lakta.Disableable`) and reports `fal
 
 ## Signal handling
 
-`Run` handles `SIGTERM` and `SIGINT`. A second signal forces immediate exit without waiting for graceful shutdown.
+`Run` handles `SIGTERM` and `SIGINT`. The first signal starts the [drain](/lakta/guides/deployment/): the service reports not-ready and keeps serving for the drain delay (5 seconds, 0 under the `dev` and `test` profiles), then stops accepting, lets in-flight requests finish and shuts modules down in reverse order within the 30-second deadline. A second signal during the drain delay skips the rest of it; the graceful shutdown that follows still runs.

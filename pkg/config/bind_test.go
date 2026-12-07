@@ -291,6 +291,8 @@ func TestBind_RuntimeInitsAfterConfigModuleRegardlessOfOrder(t *testing.T) {
 		config.Bind[validatedConfig](keyApp, keyLimits),
 		config.NewModule(
 			config.WithConfigDirs("/nonexistent"),
+			// No profile counts as production, where shutdown waits out the drain delay.
+			config.WithProfile("test"),
 			config.WithValues(map[string]any{"app.limits.max_requests": 7}),
 		),
 	)

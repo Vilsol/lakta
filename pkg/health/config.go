@@ -16,6 +16,12 @@ type Config struct {
 	// ComponentVersion represents the version of the component.
 	ComponentVersion string `koanf:"component_version"`
 
+	// DrainCheck registers the built-in "lifecycle" check, which fails from
+	// the moment the service receives a shutdown signal, so readiness turns
+	// not-ready for the drain delay. Turn it off for an instance that answers
+	// liveness only: a draining service is still alive.
+	DrainCheck bool `koanf:"drain_check"`
+
 	// Checks defines a list of health check configurations for the module.
 	Checks []health.Config `code_only:"WithCheck" koanf:"-"`
 }
@@ -26,6 +32,7 @@ func NewDefaultConfig() Config {
 		Name:             config.DefaultInstanceName,
 		ComponentName:    "",
 		ComponentVersion: "",
+		DrainCheck:       true,
 		Checks:           nil,
 	}
 }

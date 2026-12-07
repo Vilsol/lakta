@@ -75,8 +75,29 @@ covered step by step, with every removed option and renamed symbol, in the
 - The slog module's `span_events` setting, which copies log lines into the current span.
 - `/metrics` on the management server answers in the OpenMetrics format to a scraper that asks
   for it, which exposes the trace exemplars on histogram buckets.
+- `mise run apidiff` writes `api-changes.txt`: every incompatible change to each module's exported
+  API since its last release tag. CI runs `apidiff-check` and fails when the committed file is
+  stale, so a breaking change merges only together with its line there.
+- A drain phase at shutdown. After `SIGTERM` or `SIGINT` the service reports not ready, keeps
+  serving for a drain delay and only then stops accepting, so a load balancer has stopped
+  routing to it by the time its listeners close. `lakta.Lifecycle` (`Draining()`,
+  `DrainStarted()`), which the runtime provides in DI, says when the service drains;
+  `lakta.DrainDelay` carries the delay, which the config module provides from
+  `modules.config.config.default.drain_delay` or `config.WithDrainDelay` (default `5s`, `0`
+  under the `dev` and `test` profiles). A second signal skips the rest of the delay.
+- The health module registers a `lifecycle` check that fails while the service drains, so the
+  fiber `health_path` route, the gRPC health service and the management server's `/ready`
+  turn not-ready together; `drain_check: false` exempts an instance used for liveness. The
+  management server's `/ready` also answers `503` during the drain without a health module.
+- The example's end-to-end test stops a service under load behind a prober that acts like a
+  load balancer and requires that no routed request fails.
+- `testkit.WithDrainDelay` and `testkit.WaitForClosed`, for tests of what a module does while
+  the service drains.
 
 ### Changed
+- The fiber server closes, at shutdown, a connection a client opened and never sent a request on.
+  fasthttp waited for it until `read_timeout`, so a load balancer's pre-opened connection held
+  every shutdown for 30 seconds.
 - The request path is measured: benchmarks sit next to the code (`mise run bench`), the pieces lakta
   owns have allocation budgets as tests, and the per-request waste they exposed is removed (log
   attributes built with the level off, `errors.As` on success paths, copies in `FromError`).
@@ -147,6 +168,18 @@ covered step by step, with every removed option and renamed symbol, in the
   return an `AppError` or a wrapped failure and never write an error response.
 - The pgx health check is named `postgres-<instance>`; pgx provides its pool during `Init`.
   A disabled actuator no longer shuts the service down at boot.
+- **Breaking:** shutdown takes `drain_delay` longer (`5s` by default, outside the `dev` and
+  `test` profiles): the 30-second shutdown deadline starts when the delay ends. Set
+  `terminationGracePeriodSeconds` above the two together; a `preStop` sleep is no longer needed.
+- **Breaking:** readiness endpoints answer not-ready from the shutdown signal on, not from the
+  moment the listener closes. A liveness probe must not point at one.
+- **Breaking:** `SyncCtx.RuntimeCtx()` is never cancelled. A request in flight on the fiber or
+  gRPC server when the service is told to stop is no longer cancelled with the runtime context
+  and runs to completion within the shutdown deadline. The context passed to `Start` is
+  cancelled after the drain delay instead of on the signal.
+- **Breaking:** the config module has a config section of its own
+  (`modules.config.config.default`) and its `Init` also returns a `lakta.DrainDelay`; the
+  `Init` of the health and management modules takes `lakta.Optional[*lakta.Lifecycle]`.
 
 ### Removed
 - `github.com/samber/do/v2`, and with it `lakta.Provide[T](ctx, provider)`, `lakta.GetInjector`,

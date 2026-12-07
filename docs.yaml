@@ -140,6 +140,42 @@ modules:
       - option: WithCache
         type: string, memory.Spec
         description: Registers a cache in code (code-only); config with the same name takes precedence
+  - category: config
+    type: config
+    package: github.com/Vilsol/lakta/pkg/config
+    configPath: modules.config.config.<name>
+    description: Holds the configuration for the config module. Only DrainDelay is read from configuration (at modules.config.config.default); how configuration is found and loaded cannot itself be configuration
+    fields:
+      - key: drain_delay
+        type: time.Duration
+        default: 5s
+        envVar: LAKTA_MODULES__CONFIG__CONFIG__<NAME>__DRAIN_DELAY
+        description: How long the service keeps serving after a shutdown signal (SIGTERM, SIGINT) while its readiness checks report not ready, before its servers stop accepting. It covers the time a load balancer needs to stop routing to the instance. Under the dev and test profiles the default is 0 instead; a value set here or with WithDrainDelay applies under every profile
+    codeOnly:
+      - option: WithEnvPrefix
+        type: string
+        description: 'Sets the environment variable prefix (default: "LAKTA_")'
+      - option: WithConfigDirs
+        type: '...string'
+        description: Sets directories to search for config files
+      - option: WithConfigName
+        type: string
+        description: 'Sets the base config file name without extension (default: "lakta")'
+      - option: WithArgs
+        type: '[]string'
+        description: Sets CLI arguments to parse for config overrides
+      - option: WithDebounceDelay
+        type: time.Duration
+        description: 'Sets how long to wait after a file change before reloading (default: 100ms)'
+      - option: WithProfile
+        type: string
+        description: Sets the environment profile overlay (e.g. "prod" loads lakta.prod.<ext> after the base file). Overrides the LAKTA_PROFILE default
+      - option: WithValues
+        type: map[string]any
+        description: Adds programmatic overrides keyed by dotted koanf path (e.g. "modules.http.connect.default.port"). They take precedence over files, env vars and CLI flags and survive reloads
+      - option: WithStrict
+        type: bool
+        description: Makes config sections that no module reads a startup error instead of a warning
   - category: db
     type: pgx
     package: github.com/Vilsol/lakta/pkg/db/drivers/pgx
@@ -588,6 +624,11 @@ modules:
         type: string
         envVar: LAKTA_MODULES__HEALTH__HEALTH__<NAME>__COMPONENT_VERSION
         description: Represents the version of the component
+      - key: drain_check
+        type: bool
+        default: "true"
+        envVar: LAKTA_MODULES__HEALTH__HEALTH__<NAME>__DRAIN_CHECK
+        description: 'Registers the built-in "lifecycle" check, which fails from the moment the service receives a shutdown signal, so readiness turns not-ready for the drain delay. Turn it off for an instance that answers liveness only: a draining service is still alive'
     codeOnly:
       - option: WithCheck
         type: health.Config

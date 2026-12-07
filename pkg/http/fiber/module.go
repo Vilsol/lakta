@@ -26,9 +26,10 @@ type Module struct {
 
 	config Config
 
-	server   *fiber.App
-	addrPort netip.AddrPort
-	routes   *RoutesRegistry
+	server    *fiber.App
+	addrPort  netip.AddrPort
+	routes    *RoutesRegistry
+	untouched *untouched
 
 	mu       sync.Mutex
 	listener net.Listener
@@ -116,6 +117,9 @@ func (m *Module) Init(ctx context.Context, h lakta.Optional[*health.Health]) (*R
 		}
 	}
 
+	m.untouched = newUntouched()
+	app.Server().ConnState = m.untouched.observe
+
 	m.server = app
 
 	addrPort, err := m.config.AddrPort()
@@ -151,6 +155,11 @@ func shadowedDefault(field, option string, slot Slot) error {
 // outer slots and can be replaced, and fasthttp does not recover, so a panic
 // that escapes it would take the whole process down.
 func (m *Module) joinRuntimeContext(c fiber.Ctx) (err error) {
+	// The first request on a connection: it is in use, shutdown must wait for it.
+	if rc := c.RequestCtx(); rc.ConnRequestNum() == 1 {
+		m.untouched.forget(rc.Conn())
+	}
+
 	ctx, release := lakta.JoinContext(m.RuntimeCtx(), c.Context())
 	c.SetContext(ctx)
 
@@ -232,6 +241,12 @@ func (m *Module) Shutdown(ctx context.Context) error {
 	if m.server == nil {
 		return nil
 	}
+
+	stop := make(chan struct{})
+	defer close(stop)
+
+	go m.untouched.closeUntil(stop)
+
 	return oops.Wrapf(m.server.ShutdownWithContext(ctx), "failed to shutdown fiber http server")
 }
 

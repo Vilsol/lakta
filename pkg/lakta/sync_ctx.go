@@ -6,6 +6,10 @@ import "context"
 // runtimeContext field boilerplate and the manual assignment in Start.
 // The runtime automatically injects the context before calling Start.
 //
+// It carries what Start's context carries (the injector, the logger) but is
+// never cancelled: Start's own context ending means "stop accepting", and a
+// request joined with it must still be able to finish during shutdown.
+//
 // Usage:
 //
 //	type Module struct {
@@ -27,4 +31,4 @@ type contextSetter interface {
 	setCtx(ctx context.Context)
 }
 
-func (s *SyncCtx) setCtx(ctx context.Context) { s.ctx = ctx }
+func (s *SyncCtx) setCtx(ctx context.Context) { s.ctx = context.WithoutCancel(ctx) }

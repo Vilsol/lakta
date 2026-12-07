@@ -6,6 +6,7 @@ import (
 	"net"
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/MarvinJWendt/testza"
 	"github.com/Vilsol/lakta/pkg/config"
@@ -191,4 +192,42 @@ func TestWaitForAddr_ReturnsAddr(t *testing.T) {
 	want := &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1234}
 	got := testkit.WaitForAddr(t, fakeAddrProvider{addr: want})
 	testza.AssertEqual(t, want, got)
+}
+
+func TestWithDrainDelay_KeepsTheRuntimeServingAfterShutdownIsAsked(t *testing.T) {
+	t.Parallel()
+
+	const delay = 50 * time.Millisecond
+
+	m := testkit.NewMockSyncModule()
+	m.BlockStart = make(chan struct{})
+
+	var stopped time.Time
+	m.OnShutdown = func(context.Context) error {
+		stopped = time.Now()
+		return nil
+	}
+
+	rh := testkit.NewRuntimeHarness(t, testkit.WithDrainDelay(delay), m)
+
+	asked := time.Now()
+	testza.AssertNil(t, rh.Shutdown())
+	testza.AssertTrue(t, stopped.Sub(asked) >= delay, "the module was shut down %s after Shutdown was asked", stopped.Sub(asked))
+}
+
+func TestWaitForClosed_ReturnsOnceTheListenerIsGone(t *testing.T) {
+	t.Parallel()
+
+	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	testza.AssertNil(t, err)
+
+	go func() {
+		time.Sleep(20 * time.Millisecond)
+		_ = listener.Close()
+	}()
+
+	testkit.WaitForClosed(t, listener.Addr())
+
+	_, err = (&net.Dialer{}).DialContext(t.Context(), "tcp", listener.Addr().String())
+	testza.AssertNotNil(t, err)
 }

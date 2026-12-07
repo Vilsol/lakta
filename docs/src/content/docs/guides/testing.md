@@ -82,7 +82,7 @@ _ = logger
 
 ## RuntimeHarness — integration testing
 
-`NewRuntimeHarness` starts a full `Runtime` in a goroutine and gives you a `Shutdown()` to stop it cleanly. It returns once the runtime is ready (every module initialized, async modules started) or boot has failed. `Shutdown` returns the runtime's error, so a wiring mistake such as a missing dependency fails the test.
+`NewRuntimeHarness` starts a full `Runtime` in a goroutine and gives you a `Shutdown()` to stop it cleanly. It returns once the runtime is ready (every module initialized, async modules started) or boot has failed. `Shutdown` returns the runtime's error, so a wiring mistake such as a missing dependency fails the test. A harness runtime has no drain delay, so `Shutdown` stops everything at once; to test what a module does while the service drains, add `testkit.WithDrainDelay(d)` to the modules.
 
 ```go
 func TestMyModule_Start(t *testing.T) {

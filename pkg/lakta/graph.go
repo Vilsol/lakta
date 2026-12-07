@@ -76,6 +76,10 @@ func describeModule(m Module) (moduleMeta, error) {
 		}
 	}
 
+	// What the runtime itself provides is always there: nothing has to
+	// provide it, in a runtime or in a test slice.
+	meta.required = slices.DeleteFunc(meta.required, runtimeProvided)
+
 	// Config is loaded before Init, so whatever provides it must come first.
 	if _, ok := m.(Configurable); ok {
 		add(&meta.optional, reflect.TypeFor[*koanf.Koanf]())

@@ -85,7 +85,7 @@ All `SyncModule` implementations run concurrently and are expected to block unti
 
 ### 6. Shutdown
 
-On `SIGTERM`, `SIGINT`, or any start error, the runtime calls every module's `Shutdown` in **reverse init order** with a 30-second deadline.
+On `SIGTERM` or `SIGINT` the runtime first drains: readiness turns not-ready while every server keeps serving for the drain delay (5 seconds outside the `dev` and `test` profiles), so load balancers stop routing to the service before it stops listening. Then, as on any start error, the servers stop accepting and finish their in-flight requests, and the runtime calls every module's `Shutdown` in **reverse init order** with a 30-second deadline. See [deployment](/lakta/guides/deployment/).
 
 ---
 

@@ -18,7 +18,11 @@ pkg/config: Apply, Config, NewConfig, NewDefaultConfig (low-level/boilerplate co
 | Symbol | Description |
 |--------|-------------|
 | `NewRuntime(modules ...Module) *Runtime` | Create and run the service |
-| `Runtime.Run()` | Start the runtime, block until shutdown |
+| `Runtime.Run()` | Start the runtime, block until shutdown. The first `SIGTERM`/`SIGINT` starts the shutdown, a second one skips the rest of the drain delay |
+| `Lifecycle` | Whether the service is draining, provided in DI by the runtime before any `Init`; take `*lakta.Lifecycle` as a parameter |
+| `Lifecycle.Draining() bool` | `true` from the shutdown signal on (also when the service stops because a sync module returned); readiness is built on it, liveness is not |
+| `Lifecycle.DrainStarted() <-chan struct{}` | Closed when the service starts draining, for code that stops taking work ahead of its `Start` context being cancelled |
+| `DrainDelay` | `time.Duration` the runtime reads from DI after `Init`: how long it keeps serving, reporting not ready, after a shutdown signal before it cancels the context `Start` runs under. The config module provides it; absent or zero means no delay |
 | `Runtime.Ready() <-chan struct{}` | Closed once every module is initialized and every async module has started, just before sync modules start serving; stays open when boot fails |
 | `Runtime.Validate() error` | Pre-flight dependency-graph check (cycles, unmet required deps, a module without `Init`, two modules providing one type under one instance name); no side effects |
 | `ErrUnmetDependency` | Sentinel for unmet required deps; match via `errors.Is` |
@@ -44,7 +48,7 @@ pkg/config: Apply, Config, NewConfig, NewDefaultConfig (low-level/boilerplate co
 | `InitModule(ctx, m Module) error` | Run a module's `Init` the way the runtime does (config validated first, parameters from DI, results registered); for tests and one-off commands |
 | `WiringOf(m Module) (Wiring, error)` | What a module provides and depends on, derived without initializing anything |
 | `Wiring` | `Provides`, `Required`, `Optional` type lists returned by `WiringOf` |
-| `SyncCtx` | Embed to get `RuntimeCtx() context.Context` in `Start` |
+| `SyncCtx` | Embed to get `RuntimeCtx() context.Context` in `Start`: the values of `Start`'s context (injector, logger) without its cancellation, for joining with request contexts |
 | `Provide(constructors ...any) Module` | Module that builds app values from constructor functions; parameters are resolved from DI by type and results (minus a trailing `error`) are registered |
 | `Constructor` | A function whose parameters are resolved from DI when called (`Name`, `Dependencies`, `OptionalDependencies`, `Provides`, `Call`, `Bind`) |
 | `NewConstructor(fn any, supplied ...reflect.Type) Constructor` | Wrap a function as a `Constructor`; for module options that accept app functions. `supplied` lists parameter types the module passes to `Call` itself |
@@ -112,6 +116,7 @@ pkg/config: Apply, Config, NewConfig, NewDefaultConfig (low-level/boilerplate co
 | `WithDebounceDelay(d time.Duration) Option` | Debounce window for fsnotify hot-reload events |
 | `WithValues(values map[string]any) Option` | Programmatic overrides by dotted koanf path; beat files/env/flags and survive reloads |
 | `WithStrict() Option` | Make config sections no module in the service reads a startup error instead of a warning |
+| `WithDrainDelay(d time.Duration) Option` | Set the shutdown drain delay in code (default `5s`, `0` under the `dev` and `test` profiles); the `modules.config.config.default.drain_delay` key overrides it |
 | `Bind[T](path ...string) Module` | Bind a config sub-tree to a typed struct; adds as a module |
 | `Get[T](ctx) *T` | Read the current bound value (atomic, zero-alloc) |
 | `GetBinding[T](ctx) *Binding[T]` | Access the binding to register `OnChange` callbacks |
@@ -175,6 +180,8 @@ pkg/config: Apply, Config, NewConfig, NewDefaultConfig (low-level/boilerplate co
 | `NewMockProviderModule() *MockProviderModule` | Module mock with configurable `Provides()`/`Dependencies()`; registers a zero value for each provided type in `Init` |
 | `MapProvider` | `map[string]any` implementing `koanf.Provider` for seeding config |
 | `WaitForAddr(t, m) net.Addr` | Block until a module reports its listen address |
+| `WaitForClosed(t, addr net.Addr)` | Block until nothing accepts connections on the address: the moment a stopping server closes its listener |
+| `WithDrainDelay(d time.Duration) lakta.Module` | Module that provides the runtime's drain delay as the config module does; a harness runtime has none, so its `Shutdown` stops everything at once |
 | `NewSlice(t, modules...) *Slice` | Boot a subset of modules with mocked collaborators |
 | `Slice.With(modules...) *Slice` | Append more modules under test |
 | `Slice.WithConfig(map) *Slice` | Preset koanf config + `ReloadNotifier` |
@@ -204,3 +211,17 @@ Lakta uses `github.com/Vilsol/slox` (external package):
 | `slox.Error(ctx, msg, attrs...)` | Log at Error level |
 | `slox.FromContext(ctx) *slog.Logger` | Extract logger from context |
 | `slox.WithContext(ctx, logger) context.Context` | Inject logger into context |
+
+## API changes since the last release
+
+`api-changes.txt` at the repository root lists every incompatible change to the exported Go API of each module since that module's latest release tag: removed symbols, changed signatures and types, methods added to interfaces, removed packages. A module that was never tagged is listed as new. Compatible additions are left out. It is the raw list behind the breaking changes of the next release notes.
+
+The file is generated and committed. After changing an exported API, regenerate it and commit it with the change:
+
+```sh
+mise run apidiff
+```
+
+CI runs `mise run apidiff-check`, which regenerates the file and fails when the committed one differs, so a breaking change merges only together with a line a reviewer has seen. The comparison reads the release tags of the local clone (`git fetch --tags`). Once a release is tagged, regenerate the file again: it then lists nothing.
+
+The classification is that of `golang.org/x/exp/apidiff`, which compares types and signatures. A change of behaviour, of a default, or of a struct tag (a renamed `koanf` key) is not in the file.

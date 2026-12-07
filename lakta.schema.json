@@ -45,6 +45,21 @@
           },
           "additionalProperties": false
         },
+        "config": {
+          "type": "object",
+          "properties": {
+            "config": {
+              "type": "object",
+              "patternProperties": {
+                "^[A-Za-z0-9_-]+$": {
+                  "$ref": "#/$defs/config_config"
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        },
         "db": {
           "type": "object",
           "properties": {
@@ -446,6 +461,18 @@
             },
             "additionalProperties": false
           }
+        }
+      },
+      "additionalProperties": false
+    },
+    "config_config": {
+      "type": "object",
+      "properties": {
+        "drain_delay": {
+          "type": "string",
+          "description": "How long the service keeps serving after a shutdown signal (SIGTERM, SIGINT) while its readiness checks report not ready, before its servers stop accepting. It covers the time a load balancer needs to stop routing to the instance. Under the dev and test profiles the default is 0 instead; a value set here or with WithDrainDelay applies under every profile",
+          "default": "5s",
+          "pattern": "^([0-9]+(ns|us|µs|ms|s|m|h))+$"
         }
       },
       "additionalProperties": false
@@ -922,6 +949,11 @@
         "component_version": {
           "type": "string",
           "description": "Represents the version of the component"
+        },
+        "drain_check": {
+          "type": "boolean",
+          "description": "Registers the built-in \"lifecycle\" check, which fails from the moment the service receives a shutdown signal, so readiness turns not-ready for the drain delay. Turn it off for an instance that answers liveness only: a draining service is still alive",
+          "default": true
         }
       },
       "additionalProperties": false

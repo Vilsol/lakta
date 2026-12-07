@@ -151,6 +151,28 @@ config.ModulePath(config.CategoryGRPC, "server", "internal")  // "modules.grpc.s
 config.ModulePath(config.CategoryDB,   "pgx",    "main")      // "modules.db.pgx.main"
 ```
 
+### The config module's own section
+
+The config module reads one setting of its own, under the same convention. It has a single instance, so its section is always `modules.config.config.default`:
+
+```yaml
+modules:
+  config:
+    config:
+      default:
+        drain_delay: 5s
+```
+
+| Key | Default | Meaning |
+|-----|---------|---------|
+| `drain_delay` | `5s`; `0` under the `dev` and `test` profiles | How long the service keeps serving after a shutdown signal while its readiness checks report not ready, before its servers stop accepting. See [Graceful shutdown](/lakta/guides/deployment/#graceful-shutdown). |
+
+The environment variable is `LAKTA_MODULES__CONFIG__CONFIG__DEFAULT__DRAIN_DELAY`, and `config.WithDrainDelay(d)` sets it in code, as a default that configuration overrides. A value from either applies under every profile; only the built-in default depends on the profile. A negative value and a mistyped key in the section are startup errors, as in any module's section.
+
+The module hands the result to the runtime through DI, as a `lakta.DrainDelay`. A runtime without a config module has no drain delay. The value is read once at startup: changing it in a config file is reported on reload as needing a restart.
+
+Everything else about the config module (directories, file name, environment prefix, profile) decides how configuration is found, so it can only be set in code.
+
 ## Checks at startup
 
 Configuration is checked before the modules that use it are initialized. A service with a configuration mistake does not start.
@@ -484,6 +506,8 @@ entries:
 
 ## Testing
 
+A test that runs a runtime with the real config module should select the `test` profile (`config.WithProfile("test")` or `LAKTA_PROFILE=test`): without a profile the service counts as production and every shutdown waits out the 5-second [drain delay](#the-config-modules-own-section).
+
 Use `testkit.NewHarness` to provide config without the file system:
 
 ```go compile=test imports="github.com/Vilsol/lakta/pkg/testkit"
@@ -517,6 +541,7 @@ h.Notifier().FireReload(newK)
 | Validate on load | `required` / `enum` tags, `Validate() error` on the struct |
 | Set a library field the module has no key for | The module's [`native` block](#the-native-block) |
 | Fail on sections nothing reads | `config.WithStrict()` |
+| Change the shutdown drain delay | `modules.config.config.default.drain_delay`, or `config.WithDrainDelay(d)` |
 | Generate module path | `config.ModulePath(category, type, instance)` |
 | Raw koanf access | Take `*koanf.Koanf` as a constructor parameter, or `lakta.Invoke[*koanf.Koanf](ctx)` |
 | Test without files | `testkit.NewHarness(t).WithData(map[string]any{...})` |

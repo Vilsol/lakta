@@ -20,6 +20,8 @@ func (m *Module) IsConfigModule() {}
 
 // Module is the configuration module that loads and provides configuration.
 type Module struct {
+	Base[Config]
+
 	config         Config
 	koanf          *koanf.Koanf
 	mu             sync.RWMutex
@@ -32,31 +34,31 @@ type Module struct {
 
 // NewModule creates a new config module.
 func NewModule(options ...Option) *Module {
-	return &Module{
+	m := &Module{
 		config:         NewConfig(options...),
 		koanf:          koanf.New("."),
 		watcherFactory: defaultWatcherFactory,
 	}
+	m.Base = NewBase(CategoryConfig, moduleType, DefaultInstanceName, &m.config)
+
+	return m
+}
+
+// ConfigPath is the section the module reads its own settings from. Base
+// already supplies it; it is spelled out because cmd/genmodules lists a
+// package in the generated reference by finding this method on Module (or an
+// embedded config.Base, which inside this package is written Base).
+func (m *Module) ConfigPath() string {
+	return m.Base.ConfigPath()
 }
 
 // Init initializes the config module, loading configuration from files, env vars, and CLI flags.
+// It also provides the drain delay the runtime waits out after a shutdown signal.
 //
 //nolint:ireturn // ReloadNotifier is the type dependents ask for
-func (m *Module) Init(ctx context.Context) (*koanf.Koanf, ReloadNotifier, *Module, Profile, error) {
-	if err := m.loadConfigFiles(m.koanf); err != nil {
-		return nil, nil, nil, "", oops.Wrapf(err, "failed to load config files")
-	}
-
-	if err := m.loadEnvVars(); err != nil {
-		return nil, nil, nil, "", oops.Wrapf(err, "failed to load environment variables")
-	}
-
-	if err := m.loadCLIFlags(); err != nil {
-		return nil, nil, nil, "", oops.Wrapf(err, "failed to load CLI flags")
-	}
-
-	if err := m.applyValues(m.koanf); err != nil {
-		return nil, nil, nil, "", oops.Wrapf(err, "failed to apply override values")
+func (m *Module) Init(ctx context.Context) (*koanf.Koanf, ReloadNotifier, *Module, Profile, lakta.DrainDelay, error) {
+	if err := m.load(); err != nil {
+		return nil, nil, nil, "", 0, err
 	}
 
 	m.startWatcher(ctx)
@@ -65,7 +67,46 @@ func (m *Module) Init(ctx context.Context) (*koanf.Koanf, ReloadNotifier, *Modul
 		lakta.ProvideValue(ctx, lakta.StrictConfig(true))
 	}
 
-	return m.koanf, m, m, m.Profile(), nil
+	return m.koanf, m, m, m.Profile(), m.drainDelay(), nil
+}
+
+func (m *Module) load() error {
+	if err := m.loadConfigFiles(m.koanf); err != nil {
+		return oops.Wrapf(err, "failed to load config files")
+	}
+
+	if err := m.loadEnvVars(); err != nil {
+		return oops.Wrapf(err, "failed to load environment variables")
+	}
+
+	if err := m.loadCLIFlags(); err != nil {
+		return oops.Wrapf(err, "failed to load CLI flags")
+	}
+
+	if err := m.applyValues(m.koanf); err != nil {
+		return oops.Wrapf(err, "failed to apply override values")
+	}
+
+	// The runtime loads a module's section before its Init, from the koanf
+	// this module is only now able to provide: it reads its own.
+	if m.koanf.Exists(m.ConfigPath()) {
+		if err := m.LoadConfig(m.koanf); err != nil {
+			return err
+		}
+	}
+
+	return m.ValidateConfig()
+}
+
+// drainDelay is the configured delay, except that the dev and test profiles
+// default to none: a local restart or a test run has no load balancer to wait for.
+func (m *Module) drainDelay() lakta.DrainDelay {
+	chosen := m.config.drainDelaySet || m.koanf.Exists(m.ConfigPath()+"."+keyDrainDelay)
+	if !chosen && !m.Profile().IsProduction() {
+		return 0
+	}
+
+	return lakta.DrainDelay(m.config.DrainDelay)
 }
 
 // envKeyTransform maps an environment variable name to a koanf path. A double

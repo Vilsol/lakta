@@ -19,6 +19,7 @@ const (
 	CategoryCache      = "cache"
 	CategoryAuth       = "auth"
 	CategoryDev        = "dev"
+	CategoryConfig     = "config"
 )
 
 // DefaultInstanceName is the default instance name for modules.

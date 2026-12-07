@@ -141,7 +141,8 @@ func TestHealthModule_TwoInstancesInOneRuntime(t *testing.T) {
 	})
 
 	err := lakta.NewRuntime(
-		health.NewModule(health.WithName("live")),
+		// Liveness only: it must stay OK through the shutdown this test ends with.
+		health.NewModule(health.WithName("live"), func(c *health.Config) { c.DrainCheck = false }),
 		health.NewModule(health.WithName("ready"), health.WithCheck(healthgo.Config{
 			Name:  "failing",
 			Check: func(context.Context) error { return errors.New("boom") },
@@ -158,6 +159,27 @@ func TestHealthModule_TwoInstancesInOneRuntime(t *testing.T) {
 	ready, err := registries.Get("ready")
 	testza.AssertNil(t, err)
 	testza.AssertEqual(t, healthgo.StatusUnavailable, ready.Measure(context.Background()).Status)
+}
+
+// Every readiness answer is built on the registry, so this is what turns them
+// all not-ready when the service starts draining.
+func TestHealthModule_LifecycleCheckFailsOnceTheServiceDrains(t *testing.T) {
+	t.Parallel()
+
+	var instance *healthgo.Health
+
+	rh := testkit.NewRuntimeHarness(t, health.NewModule(), lakta.Provide(func(h *healthgo.Health) *struct{} {
+		instance = h
+		return &struct{}{}
+	}))
+
+	testza.AssertEqual(t, healthgo.StatusOK, instance.Measure(context.Background()).Status)
+
+	testza.AssertNil(t, rh.Shutdown())
+
+	result := instance.Measure(context.Background())
+	testza.AssertEqual(t, healthgo.StatusUnavailable, result.Status)
+	testza.AssertContains(t, result.Failures[health.LifecycleCheck], "draining")
 }
 
 func TestHealthModule_UnknownConfigKeyFails(t *testing.T) {
