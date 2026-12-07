@@ -21,7 +21,6 @@ import (
 	"go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracegrpc"
 	"go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp"
 	otelprom "go.opentelemetry.io/otel/exporters/prometheus"
-	"go.opentelemetry.io/otel/log/global"
 	sdklog "go.opentelemetry.io/otel/sdk/log"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/metric/exemplar"
@@ -154,7 +153,7 @@ func setupOTelSDK(ctx context.Context, cfg Config) (otelProviders, error) {
 		}
 		shutdownFuncs = append(shutdownFuncs, lp.Shutdown)
 		if cfg.Global {
-			global.SetLoggerProvider(lp)
+			otel.SetLoggerProvider(lp)
 		}
 		providers.loggerProvider = lp
 	}

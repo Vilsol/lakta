@@ -13,7 +13,6 @@ import (
 	"github.com/knadh/koanf/v2"
 	"go.opentelemetry.io/otel"
 	otellog "go.opentelemetry.io/otel/log"
-	"go.opentelemetry.io/otel/log/global"
 	otelmetric "go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/propagation"
 	sdklog "go.opentelemetry.io/otel/sdk/log"
@@ -39,7 +38,7 @@ type otelGlobals struct {
 func (g otelGlobals) install() {
 	otel.SetTracerProvider(g.tracer)
 	otel.SetMeterProvider(g.meter)
-	global.SetLoggerProvider(g.logger)
+	otel.SetLoggerProvider(g.logger)
 	otel.SetTextMapPropagator(g.propagator)
 }
 
@@ -51,7 +50,7 @@ func (g otelGlobals) assertCurrent(t *testing.T) {
 
 	testza.AssertTrue(t, otel.GetTracerProvider() == g.tracer, "tracer provider")
 	testza.AssertTrue(t, otel.GetMeterProvider() == g.meter, "meter provider")
-	testza.AssertTrue(t, global.GetLoggerProvider() == g.logger, "logger provider")
+	testza.AssertTrue(t, otel.GetLoggerProvider() == g.logger, "logger provider")
 	testza.AssertEqual(t, slices.Sorted(slices.Values(g.propagator.Fields())), slices.Sorted(slices.Values(otel.GetTextMapPropagator().Fields())))
 }
 
@@ -63,7 +62,7 @@ func markGlobals(t *testing.T) otelGlobals {
 	previous := otelGlobals{
 		tracer:     otel.GetTracerProvider(),
 		meter:      otel.GetMeterProvider(),
-		logger:     global.GetLoggerProvider(),
+		logger:     otel.GetLoggerProvider(),
 		propagator: otel.GetTextMapPropagator(),
 	}
 	t.Cleanup(previous.install)

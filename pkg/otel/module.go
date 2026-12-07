@@ -11,7 +11,6 @@ import (
 	"github.com/samber/oops"
 	"go.opentelemetry.io/otel"
 	otellog "go.opentelemetry.io/otel/log"
-	"go.opentelemetry.io/otel/log/global"
 	nooplog "go.opentelemetry.io/otel/log/noop"
 	otelmetric "go.opentelemetry.io/otel/metric"
 	noopmetric "go.opentelemetry.io/otel/metric/noop"
@@ -70,7 +69,7 @@ func (m *Module) Init(ctx context.Context) (
 
 	// A setup function can only install what it built process-wide.
 	if m.providers.fromGlobals {
-		return otel.GetTracerProvider(), otel.GetMeterProvider(), global.GetLoggerProvider(), otel.GetTextMapPropagator(), m.providers.registry, nil
+		return otel.GetTracerProvider(), otel.GetMeterProvider(), otel.GetLoggerProvider(), otel.GetTextMapPropagator(), m.providers.registry, nil
 	}
 
 	var (
@@ -181,7 +180,7 @@ func (m *Module) handleSetupError(ctx context.Context, err error) error {
 	if m.config.Global {
 		otel.SetTracerProvider(nooptrace.NewTracerProvider())
 		otel.SetMeterProvider(noopmetric.NewMeterProvider())
-		global.SetLoggerProvider(nooplog.NewLoggerProvider())
+		otel.SetLoggerProvider(nooplog.NewLoggerProvider())
 	}
 
 	return nil

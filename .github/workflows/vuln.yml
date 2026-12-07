@@ -5,6 +5,12 @@ name: Vulnerabilities
 # turned each advisory into a red main and red PRs for unrelated work.
 # Instead: scan main nightly (a failed scheduled run notifies), scan any change
 # that actually moves dependencies, and let Renovate's OSV alerts open the fix.
+#
+# A reachable advisory fails the run only when a fixed version has been out for
+# longer than Renovate needs to land it (see vuln-all in mise.toml); until then,
+# and while no fix exists, it is a warning annotation on the run. A failed
+# nightly run therefore means the fix is stuck and needs a person: look at the
+# open Renovate pull request for it, and at CI on main.
 on:
   schedule:
     - cron: "30 3 * * *" # nightly, after the 02:00 Renovate run

@@ -1,5 +1,5 @@
 [tools]
-go = "1.26.9"
+go = "1.26.11"
 golangci-lint = "2.12.2"
 zig = "0.16.0"            # `zig cc` supplies the C linker the race detector needs (no system gcc required)
 # zig cc defaults to -mcpu=native; the explicit -target below pins baseline x86-64 so a
@@ -134,19 +134,67 @@ run = "go run golang.org/x/vuln/cmd/govulncheck@latest ./..."
 # every new advisory into a red main and a red PR for everything in flight. The
 # vuln workflow runs this nightly (and on go.mod/go.sum changes) instead, and
 # Renovate's OSV alerts open the targeted fix PR.
+#
+# A red scan has to mean "someone must act". Failing on every reachable advisory
+# did not: one with no fixed version cannot be acted on, and one with a fix is
+# Renovate's to deliver, so the nightly run went red for what was either
+# impossible or already in hand. Both are reported as warnings; the scan fails
+# for a fix that is still missing after the grace period, i.e. when the
+# automation itself is stuck (red main, a bump that needs code changes).
 [tasks.vuln-all]
 dir = "{{ config_root }}"
-description = "govulncheck every non-example workspace module; reports all findings before failing"
-shell = "bash -c"
-run = """
-set -uo pipefail
-status=0
-for d in $(go work edit -json | python3 -c 'import json,sys;[print(u["DiskPath"]) for u in json.load(sys.stdin)["Use"] if not u["DiskPath"].startswith("./examples")]'); do
-  echo "== $d =="
-  ( cd "$d" && govulncheck ./... ) || status=1
-done
-exit "$status"
-"""
+description = "govulncheck every non-example workspace module; fails for a reachable vulnerability whose fix is overdue"
+run = '''
+python3 - <<'PY'
+import datetime, json, os, re, subprocess, sys
+
+# Renovate opens the bump on its first nightly run after the advisory and merges
+# it on the next one, once CI is green.
+GRACE_DAYS = 3
+
+uses = json.loads(subprocess.check_output(["go", "work", "edit", "-json"]))["Use"]
+mods = [u["DiskPath"] for u in uses if not u["DiskPath"].startswith("./examples")]
+
+ws, dec = re.compile(r"\s*"), json.JSONDecoder()
+published, found, broken = {}, {}, []
+for d in mods:
+    r = subprocess.run(["govulncheck", "-format", "json", "./..."], cwd=d, capture_output=True, text=True)
+    if r.returncode != 0:
+        broken.append(d)
+        print("== " + d + " ==", r.stderr.strip(), sep="\n")
+        continue
+    pos = ws.match(r.stdout, 0).end()
+    while pos < len(r.stdout):
+        msg, pos = dec.raw_decode(r.stdout, pos)
+        pos = ws.match(r.stdout, pos).end()
+        if "osv" in msg:
+            published[msg["osv"]["id"]] = msg["osv"]["published"]
+        frame = msg.get("finding", {}).get("trace", [{}])[0]
+        if "function" in frame:  # reachable from lakta code, not merely present in the module graph
+            f = found.setdefault(msg["finding"]["osv"], {"in": frame["module"] + " " + frame["version"], "mods": set()})
+            f["fixed"] = msg["finding"].get("fixed_version", "")
+            f["mods"].add(d)
+
+now = datetime.datetime.now(datetime.timezone.utc)
+gha = os.environ.get("GITHUB_ACTIONS") == "true"
+failed = bool(broken)
+for osv, f in sorted(found.items()):
+    age = (now - datetime.datetime.fromisoformat(published[osv])).days
+    if not f["fixed"]:
+        level, state = "warning", "no fixed version exists yet, nothing to do"
+    elif age < GRACE_DAYS:
+        level, state = "warning", "fixed in %s, published %d day(s) ago, fails from day %d if the bump has not landed" % (f["fixed"], age, GRACE_DAYS)
+    else:
+        level, state, failed = "error", "fixed in %s, published %d days ago" % (f["fixed"], age), True
+    line = "%s in %s: %s. Reachable from %d module(s): %s" % (osv, f["in"], state, len(f["mods"]), " ".join(sorted(f["mods"])))
+    print(("::%s::" % level if gha else level.upper() + " ") + line)
+
+if broken:
+    print("govulncheck could not scan: " + " ".join(broken))
+print("vuln-all: %d reachable advisories across %d modules (traces: cd <module> && govulncheck ./...)" % (len(found), len(mods)))
+sys.exit(1 if failed else 0)
+PY
+'''
 
 [tasks.doccheck]
 dir = "{{ config_root }}"

@@ -2,6 +2,10 @@ name: CI
 
 on:
   push:
+    # Every Renovate branch has a pull request, so running on both events ran
+    # (and reported a failure of) the same commit twice.
+    branches-ignore:
+      - "renovate/**"
   pull_request:
 
 permissions:

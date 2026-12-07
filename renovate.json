@@ -33,6 +33,16 @@
       "groupName": "go module patch dependencies"
     },
     {
+      "description": "Go patch releases carry the standard-library security fixes govulncheck reports. Without their own PR they were only ever offered inside the next minor (1.26.9 -> 1.27.x), which cannot pass until golangci-lint is built with that minor, so the toolchain stayed vulnerable for months",
+      "matchManagers": [
+        "mise"
+      ],
+      "matchDepNames": [
+        "go"
+      ],
+      "separateMinorPatch": true
+    },
+    {
       "description": "Regenerate files that embed dependency versions on branches that change Go modules: core-deps.golden (module graph) and the docgen outputs (docs.yaml + JSON Schema carry targetVersion/docsUrl of upstream config types). Writes are atomic and never leave an empty file.",
       "matchManagers": [
         "gomod"

@@ -110,3 +110,18 @@ until ( cd "$tmp" && GOWORK=off GOFLAGS=-mod=mod GOPROXY=direct GOSUMDB=off go l
   sleep 3
 done
 echo "release ${VERSION} complete and resolvable"
+
+# The pin commit cannot carry go.sum entries for sibling modules at ${VERSION}:
+# they did not exist until the tags above were pushed. Left like that, every
+# GOWORK=off build on the branch fails with "missing go.sum entry", which kept
+# main and each Renovate pull request red after v0.5.0 and v0.5.1. lakta's own
+# modules come straight from the origin here, because the proxy and the
+# checksum database have not indexed the new tags yet.
+if ! GONOPROXY="github.com/Vilsol/lakta" GONOSUMDB="github.com/Vilsol/lakta" mise run tidy; then
+  echo "release ${VERSION}: tags are pushed, but 'mise run tidy' failed. Run it and commit the result, or CI on ${BRANCH} stays red." >&2
+  exit 1
+fi
+if ! git diff --quiet HEAD; then
+  git commit -am "chore(release): go.sum entries for ${VERSION}"
+  git push origin "${BRANCH}"
+fi
