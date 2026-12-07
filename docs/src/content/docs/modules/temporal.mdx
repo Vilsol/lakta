@@ -150,11 +150,11 @@ temporal.NewModule(
 
 Slots run outer to inner in the order `lakta.Slot` declares, whatever order the options are written in. The error a middleware returns is the one Temporal receives, so return the activity's error unchanged unless you mean to change how it is retried.
 
-The Temporal worker already does part of what the other task-running modules need a slot for, so only two slots are filled by default:
+The Temporal worker already does part of what the other task-running modules need a slot for, so only three slots are filled by default:
 
 | Slot | Default | Why |
 |------|---------|-----|
-| `SlotTelemetry` | empty | Tracing is a native interceptor, outside the pipeline. |
+| `SlotTelemetry` | One `lakta.task.duration` measurement per execution ([below](#telemetry)) | It starts no span: tracing is a native interceptor, outside the pipeline. |
 | `SlotRequestID` | `lakta.TaskRequestID()` | Keeps the request ID that came with the workflow (below), otherwise generates one. |
 | `SlotErrorBoundary` | Maps an `AppError`'s code to retryable or not ([below](#errors-and-retries)) | It does not log: the worker logs a failed activity itself, through the lakta logger: `Activity error.` with `WorkflowID`, `RunID`, `ActivityType`, `Attempt` and the cause as `Error`. |
 | `SlotRecovery` | empty | The worker recovers an activity panic, logs `Activity panic.` with the stack and reports it as Temporal's `PanicError`, which retry policies can name. |
@@ -230,10 +230,31 @@ A workflow started without the header (by a schedule, the CLI or a client not bu
 `Init` never contacts Temporal: it builds a lazy client and checks the registrars on a throwaway worker. It takes `*slog.Logger`, the OpenTelemetry tracer and meter providers and `*health.Health` from DI when a module provides them. Without them it uses the context logger and the global providers, and registers no readiness check. `Start` keeps trying to start the worker with backoff (1 s doubling to 30 s), so the service stays live while Temporal is down.
 
 - Readiness (registered on `*health.Health` when present, as `temporal-<instance>`) passes only after the worker has started (which validates the namespace) and while periodic `CheckHealth` calls succeed.
-- Metrics: `temporal_worker_connected` (1/0) and `temporal_dial_failures`. Both carry a `lakta.instance` attribute (`lakta.InstanceAttribute`) with the module's instance name, so several Temporal modules can be told apart.
+- Metrics: the gauge `temporal_worker_connected` (1/0) and the counter `temporal_dial_failures`, which Prometheus exports as `temporal_dial_failures_total`. Both carry a `lakta.instance` attribute (`lakta.InstanceAttribute`) with the module's instance name, so several Temporal modules can be told apart. See [Telemetry](#telemetry) for the rest.
 - `task_queue` has no default and is required while the worker is enabled; leaving it out is a configuration error at startup. With `enabled: false` it may be omitted.
 - `enabled: false` turns the worker off; `Start` then only waits for shutdown. The lazy `client.Client` is still registered, so modules and constructors that take it start normally, and it connects only if something uses it.
 - On shutdown the worker stops (finishing in-flight tasks within the deadline) before the client closes.
+
+## Telemetry
+
+The tracer and meter providers are the ones in DI (the otel module provides them), else the process-wide ones.
+
+**Activities** are measured like every other lakta background task ([telemetry reference](/lakta/reference/telemetry/)). Each execution, local activities and every retry attempt included, is one measurement of the `lakta.task.duration` histogram, in seconds, with:
+
+| Attribute | Value |
+|---|---|
+| `lakta.task.kind` | `activity` |
+| `lakta.procedure` | The activity type (`ChargeCard`) |
+| `lakta.code` | `OK`, or the code of the error the activity returned: the code of an `AppError`, `INTERNAL` for any other error |
+| `lakta.instance` | The module's instance name |
+
+`temporal.ReplaceSlot(lakta.SlotTelemetry)` turns the measurement off. A worker with a dynamic activity (`RegisterDynamicActivity`) runs whatever activity type a workflow asks for, so there `lakta.procedure` is only as bounded as those names are.
+
+**Traces** come from the Temporal SDK's OpenTelemetry tracing interceptor, which the module installs on the client. It names the spans: `StartWorkflow:<type>`, `RunWorkflow:<type>`, `StartActivity:<type>`, `RunActivity:<type>`, `SignalWorkflow:<name>` and so on, with `temporalWorkflowID`, `temporalRunID` and `temporalActivityID`. The module adds `lakta.instance` to each. The trace context travels in a Temporal header, so the workflow and its activities are in the trace of the call that started the workflow. An activity is traced once: the pipeline adds no span to the interceptor's `RunActivity`.
+
+**The module itself** exports `temporal_worker_connected` and `temporal_dial_failures` ([above](#lazy-connection-and-readiness)).
+
+Two things are outside all of this. The gRPC connection to the Temporal server is instrumented with otelgrpc on the process-wide providers, so every Temporal API call, the workers' long polls included, is recorded in `rpc.client.call.duration` and not in the lakta client metrics. And the Temporal SDK's own metrics (task latency, poller counts and the like) are not exported.
 
 ## Native settings
 

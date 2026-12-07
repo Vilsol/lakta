@@ -340,6 +340,31 @@ func TestCodeIsTheRenderedCode(t *testing.T) {
 	testza.AssertEqual(t, []apperrors.Code{apperrors.CodeValidation, apperrors.CodeNotFound}, seen)
 }
 
+// The response of an internal failure no longer says why it failed; the
+// request's telemetry learns it from the outcome.
+func TestErrorHandlerReportsTheOutcome(t *testing.T) {
+	t.Parallel()
+
+	failure := apperrors.Internal("ledger is unreachable").WithCause(errors.New("connection refused"))
+
+	var outcome *lakta.Outcome
+	app := fiber.New(fiber.Config{ErrorHandler: errfiber.ErrorHandler()})
+	app.Use(func(c fiber.Ctx) error {
+		var ctx context.Context
+		ctx, outcome = lakta.WithOutcome(c.Context())
+		c.SetContext(ctx)
+
+		return c.Next()
+	})
+	app.Get("/", func(fiber.Ctx) error { return failure })
+
+	_, body := doRequest(t, app)
+	testza.AssertEqual(t, "internal error", body["detail"])
+
+	testza.AssertEqual(t, string(apperrors.CodeInternal), outcome.Code)
+	testza.AssertErrorIs(t, outcome.Err, failure)
+}
+
 func TestErrorHandlerAppErrorWinsOverItsCause(t *testing.T) {
 	t.Parallel()
 

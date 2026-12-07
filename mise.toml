@@ -62,6 +62,57 @@ set -e
 ( cd ./examples/microservices && go test -race -tags integration -count=1 ./e2e/... )
 """
 
+[tasks.tidy]
+dir = "{{ config_root }}"
+description = "GOWORK=off go mod tidy in every workspace module; a module with no release tag yet gets a bootstrap replace wherever it is needed"
+run = """
+python3 - <<'PY'
+import json, os, subprocess, sys
+
+PREFIX = "github.com/Vilsol/lakta/"
+root = os.getcwd()
+env = dict(os.environ, GOWORK="off")
+uses = [u["DiskPath"].removeprefix("./") for u in json.loads(subprocess.check_output(["go", "work", "edit", "-json"]))["Use"]]
+
+# A module nobody has tagged cannot be fetched, so whoever needs it, directly
+# or through a sibling it replaces locally, points at the local copy until the
+# release that tags it drops the directive again.
+untagged = [d for d in uses if d.startswith("pkg/") and not subprocess.check_output(["git", "tag", "--list", d + "/v*"]).strip()]
+
+def gomod(d):
+    return json.loads(subprocess.check_output(["go", "mod", "edit", "-json"], cwd=os.path.join(root, d)))
+
+def requires(mod):
+    return {r["Path"] for r in mod.get("Require") or []}
+
+def local_replaces(mod, d):
+    return {r["Old"]["Path"]: os.path.normpath(os.path.join(d, r["New"]["Path"]))
+            for r in mod.get("Replace") or [] if r["New"]["Path"].startswith(".")}
+
+failed = False
+for d in uses:
+    d = "" if d == "." else d
+    path = os.path.join(root, d)
+    while True:
+        mod = gomod(d)
+        need, replaced = requires(mod), local_replaces(mod, d)
+        for target in replaced.values():
+            if os.path.exists(os.path.join(root, target, "go.mod")):
+                need |= requires(gomod(target))
+        missing = [u for u in untagged if u != d and PREFIX + u in need and PREFIX + u not in replaced]
+        if not missing:
+            break
+        for u in missing:
+            subprocess.check_call(["go", "mod", "edit", "-replace=" + PREFIX + u + "=" + os.path.relpath(os.path.join(root, u), path)], cwd=path)
+    result = subprocess.run(["go", "mod", "tidy"], cwd=path, env=env, capture_output=True, text=True)
+    if result.returncode != 0:
+        failed = True
+        print("FAIL " + (d or "."), *result.stderr.strip().splitlines()[-4:], sep="\\n")
+print("untagged: " + (", ".join(untagged) or "none"))
+sys.exit(1 if failed else 0)
+PY
+"""
+
 [tasks.bench]
 dir = "{{ config_root }}"
 description = "Run the benchmarks of every package that has any, with allocation counts (mise run bench Request narrows by name)"

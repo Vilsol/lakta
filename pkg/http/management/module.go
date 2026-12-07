@@ -43,6 +43,10 @@ func NewModule(options ...Option) *Module {
 // Init builds the routes. /ready runs every check registered on *health.Health
 // at request time, so checks added after Init (lazy clients) are included.
 // Without *health.Health, /ready answers OK; without a registry, /metrics 404s.
+//
+// /metrics answers in the OpenMetrics format to a scraper that asks for it:
+// the only format that carries exemplars, the trace IDs on histogram buckets
+// that lead from a latency panel to a trace.
 func (m *Module) Init(h lakta.Optional[*health.Health], metrics lakta.Optional[*prometheus.Registry]) error {
 	mux := http.NewServeMux()
 
@@ -61,7 +65,7 @@ func (m *Module) Init(h lakta.Optional[*health.Health], metrics lakta.Optional[*
 	}
 
 	if reg, ok := metrics.Get(); ok {
-		mux.Handle("GET /metrics", promhttp.HandlerFor(reg, promhttp.HandlerOpts{Registry: reg}))
+		mux.Handle("GET /metrics", promhttp.HandlerFor(reg, promhttp.HandlerOpts{Registry: reg, EnableOpenMetrics: true}))
 	}
 
 	addrPort, err := m.config.AddrPort()

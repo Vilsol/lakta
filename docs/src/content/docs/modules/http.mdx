@@ -109,7 +109,7 @@ Built-in defaults:
 
 | Slot | Default |
 |---|---|
-| `SlotTelemetry` | otelfiber (`github.com/gofiber/contrib/v3/otel`) tracing and metrics middleware |
+| `SlotTelemetry` | a server span and the `lakta.server.*` metrics per request (see [Telemetry](#telemetry)) |
 | `SlotRequestID` | the `X-Request-Id` header: a UUID or ULID sent by the client is kept, anything else is replaced by a new ULID |
 | `SlotAccessLog` | one info log line per finished request, with `procedure`, `code` and `duration_ms` |
 | `SlotErrorBoundary` | the problem+json error handler (see [Errors](#errors)) |
@@ -122,6 +122,28 @@ The request ID is in the request context and on the context logger as `request_i
 In the access log, `procedure` is the method and the route pattern as registered (`GET /users/:id`), or the path when no route matches it, and `code` is the HTTP status sent, including one the error handler rendered. Requests to the module's own `health_path` route are not logged.
 
 Middleware in a slot runs before routing reaches the request's own route, so `c.Route()` is not that route there. `fiberserver.Procedure(c)` names it the way the access log does: the method and the pattern of the first route registered for that method that matches the path. It reports `false` when no route serves the request. A `HEAD` request for a pattern that has a `GET` route is named as that `GET`, so a rule keyed by `GET /users/:id` covers both; the access log keeps the method the request came with.
+
+### Telemetry
+
+The telemetry slot holds lakta's own instrumentation, the one every server transport shares: [Telemetry](/lakta/reference/telemetry/) lists the metrics, their attributes and example queries. For each request it emits:
+
+- `lakta.server.request.duration`, a histogram in seconds, and `lakta.server.active_requests`, with `lakta.transport` = `fiber`, `lakta.procedure`, `lakta.code` (the duration only) and `lakta.instance`, the module's instance name;
+- a server span named after the procedure, which continues the trace in the request's `traceparent` header. It carries the same four attributes and `http.request.method`, `http.route`, `url.path`, `url.scheme`, `http.response.status_code` and `lakta.request_id`. The query string, the `Host` header and the caller's address are not recorded.
+
+`lakta.procedure` is what `fiberserver.Procedure(c)` returns, `GET /users/:id`, resolved before the rest of the pipeline runs: a request an inner slot turns away (401, 429) is counted against the route it was heading for. A request no route serves is `GET (unmatched)`, the method followed by ` (unmatched)`, whatever its path, so probing for paths cannot create series. (The access log writes the path of such a request, and keeps `HEAD` where the procedure says `GET`.)
+
+`lakta.code` is `OK` or the canonical code of the answer. The error handler reports it: `NOT_FOUND` for an `apperrors.NotFound`, `INTERNAL` for an error that is not an `AppError`. An answer written without it, by a handler or a slot that sets a status itself, is named by its status (`429` is `RESOURCE_EXHAUSTED`). The span is marked failed only for a code that is the service's fault (a status of 500 or above), and then records the error the handler returned, which the response does not show. An error handler of your own can say what it answered with `lakta.ReportOutcome(c.Context(), code, err)`; otherwise the status it sent decides.
+
+A request is measured until its answer is known: when the pipeline returns, when the error handler has rendered, or, for a body streamed with `c.SendStreamWriter` or `c.SendStream`, when the stream has been written. Requests to the module's own [`health_path`](#health-endpoint) are neither measured nor traced.
+
+The tracer provider, meter provider and propagator come from DI, where the [otel module](/lakta/modules/otel/) provides them, and are the process-wide OpenTelemetry ones otherwise. To turn the slot off, empty it; to use another instrumentation, such as otelfiber, give it that middleware:
+
+```go
+fiberserver.ReplaceSlot(fiberserver.SlotTelemetry)                         // off
+fiberserver.ReplaceSlot(fiberserver.SlotTelemetry, otelfiber.Middleware()) // another library's
+```
+
+With no collector configured, so on the no-op providers, the slot adds 9 allocations and about a microsecond to a `GET` with a route parameter: 4 to name the procedure, which a slot further in that names it too (auth, limits) then gets for free, and the rest to start and end the span and the measurement. A request the SDK decides not to sample costs one more; the span attributes are only built for a request that is sampled.
 
 `WithMountedHook` receives the procedures the routers registered at the end of `Init`, each once (for example to check that every route carries an authorization rule). A hook error fails `Init`. Middleware added with `app.Use`, the module's own health route and a `HEAD` route whose pattern has a `GET` route are not listed. Routes registered after `Init`, such as those of an app mounted with `app.Use`, are not known to the hook.
 
@@ -137,7 +159,7 @@ modules:
 
 A slot entry is a `fiber.Handler` or a constructor returning one. Two slots also hold something that is not middleware:
 
-- `SlotErrorBoundary` holds the app's `fiber.ErrorHandler`. It renders an error after it has left the whole pipeline, so middleware in any slot sees the error `c.Next()` returns, not the rendered response. Whichever handler is in the slot, the module logs each failed request once (see [Errors](#errors)).
+- `SlotErrorBoundary` holds the app's `fiber.ErrorHandler`. It renders an error after it has left the whole pipeline, so middleware in any slot sees the error `c.Next()` returns, not the rendered response. Its `c.Context()` still holds what the slots put there (the span, the request ID), without the deadline or cancellation of the request. Whichever handler is in the slot, the module logs each failed request once (see [Errors](#errors)) and ends the request's telemetry with the status it sent.
 - `SlotValidate` holds the `fiber.StructValidator` behind `c.Bind()`.
 
 Fiber takes one of each, so set them with `ReplaceSlot`, or with the shorthands `WithErrorHandler(h)` and `WithStructValidator(v)`, which are `ReplaceSlot(SlotErrorBoundary, h)` and `ReplaceSlot(SlotValidate, v)` for a ready value. A second error handler or struct validator added with `WithSlot` fails `Init`. `ReplaceSlot` with no values leaves fiber's own behaviour: its default error handler and no validation on `c.Bind()`, or the ones in [`WithDefaults`](#settings-in-code). Middleware given to either slot runs at that position like in any other.
@@ -256,7 +278,7 @@ The module takes `*health.Health` as an optional dependency at `Init`. When `hea
 
 The route is registered during `Init`, between `SlotRecovery` and `SlotLimits` and ahead of every router:
 
-- telemetry, the error handler and recovery apply to it;
+- the request ID, the error handler and recovery apply to it; it is left out of the access log and of [telemetry](#telemetry), as probes arrive every few seconds;
 - nothing from `SlotLimits` inward does (limits, deadline, auth, authz, user middleware), so a probe is never shed and never asked for credentials;
 - no router can shadow it, not even with a catch-all route.
 

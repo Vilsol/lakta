@@ -21,10 +21,10 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/samber/oops"
+	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
 	oteltrace "go.opentelemetry.io/otel/trace"
-	nooptrace "go.opentelemetry.io/otel/trace/noop"
 )
 
 // Querier is the subset shared by *pgxpool.Pool and pgx.Tx. Repos call Q(ctx)
@@ -265,23 +265,23 @@ const (
 	outcomePanic    = "panic"
 )
 
-// optionalTracer resolves a Tracer from DI's TracerProvider, or a noop tracer
-// when otel is absent — so spans are a no-op without a tracer provider.
-func optionalTracer(ctx context.Context) oteltrace.Tracer { //nolint:ireturn // oteltrace.Tracer is the library interface
+// txTracer resolves a Tracer from DI's TracerProvider (the otel module), or
+// from the process-wide one without it, as the pool's own telemetry does.
+func txTracer(ctx context.Context) oteltrace.Tracer { //nolint:ireturn // oteltrace.Tracer is the library interface
 	if tp, err := lakta.Invoke[oteltrace.TracerProvider](ctx); err == nil {
 		return tp.Tracer(meterName)
 	}
-	return nooptrace.NewTracerProvider().Tracer(meterName)
+	return otel.GetTracerProvider().Tracer(meterName)
 }
 
 // startTxSpan opens the db.tx span; the caller (runUnit) defers span.End().
 //
 //nolint:ireturn,spancheck // oteltrace.Span is the library interface; End is deferred by runUnit
 func startTxSpan(ctx context.Context, instance string, nested bool, opts pgx.TxOptions) (context.Context, oteltrace.Span) {
-	return optionalTracer(ctx).Start(ctx, "db.tx",
+	return txTracer(ctx).Start(ctx, "db.tx",
 		oteltrace.WithSpanKind(oteltrace.SpanKindInternal),
 		oteltrace.WithAttributes(
-			attribute.String("db.tx.instance", instance),
+			attribute.String(lakta.InstanceAttribute, instance),
 			attribute.Bool("db.tx.nested", nested),
 			attribute.String("db.tx.isolation", string(opts.IsoLevel)),
 			attribute.Bool("db.tx.read_only", opts.AccessMode == pgx.ReadOnly),

@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"connectrpc.com/connect"
-	"connectrpc.com/otelconnect"
 	"github.com/MarvinJWendt/testza"
 	apperrors "github.com/Vilsol/lakta/pkg/errors"
 	connectmod "github.com/Vilsol/lakta/pkg/http/connect"
@@ -24,9 +23,6 @@ import (
 	"github.com/Vilsol/lakta/pkg/testkit"
 	"github.com/Vilsol/slox"
 	"github.com/samber/oops"
-	otelcodes "go.opentelemetry.io/otel/codes"
-	sdktrace "go.opentelemetry.io/otel/sdk/trace"
-	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
 )
 
@@ -62,6 +58,8 @@ func (behaviorServer) Echo(ctx context.Context, req *connect.Request[testv1.Echo
 		return nil, connect.NewError(connect.CodeFailedPrecondition, stderrors.New("not ready yet"))
 	case "foreign":
 		return nil, foreignError{}
+	case "internal":
+		return nil, apperrors.Internal("ledger write failed").WithCause(stderrors.New("pq: connection refused"))
 	case "notfound":
 		return nil, apperrors.NotFound("note not found").WithReason("NOTE_NOT_FOUND").WithDomain("note").
 			WithCause(oops.With("email", "jane@example.com").Errorf("lookup jane@example.com"))
@@ -474,32 +472,4 @@ func TestMountedHook_ErrorFailsInit(t *testing.T) {
 		}),
 	)
 	testza.AssertNotNil(t, lakta.NewRuntime(m).RunContext(t.Context()))
-}
-
-func TestBoundary_RecordsErrorOnSpan(t *testing.T) {
-	t.Parallel()
-
-	recorder := tracetest.NewSpanRecorder()
-	tp := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(recorder))
-	base, _ := startBehavior(t, connectmod.ReplaceSlot(connectmod.SlotTelemetry, func(context.Context) (connect.Interceptor, error) {
-		return otelconnect.NewInterceptor(otelconnect.WithTracerProvider(tp))
-	}))
-
-	_, _ = echo(t, base, "notfound")
-	_, _ = echo(t, base, "panic")
-
-	spans := recorder.Ended()
-	testza.AssertEqual(t, 2, len(spans))
-
-	notFound, panicked := spans[0], spans[1]
-	var exceptions []sdktrace.Event
-	for _, e := range notFound.Events() {
-		if e.Name == "exception" {
-			exceptions = append(exceptions, e)
-		}
-	}
-	testza.AssertEqual(t, 1, len(exceptions))
-	testza.AssertContains(t, fmt.Sprint(exceptions[0].Attributes), "NOTE_NOT_FOUND")
-	testza.AssertNotEqual(t, otelcodes.Error, notFound.Status().Code)
-	testza.AssertEqual(t, otelcodes.Error, panicked.Status().Code)
 }

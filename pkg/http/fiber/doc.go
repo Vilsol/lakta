@@ -10,7 +10,7 @@
 // inner in a fixed order before any route, whatever order the options were
 // written in. The built-ins are the ones every lakta server transport ships:
 //
-//	SlotTelemetry      otelfiber tracing and metrics
+//	SlotTelemetry      lakta's request metrics and server span (pkg/telemetry)
 //	SlotRequestID      X-Request-Id: a UUID or ULID is kept, otherwise a ULID is generated
 //	SlotAccessLog      one log line per finished request: procedure, code, duration_ms
 //	SlotErrorBoundary  the problem+json error handler; a failed request is logged with its cause
@@ -33,5 +33,5 @@
 //
 // The health route is registered between SlotRecovery and SlotLimits, so
 // limits, the deadline and auth never apply to it and no router can shadow
-// it. It is also left out of the access log.
+// it. It is also left out of the access log and of telemetry.
 package fiberserver

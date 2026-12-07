@@ -13,7 +13,6 @@ import (
 	"github.com/Vilsol/lakta/pkg/lakta"
 	"github.com/Vilsol/slox"
 	"github.com/knadh/koanf/v2"
-	slogotel "github.com/remychantenay/slog-otel"
 	"github.com/samber/oops"
 	"go.opentelemetry.io/contrib/bridges/otelslog"
 )
@@ -89,8 +88,11 @@ func (m *Module) Init(ctx context.Context, provided lakta.Optional[slog.Handler]
 		}
 	}
 
+	// Two destinations: the handler's output, with the trace and span IDs as
+	// keys of the line, and the OTLP log pipeline, which takes them from the
+	// context itself.
 	fanout := slog.NewMultiHandler(
-		slogotel.New(handler),
+		traceHandler{next: handler, events: m.config.SpanEvents},
 		otelslog.NewHandler(m.config.Name),
 	)
 

@@ -8,12 +8,14 @@ import (
 	"testing"
 
 	"connectrpc.com/connect"
-	"connectrpc.com/otelconnect"
 	"github.com/MarvinJWendt/testza"
 	"github.com/Vilsol/lakta/pkg/config"
 	apperrors "github.com/Vilsol/lakta/pkg/errors"
 	"github.com/Vilsol/lakta/pkg/lakta"
+	otelmetric "go.opentelemetry.io/otel/metric"
+	"go.opentelemetry.io/otel/propagation"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	oteltrace "go.opentelemetry.io/otel/trace"
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/protobuf/types/known/wrapperspb"
 )
@@ -82,9 +84,22 @@ func plainClient(server handlerClient) *echoClient {
 func benchModule(tb testing.TB, options ...Option) *Client {
 	tb.Helper()
 
-	// A test profile: a production one refuses a client without mTLS.
+	return benchModuleIn(tb, benchContext(), options...)
+}
+
+// benchContext is a DI context with a test profile: a production one refuses
+// a client without mTLS.
+func benchContext() context.Context {
 	ctx := lakta.NewContext(context.Background())
 	lakta.ProvideValue(ctx, config.Profile("test"))
+
+	return ctx
+}
+
+// benchModuleIn initializes the module against ctx, whose DI the slot
+// constructors resolve their parameters from.
+func benchModuleIn(tb testing.TB, ctx context.Context, options ...Option) *Client {
+	tb.Helper()
 
 	m := NewModule(append([]Option{func(c *Config) { c.BaseURL = benchBaseURL }}, options...)...)
 	if err := lakta.InitModule(ctx, m); err != nil {
@@ -99,21 +114,22 @@ func benchModule(tb testing.TB, options ...Option) *Client {
 func laktaClient(tb testing.TB, server handlerClient, options ...Option) *echoClient {
 	tb.Helper()
 
-	client := benchModule(tb, options...)
+	return through(server, benchModule(tb, options...))
+}
 
+func through(server handlerClient, client *Client) *echoClient {
 	return connect.NewClient[wrapperspb.StringValue, wrapperspb.StringValue](server, client.BaseURL()+benchProcedure, client.Options()...)
 }
 
-// unsampledTelemetry is the default telemetry entry on a real SDK provider
-// that records nothing.
-func unsampledTelemetry(tb testing.TB) Option {
+// unsampledClient is the default pipeline on a real SDK provider that records
+// nothing, which the telemetry slot takes from DI.
+func unsampledClient(tb testing.TB, server handlerClient) *echoClient {
 	tb.Helper()
 
-	provider := sdktrace.NewTracerProvider(sdktrace.WithSampler(sdktrace.NeverSample()))
-	interceptor, err := otelconnect.NewInterceptor(otelconnect.WithTracerProvider(provider))
-	testza.AssertNil(tb, err)
+	ctx := benchContext()
+	lakta.ProvideValue[oteltrace.TracerProvider](ctx, sdktrace.NewTracerProvider(sdktrace.WithSampler(sdktrace.NeverSample())))
 
-	return ReplaceSlot(lakta.ClientSlotTelemetry, interceptor)
+	return through(server, benchModuleIn(tb, ctx))
 }
 
 // servedRequest is the context of a call made while serving a request: it
@@ -145,7 +161,7 @@ func BenchmarkUnary(b *testing.B) {
 	b.Run("bare", func(b *testing.B) { benchEcho(b, plainClient(plainServer(nil)), false) })
 	b.Run("defaults", func(b *testing.B) { benchEcho(b, laktaClient(b, plainServer(nil)), false) })
 	b.Run("defaults_otel_sdk_unsampled", func(b *testing.B) {
-		benchEcho(b, laktaClient(b, plainServer(nil), unsampledTelemetry(b)), false)
+		benchEcho(b, unsampledClient(b, plainServer(nil)), false)
 	})
 
 	for _, slot := range defaultClientSlots() {
@@ -172,6 +188,7 @@ type slotCall struct {
 }
 
 const (
+	callTelemetry       = "telemetry"
 	callClientIP        = "client_ip"
 	callRequestID       = "request_id"
 	callRequestIDAbsent = "request_id_absent"
@@ -188,6 +205,13 @@ func slotCalls(tb testing.TB, fail error) []slotCall {
 
 	client := benchModule(tb)
 	config := NewDefaultConfig()
+	config.BaseURL = benchBaseURL
+
+	// No otel module: the global providers, which record nothing.
+	telemetry, err := newTelemetry(
+		&config, lakta.Optional[oteltrace.TracerProvider]{}, lakta.Optional[otelmetric.MeterProvider]{}, lakta.Optional[propagation.TextMapPropagator]{},
+	)
+	testza.AssertNil(tb, err)
 
 	resp := connect.NewResponse(wrapperspb.String("bench"))
 	next := func(context.Context, connect.AnyRequest) (connect.AnyResponse, error) {
@@ -211,6 +235,7 @@ func slotCalls(tb testing.TB, fail error) []slotCall {
 	tb.Cleanup(cancel)
 
 	return []slotCall{
+		call(callTelemetry, servedRequest(), telemetry),
 		call(callClientIP, servedRequest(), newClientIP()),
 		call(callRequestID, servedRequest(), newRequestID()),
 		call(callRequestIDAbsent, context.Background(), newRequestID()),

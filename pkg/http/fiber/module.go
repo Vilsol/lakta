@@ -155,10 +155,11 @@ func (m *Module) joinRuntimeContext(c fiber.Ctx) (err error) {
 	c.SetContext(ctx)
 
 	// The error handler runs after this middleware returns and reads
-	// c.Context() too: leave it the same values on a context that release
-	// does not cancel.
+	// c.Context() too: leave it what the slots put there (the span, the
+	// outcome it reports, the request ID) on a context that release does not
+	// cancel.
 	defer func() {
-		c.SetContext(context.WithoutCancel(ctx))
+		c.SetContext(context.WithoutCancel(c.Context()))
 		release()
 
 		if p := recover(); p != nil {

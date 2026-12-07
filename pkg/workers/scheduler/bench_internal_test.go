@@ -9,9 +9,11 @@ import (
 
 	"github.com/MarvinJWendt/testza"
 	"github.com/Vilsol/lakta/pkg/lakta"
+	"github.com/Vilsol/lakta/pkg/telemetry"
 	"github.com/Vilsol/slox"
+	noopmetric "go.opentelemetry.io/otel/metric/noop"
+	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
-	oteltrace "go.opentelemetry.io/otel/trace"
 	nooptrace "go.opentelemetry.io/otel/trace/noop"
 )
 
@@ -20,14 +22,15 @@ const benchJob = "report"
 var errBenchJob = errors.New("report failed")
 
 // benchRun returns one run of a job as gocron would call it, through the
-// pipeline of a module built with options. A nil provider is a service without
-// the otel module, where the telemetry slot stays empty.
-func benchRun(b *testing.B, provider oteltrace.TracerProvider, fn func(context.Context) error, options ...Option) func(context.Context) {
+// pipeline of a module built with options. Empty providers are a service
+// without the otel module, whose telemetry goes to the process-wide providers.
+func benchRun(b *testing.B, providers telemetry.Providers, fn func(context.Context) error, options ...Option) func(context.Context) {
 	b.Helper()
 
 	ctx := lakta.NewContext(context.Background())
-	if provider != nil {
-		lakta.ProvideValue(ctx, provider)
+	if providers.Tracer != nil {
+		lakta.ProvideValue(ctx, providers.Tracer)
+		lakta.ProvideValue(ctx, providers.Meter)
 	}
 
 	m := NewModule(options...)
@@ -38,32 +41,38 @@ func benchRun(b *testing.B, provider oteltrace.TracerProvider, fn func(context.C
 }
 
 // BenchmarkJobRun is one run of a scheduled job: the handler alone, the
-// module's pipeline without and with a tracer provider, and the pipeline with
-// a default slot emptied at a time. The logger writes nowhere but still
-// formats, since the scheduler logs every finished run.
+// module's pipeline without the otel module, with it disabled (no-op
+// providers) and with it collecting (the SDK, the trace unsampled or
+// sampled), and the pipeline with a default slot emptied at a time. The
+// logger writes nowhere but still formats, since the scheduler logs every
+// finished run.
 func BenchmarkJobRun(b *testing.B) {
 	succeed := func(context.Context) error { return nil }
 	fail := func(context.Context) error { return errBenchJob }
-	noop := nooptrace.NewTracerProvider()
+	noop := telemetry.Providers{Tracer: nooptrace.NewTracerProvider(), Meter: noopmetric.NewMeterProvider()}
+	sdk := func(sampler sdktrace.Sampler) telemetry.Providers {
+		return telemetry.Providers{
+			Tracer: sdktrace.NewTracerProvider(sdktrace.WithSampler(sampler)),
+			Meter:  sdkmetric.NewMeterProvider(sdkmetric.WithReader(sdkmetric.NewManualReader())),
+		}
+	}
 
-	variants := []struct { //nolint:prealloc // a benchmark table, built once
-		name     string
-		provider oteltrace.TracerProvider
-		fn       func(context.Context) error
-		options  []Option
-	}{
-		{"defaults-no-otel", nil, succeed, nil},
+	type variant struct {
+		name      string
+		providers telemetry.Providers
+		fn        func(context.Context) error
+		options   []Option
+	}
+
+	variants := []variant{ //nolint:prealloc // a benchmark table, built once
+		{"defaults-no-otel", telemetry.Providers{}, succeed, nil},
 		{"defaults", noop, succeed, nil},
-		{"defaults-otel-unsampled", sdktrace.NewTracerProvider(sdktrace.WithSampler(sdktrace.NeverSample())), succeed, nil},
+		{"defaults-otel-unsampled", sdk(sdktrace.NeverSample()), succeed, nil},
+		{"defaults-otel-sampled", sdk(sdktrace.AlwaysSample()), succeed, nil},
 		{"defaults-fail", noop, fail, nil},
 	}
 	for _, slot := range []lakta.Slot{lakta.SlotTelemetry, lakta.SlotRequestID, lakta.SlotAccessLog, lakta.SlotErrorBoundary, lakta.SlotRecovery} {
-		variants = append(variants, struct {
-			name     string
-			provider oteltrace.TracerProvider
-			fn       func(context.Context) error
-			options  []Option
-		}{"no-" + slot.String(), noop, succeed, []Option{ReplaceSlot(slot)}})
+		variants = append(variants, variant{"no-" + slot.String(), noop, succeed, []Option{ReplaceSlot(slot)}})
 	}
 
 	// A real handler: slog.DiscardHandler would skip the formatting being measured.
@@ -79,7 +88,7 @@ func BenchmarkJobRun(b *testing.B) {
 
 	for _, variant := range variants {
 		b.Run(variant.name, func(b *testing.B) {
-			run := benchRun(b, variant.provider, variant.fn, variant.options...)
+			run := benchRun(b, variant.providers, variant.fn, variant.options...)
 
 			b.ReportAllocs()
 			for b.Loop() {

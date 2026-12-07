@@ -273,8 +273,8 @@ func TestAccessLog_StatusComesFromWhicheverErrorHandlerRenders(t *testing.T) {
 
 	teapot := func(c fiber.Ctx, _ error) error { return c.SendStatus(http.StatusTeapot) }
 
-	// Without telemetry nothing in the pipeline invokes the error handler:
-	// fiber does, after the last middleware has returned.
+	// Nothing in the pipeline invokes the error handler: fiber does, after
+	// the last middleware has returned.
 	for name, options := range map[string][]fiberserver.Option{
 		"own handler":           {fiberserver.WithErrorHandler(teapot)},
 		"own handler, no otel":  {fiberserver.WithErrorHandler(teapot), fiberserver.ReplaceSlot(fiberserver.SlotTelemetry)},

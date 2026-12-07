@@ -86,12 +86,13 @@ What each slot holds by default; the slots not listed are empty:
 
 | Slot | Default |
 |---|---|
+| `lakta.SlotTelemetry` | One `lakta.task.duration` measurement and one `event <type>` span per delivery ([below](#telemetry)) |
 | `lakta.SlotRequestID` | Keeps the publisher's request ID, so the handler's log lines join that request's; generates one when there is none |
 | `lakta.SlotErrorBoundary` | Logs `task failed` with the error, or `task panicked` with the panic and its stack, each with `kind` and `task` |
 | `lakta.SlotRecovery` | Turns a panic into an error for the boundary |
 | `lakta.SlotDeadline` | Cancels the handler's context after `default_deadline`; empty when that is zero, the default |
 
-Telemetry and the access log are empty because deliveries are high-volume and already carry the publisher's trace and logger.
+The access log is empty because deliveries are high-volume.
 
 Three options change the pipeline, and the slot order never depends on the order they are written in:
 
@@ -116,7 +117,29 @@ lakta.NewRuntime(
 )
 ```
 
-A bus built directly with `bus.NewBus`, outside the module, runs its async deliveries through `lakta.DefaultTaskRunner()`: request ID, failure log and panic recovery.
+A bus built directly with `bus.NewBus`, outside the module, runs its async deliveries through `lakta.DefaultTaskRunner()`: request ID, failure log and panic recovery. It has no telemetry: only a module's bus is measured and traced.
+
+### Telemetry
+
+The telemetry slot holds `telemetry.Task` (`pkg/telemetry`), the instrumentation every task-running module shares; the [telemetry reference](/lakta/reference/telemetry/) has its Prometheus names and example queries. Each delivery to a `SubscribeAsync` handler is:
+
+- one measurement of the `lakta.task.duration` histogram, in seconds;
+- one span, of internal kind, named `event <type>`: `event orders.OrderPlaced`.
+
+Both carry the same four attributes:
+
+| Attribute | Value |
+|---|---|
+| `lakta.task.kind` | `event` |
+| `lakta.procedure` | The event's Go type (`orders.OrderPlaced`) |
+| `lakta.code` | `OK`, or the code of the error the handler returned: the code of an `AppError`, `INTERNAL` for any other error and for a panic |
+| `lakta.instance` | The module's instance name |
+
+A delivery has no caller to blame, so the span of every failed delivery has error status and records the error. The tracer and meter providers are the ones in DI (the otel module provides them), else the process-wide ones. `bus.ReplaceSlot(lakta.SlotTelemetry)` turns both the metric and the span off.
+
+A delivery continues the publisher's trace: its span is a child of the span `Publish` was called in. The request that published an event has usually been answered, and its span ended, by the time the handler runs; the delivery's own span is what is live then, so the handler's log lines carry `trace_id` and `span_id`, sampled or not, and the queries and calls it makes are traced under it.
+
+Handlers registered with `Subscribe` run inside the publisher's span and are not measured separately.
 
 ## Configuration Reference
 

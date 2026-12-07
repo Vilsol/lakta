@@ -12,7 +12,6 @@ import (
 	valgrpc "github.com/Vilsol/lakta/pkg/validation/grpc"
 	"github.com/grpc-ecosystem/go-grpc-middleware/v2/interceptors/recovery"
 	"github.com/samber/oops"
-	"go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc"
 	"google.golang.org/grpc"
 	healthpb "google.golang.org/grpc/health/grpc_health_v1"
 	"google.golang.org/grpc/stats"
@@ -25,11 +24,12 @@ type Slot = lakta.Slot
 
 // Pipeline slots, outer to inner, and what each holds by default.
 const (
-	// SlotTelemetry holds the OpenTelemetry instrumentation. On gRPC that is a
-	// stats.Handler rather than an interceptor, so this slot alone also accepts
-	// a stats.Handler (or a constructor of one); the default is
-	// otelgrpc.NewServerHandler(). A stats handler observes the whole RPC from
-	// the transport, outside every interceptor.
+	// SlotTelemetry traces and measures each call the way every lakta server
+	// does (pkg/telemetry), except calls to the module's own health service.
+	// Third-party gRPC instrumentation is often a stats.Handler rather than an
+	// interceptor, so this slot alone also accepts one (or a constructor of
+	// one). A stats handler observes the whole RPC from the transport, outside
+	// every interceptor.
 	SlotTelemetry = lakta.SlotTelemetry
 	// SlotRequestID takes the request ID from the x-request-id metadata when it
 	// is a UUID or ULID and generates a ULID otherwise, records it with
@@ -164,7 +164,7 @@ func defaultSlots() lakta.Slots {
 	const option = "grpcserver defaults"
 
 	var slots lakta.Slots
-	slots.SetDefault(SlotTelemetry, lakta.NewConstructor(telemetryHandler))
+	slots.SetDefault(SlotTelemetry, lakta.NewConstructor(telemetryInterceptors, reflect.TypeFor[*Config]()))
 	slots.SetDefault(SlotRequestID, lakta.NewConstructor(requestIDInterceptors))
 	slots.SetDefault(SlotAccessLog, lakta.NewConstructor(accessLogInterceptors, reflect.TypeFor[*Config]()))
 	slots.SetDefault(SlotErrorBoundary, slotConstructor(option, SlotErrorBoundary, errgrpc.New()))
@@ -173,10 +173,6 @@ func defaultSlots() lakta.Slots {
 	slots.SetDefault(SlotValidate, slotConstructor(option, SlotValidate, valgrpc.New()))
 
 	return slots
-}
-
-func telemetryHandler() stats.Handler { //nolint:ireturn // the slot holds the interface
-	return otelgrpc.NewServerHandler()
 }
 
 func recoveryInterceptors() Interceptors {

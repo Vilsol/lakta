@@ -14,8 +14,8 @@ import (
 	"github.com/knadh/koanf/v2"
 	"github.com/maypok86/otter/v2" // verified v2.3.0
 	"github.com/samber/oops"
+	"go.opentelemetry.io/otel"
 	otelmetric "go.opentelemetry.io/otel/metric"
-	noopmetric "go.opentelemetry.io/otel/metric/noop"
 )
 
 // Module builds otter caches from MergedCaches and provides the core
@@ -41,14 +41,14 @@ func NewModule(options ...Option) *Module {
 	return m
 }
 
-// Init takes the optional DI MeterProvider (noop when otel is absent), then
-// registers a Builder per MergedCaches() entry into a fresh *cache.Registry.
+// Init takes the DI MeterProvider (the process-wide one when no module
+// provides one, as every lakta module does), then registers a Builder per MergedCaches() entry into a fresh *cache.Registry.
 // Otter needs concrete [K,V] at build time but config only knows sizing, so each
 // Builder defers otter construction (as otter.Cache[any,any]) to the first
 // Named[K,V] call. Providing the registry lets app modules Named[K,V] it during
 // their Init.
 func (m *Module) Init(ctx context.Context, mp lakta.Optional[otelmetric.MeterProvider]) (*cache.Registry, error) {
-	m.mp = noopmetric.NewMeterProvider()
+	m.mp = otel.GetMeterProvider()
 	if provider, ok := mp.Get(); ok {
 		m.mp = provider
 	}

@@ -18,8 +18,7 @@ func allocsPerRequest(handler fasthttp.RequestHandler, req benchRequest) float64
 
 // What the module's own slots allocate per request on top of a plain fiber app
 // serving the same handler, so a change in fiber or in the handler's JSON does
-// not move it. Telemetry is left out: it is otelfiber's, and several times the
-// rest. Today the three are 22, 29 and 42: the joined context (7), the request
+// not move it. Telemetry has its own budget below. Today the three are 22, 29 and 42: the joined context (7), the request
 // ID with its logger (14, most of it log/slog cloning the handler), the access
 // log line (1), and on a failed request the failure line and the problem body.
 // Raise one only for a change that buys something on every request.
@@ -39,6 +38,28 @@ func TestAllocBudget_Request(t *testing.T) {
 	for _, req := range benchRequests() {
 		added := allocsPerRequest(module, req) - allocsPerRequest(plain, req)
 		testza.AssertTrue(t, added <= budgets[req.name], "%s: the module adds %v allocations per request, budget %v", req.name, added, budgets[req.name])
+	}
+}
+
+// What the telemetry slot adds per request while no SDK is installed, which
+// is what a service pays for every request it does not sample. Today it is 11:
+// naming the procedure (4, see below; a slot further in that names it too then
+// gets it free), pkg/telemetry starting and ending the call (6) and the open
+// call kept for the error handler (1).
+//
+//nolint:paralleltest // testing.AllocsPerRun must not run beside other tests
+func TestAllocBudget_Telemetry(t *testing.T) {
+	if raceEnabled {
+		t.Skip("allocation counts differ under the race detector")
+	}
+
+	const budget = 12
+
+	without, with := benchHandler(t, nil, ReplaceSlot(SlotTelemetry)), benchHandler(t, nil)
+
+	for _, req := range benchRequests() {
+		added := allocsPerRequest(with, req) - allocsPerRequest(without, req)
+		testza.AssertTrue(t, added <= budget, "%s: telemetry adds %v allocations per request, budget %v", req.name, added, budget)
 	}
 }
 

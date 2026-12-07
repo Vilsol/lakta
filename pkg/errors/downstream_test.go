@@ -112,3 +112,28 @@ func TestCodeFromWire(t *testing.T) {
 		testza.AssertEqual(t, tt.wantReason, reason, name)
 	}
 }
+
+func TestCodeFromHTTP(t *testing.T) {
+	t.Parallel()
+
+	tests := map[int]errpkg.Code{
+		200: "", 304: "", 400: errpkg.CodeInvalidArgument, 401: errpkg.CodeUnauthenticated, 403: errpkg.CodePermissionDenied,
+		404: errpkg.CodeNotFound, 405: errpkg.CodeFailedPrecondition, 408: errpkg.CodeDeadlineExceeded, 409: errpkg.CodeAborted,
+		418: errpkg.CodeInvalidArgument, 429: errpkg.CodeResourceExhausted, 499: errpkg.CodeCanceled, 500: errpkg.CodeInternal,
+		501: errpkg.CodeUnimplemented, 502: errpkg.CodeUnavailable, 503: errpkg.CodeUnavailable, 504: errpkg.CodeDeadlineExceeded,
+	}
+	for status, want := range tests {
+		testza.AssertEqual(t, want, errpkg.CodeFromHTTP(status), status)
+	}
+}
+
+func TestCodeServerFault(t *testing.T) {
+	t.Parallel()
+
+	for _, code := range []errpkg.Code{errpkg.CodeInternal, errpkg.CodeUnavailable, errpkg.CodeDeadlineExceeded, errpkg.CodeUnimplemented, "MY_CUSTOM"} {
+		testza.AssertTrue(t, code.ServerFault(), string(code))
+	}
+	for _, code := range []errpkg.Code{"", errpkg.CodeNotFound, errpkg.CodeValidation, errpkg.CodeResourceExhausted, errpkg.CodeCanceled, errpkg.CodeAborted} {
+		testza.AssertFalse(t, code.ServerFault(), string(code))
+	}
+}

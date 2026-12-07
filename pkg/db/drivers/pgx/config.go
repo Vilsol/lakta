@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/Vilsol/lakta/pkg/config"
+	"github.com/Vilsol/lakta/pkg/lakta"
+	"github.com/Vilsol/lakta/pkg/telemetry"
 	"github.com/exaring/otelpgx"
 	"github.com/jackc/pgx/v5/multitracer"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -15,6 +17,8 @@ import (
 	"github.com/pressly/goose/v3"
 	"github.com/pressly/goose/v3/lock"
 	"github.com/samber/oops"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
 )
 
 const (
@@ -190,7 +194,6 @@ func (c *Config) GetLogLevel() tracelog.LogLevel {
 	return c.logLevelParsed
 }
 
-// NewPoolConfig parses the DSN and configures the pool with settings from config.
 // safeParseConfig wraps pgxpool.ParseConfig, converting a panic on malformed
 // input (e.g. the DSN `="\`) into an error so a bad config never crashes.
 func safeParseConfig(dsn string) (*pgxpool.Config, error) {
@@ -214,7 +217,14 @@ func safeParseConfig(dsn string) (*pgxpool.Config, error) {
 	return cfg, nil
 }
 
+// NewPoolConfig parses the DSN and configures the pool with settings from
+// config. Its telemetry goes to the process-wide providers: only the module,
+// which is given DI's, can report to the ones the otel module provides.
 func (c *Config) NewPoolConfig() (*pgxpool.Config, error) {
+	return c.newPoolConfig(telemetry.Providers{Tracer: otel.GetTracerProvider(), Meter: otel.GetMeterProvider()})
+}
+
+func (c *Config) newPoolConfig(providers telemetry.Providers) (*pgxpool.Config, error) {
 	poolConfig, err := safeParseConfig(c.DSN)
 	if err != nil {
 		return nil, err
@@ -235,14 +245,23 @@ func (c *Config) NewPoolConfig() (*pgxpool.Config, error) {
 		poolConfig.ConnConfig.RuntimeParams["statement_timeout"] = strconv.FormatInt(c.StatementTimeout.Milliseconds(), 10)
 	}
 
+	instance := attribute.String(lakta.InstanceAttribute, c.Name)
 	poolConfig.ConnConfig.Tracer = multitracer.New(
 		&tracelog.TraceLog{
 			Logger:   newLogger(),
 			LogLevel: c.logLevelParsed,
 			Config:   tracelog.DefaultTraceLogConfig(),
 		},
-		otelpgx.NewTracer(),
-		newQueryMetricsTracer(poolConfig.ConnConfig.Database),
+		otelpgx.NewTracer(
+			otelpgx.WithTracerProvider(providers.Tracer),
+			otelpgx.WithMeterProvider(providers.Meter),
+			otelpgx.WithTracerAttributes(instance),
+			otelpgx.WithMeterAttributes(instance),
+			// A span name has to be bounded; the statement itself stays in db.query.text.
+			otelpgx.WithTrimSQLInSpanName(),
+			otelpgx.WithSpanNameFunc(queryName),
+		),
+		newQueryMetricsTracer(providers.Meter, c.Name, poolConfig.ConnConfig.Database),
 	)
 
 	return poolConfig, nil

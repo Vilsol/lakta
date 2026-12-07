@@ -40,7 +40,8 @@ type stopper interface{ Stop() }
 // a lazy client (no dial) and validates the registrars; Start keeps trying to
 // start the worker with backoff. The module is ready only once the worker has
 // started and while periodic health checks pass; it exports
-// temporal_worker_connected and temporal_dial_failures.
+// temporal_worker_connected and temporal_dial_failures (a counter, so
+// temporal_dial_failures_total in Prometheus).
 type Module struct {
 	config.Base[Config]
 
@@ -103,12 +104,7 @@ func (m *Module) Init(
 	mp lakta.Optional[otelmetric.MeterProvider],
 	h lakta.Optional[*health.Health],
 ) error {
-	var tracerOptions opentelemetry.TracerOptions
-	if provider, ok := tp.Get(); ok {
-		tracerOptions.Tracer = provider.Tracer(tracerName)
-	}
-
-	tracing, err := opentelemetry.NewTracingInterceptor(tracerOptions)
+	tracing, err := opentelemetry.NewTracingInterceptor(m.tracerOptions(tp))
 	if err != nil {
 		return oops.Wrapf(err, "failed to create tracing interceptor")
 	}
@@ -159,6 +155,25 @@ func (m *Module) Init(
 	}
 
 	return nil
+}
+
+// tracerOptions leaves naming and starting spans to the SDK's tracing
+// interceptor and adds the module instance to each span it starts. Without a
+// provider in DI the interceptor uses the process-wide one.
+func (m *Module) tracerOptions(tp lakta.Optional[oteltrace.TracerProvider]) opentelemetry.TracerOptions {
+	instance := oteltrace.WithAttributes(attribute.String(lakta.InstanceAttribute, m.Name()))
+	options := opentelemetry.TracerOptions{
+		//nolint:spancheck // the interceptor ends the span it asked for
+		SpanStarter: func(ctx context.Context, t oteltrace.Tracer, name string, opts ...oteltrace.SpanStartOption) oteltrace.Span {
+			_, span := t.Start(ctx, name, append(opts, instance)...)
+			return span
+		},
+	}
+	if provider, ok := tp.Get(); ok {
+		options.Tracer = provider.Tracer(tracerName)
+	}
+
+	return options
 }
 
 // buildWorkerInterceptors puts the activity pipeline first, so the native

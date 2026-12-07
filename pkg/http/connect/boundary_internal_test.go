@@ -12,6 +12,7 @@ import (
 	"connectrpc.com/connect"
 	"github.com/MarvinJWendt/testza"
 	apperrors "github.com/Vilsol/lakta/pkg/errors"
+	"github.com/Vilsol/lakta/pkg/lakta"
 	"github.com/Vilsol/slox"
 	"github.com/samber/oops"
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
@@ -270,4 +271,36 @@ func TestBoundaryLogsWhatItDoesNotSend(t *testing.T) {
 	testza.AssertEqual(t, "internal: internal error", err.Error())
 	testza.AssertContains(t, string(line.Error), `"message":"ledger corrupt"`)
 	testza.AssertContains(t, string(line.Error), `"cause":"pq: connection refused 10.0.0.5"`)
+}
+
+func TestBoundary_ReportsWhatTheCallerIsToldAndWhy(t *testing.T) {
+	t.Parallel()
+
+	cause := stderrors.New("pq: connection refused")
+	native := connect.NewError(connect.CodeFailedPrecondition, stderrors.New("not ready yet"))
+
+	tests := map[string]struct {
+		handlerErr error
+		code       apperrors.Code
+	}{
+		"an AppError is its own code":                        {apperrors.NotFound("no such note"), apperrors.CodeNotFound},
+		"an internal one is INTERNAL, with its cause":        {apperrors.Internal("ledger write failed").WithCause(cause), apperrors.CodeInternal},
+		"an unknown error is INTERNAL":                       {cause, apperrors.CodeInternal},
+		"a Connect error passed through is its Connect code": {native, apperrors.CodeFailedPrecondition},
+	}
+
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			ctx, outcome := lakta.WithOutcome(slox.Into(t.Context(), slog.New(slog.DiscardHandler)))
+
+			rendered := errorBoundaryInterceptor{}.render(ctx, boundaryProcedure, tt.handlerErr)
+			testza.AssertNotNil(t, rendered)
+
+			testza.AssertEqual(t, string(tt.code), outcome.Code)
+			// The handler's error as it was returned, not the rendered answer.
+			testza.AssertTrue(t, outcome.Err == tt.handlerErr) //nolint:errorlint // identity is the point
+		})
+	}
 }

@@ -63,10 +63,10 @@ Built-in defaults, each wrapping unary and streaming handlers:
 
 | Slot | Default |
 |---|---|
-| `SlotTelemetry` | otelconnect tracing and metrics; remote span contexts are trusted |
+| `SlotTelemetry` | a span and the lakta server metrics for every call, under its procedure; the caller's trace is continued (see [Telemetry](#telemetry)) |
 | `SlotRequestID` | accepts an inbound `X-Request-Id` only if it is a UUID or ULID, otherwise generates a ULID; puts it in ctx (`lakta.RequestID(ctx)`), the ctx logger and the response |
 | `SlotAccessLog` | one log line per finished call with procedure, code and duration |
-| `SlotErrorBoundary` | renders, logs and records every error from the slots below (see [Error boundary](#error-boundary)) |
+| `SlotErrorBoundary` | renders and logs every error from the slots below, and tells the telemetry slot what the caller was answered (see [Error boundary](#error-boundary)) |
 | `SlotRecovery` | turns a panic into an error carrying the panic value and stack, which the boundary renders as `INTERNAL` |
 | `SlotDeadline` | applies `default_deadline` to unary calls without one and caps them at `max_deadline` |
 | `SlotValidate` | protovalidate on every request message |
@@ -124,7 +124,7 @@ Every failed call is handled once, at the boundary, by the rules every transport
 
 - **Wire:** a Connect error with the code and message of the answer, an `errdetails.ErrorInfo` with its reason (the code when none was set), domain and metadata, and an `errdetails.BadRequest` when it has field violations. An `INTERNAL` answer has the message `internal error` and an `ErrorInfo` with the reason `INTERNAL` only. oops context, stacks and causes never reach the wire.
 - **Log:** one `connect call failed` line with `procedure`, `code` (the Connect code as the access log spells it, such as `not_found`), `error_code` (the code of the answer, such as `NOT_FOUND`), the request ID and the returned error under `error`, which includes the cause the response does not carry. The level is `ERROR` when the answer maps to an HTTP status of 500 or above and `WARN` otherwise. A panic is logged by this line, with its stack, and by no other.
-- **Trace:** `span.RecordError` with `error.code` and `error.domain`; the span status is set to error for answers of 500 or above only. A native `*connectrpc.Error` that passes through is not recorded by the boundary.
+- **Telemetry:** the boundary reports the code of the answer and the error the handler returned to the telemetry slot, which measures the call under that code and marks its span failed for a fault of the service only (see [Telemetry](#telemetry)). A native `*connectrpc.Error` that passes through is reported under the code its Connect code stands for.
 
 What is specific to Connect:
 
@@ -138,6 +138,20 @@ import apperrors "github.com/Vilsol/lakta/pkg/errors"
 // Rendered as not_found with ErrorInfo{Reason: "NOTE_NOT_FOUND", Domain: "note"}.
 var errNoteNotFound = apperrors.NotFound("note not found").WithReason("NOTE_NOT_FOUND").WithDomain("note")
 ```
+
+### Telemetry
+
+The telemetry slot emits what every lakta server emits, described in the [telemetry reference](/lakta/reference/telemetry/): `lakta.server.request.duration` and `lakta.server.active_requests` with `lakta.transport` = `connect`, and a server span per call. A streaming call is one measurement and one span, lasting as long as the stream.
+
+- **Procedure:** `lakta.procedure` is the Connect procedure, `/shop.v1.Orders/Get`, the string the access log writes; the span is named `shop.v1.Orders/Get`. Only procedures of mounted services reach the slots, so the set is bounded.
+- **Span attributes:** `rpc.system` (`connect_rpc`, whichever of the three protocols the caller speaks), `rpc.service`, `rpc.method`, `lakta.request_id`, and on a failed call `rpc.connect_rpc.error_code` with the Connect code (`not_found`). The caller's address and port are not recorded.
+- **Code and status:** `lakta.code` is what the error boundary answered. The span is marked failed for `INTERNAL`, `UNAVAILABLE`, `DEADLINE_EXCEEDED` and `UNIMPLEMENTED` only, and then carries the error the handler returned as an `exception` event; the caller still sees `internal error`. With the boundary replaced by one that does not report, the code is taken from the Connect code of the returned error.
+- **Trace context:** read from the request headers, so the span continues the caller's trace. Callers are authenticated peers.
+- **Providers:** the tracer provider, meter provider and propagator of the [otel module](/lakta/modules/otel/) when it is present, the process-wide ones otherwise.
+
+Not measured: a handler mounted with `WithHandler` or `WithUnprotectedHandler`, which runs no slot, and a request the server refuses before the slots run: an unknown path, a message it cannot read or one over the [limits](#limits), a caller the [mTLS allow-list](#caller-identity-mtls) turns away.
+
+`ReplaceSlot(SlotTelemetry)` turns the instrumentation off, and `ReplaceSlot(SlotTelemetry, interceptor)` puts another in its place, for example one from `connectrpc.com/otelconnect`.
 
 ### Limits
 
@@ -185,7 +199,7 @@ Those behaviours are the defaults of the client's slots: named positions in a fi
 
 | Slot | Default on the Connect client |
 |---|---|
-| `lakta.ClientSlotTelemetry` | otelconnect (traces, per-procedure metrics, trace context propagation) |
+| `lakta.ClientSlotTelemetry` | A client span and `lakta.client.request.duration` for every call, and the trace context in the request headers (see [Client telemetry](#client-telemetry)) |
 | `lakta.ClientSlotRequestID` | Sends the request ID (`lakta.RequestID(ctx)`) as `X-Request-Id` |
 | `lakta.ClientSlotErrorMapping` | Returns a failed call as an `*apperrors.DownstreamError`, on unary and streaming calls |
 | `lakta.ClientSlotResilience` | Empty |
@@ -216,6 +230,15 @@ connectclient.NewModule(
 - `ReplaceSlot(lakta.ClientSlotAuth)` removes the credentials and with them the need to choose one per call; give it an interceptor of your own for another scheme, such as an API key.
 - Error mapping leaves alone an error raised by a slot further in that is not a downstream answer: see [Client errors](#client-errors).
 - Forwarding the verified client IP (`X-Client-IP`) is a fixed step, not a slot: it runs whatever the slots hold. The downstream decides whether to believe the header, through its `trusted_ip_callers`.
+
+### Client telemetry
+
+The telemetry slot emits what every lakta client emits, described in the [telemetry reference](/lakta/reference/telemetry/): `lakta.client.request.duration` with `lakta.transport` = `connect` and `lakta.instance` = the client's name, and a client span per call.
+
+- **One measurement per call.** The slot is outside resilience, so a call that is retried is one span and one sample, and its duration includes every attempt. A streaming call ends when it has been read to its end, when it fails, or when the caller closes it, whichever comes first.
+- **Procedure and span** as on the server: `lakta.procedure` is `/shop.v1.Orders/Get` and the span is named `shop.v1.Orders/Get`, with `rpc.system`, `rpc.service`, `rpc.method`, the host of `base_url` as `server.address`, and `rpc.connect_rpc.error_code` when the callee answered with an error.
+- **Code:** the callee's answer (`apperrors.DownstreamCode`). A call the caller gave up on is `CANCELED` or `DEADLINE_EXCEEDED`, and one a slot of the pipeline turned away (missing credentials, an open circuit breaker) has that `AppError`'s code. To a client any call that did not succeed is a failed span, a `NOT_FOUND` included.
+- **Trace context** is written to the request headers with the propagator of the [otel module](/lakta/modules/otel/), so the callee continues the trace.
 
 ### Client errors
 

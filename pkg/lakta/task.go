@@ -124,8 +124,11 @@ func DefaultTaskRunner() TaskRunner {
 // lines join that request's, and gives a task nothing started a new one.
 func TaskRequestID() TaskMiddleware {
 	return func(ctx context.Context, _ Task, next func(context.Context) error) error {
-		if RequestID(ctx) == "" {
+		if id := RequestID(ctx); id == "" {
 			ctx = WithRequestID(ctx, NewRequestID())
+		} else {
+			// The ID came with the context; the task's own span has not seen it.
+			annotateSpan(ctx, id)
 		}
 		return next(ctx)
 	}

@@ -62,6 +62,12 @@ type Config struct {
 	// uses tint's own layout. The "json" format always writes RFC 3339.
 	TimeFormat string `koanf:"time_format"`
 
+	// SpanEvents copies every log line written under a recording span into that
+	// span as a "log_record" event with the line's message, level and
+	// attributes. Off by default: the lines are already tied to the trace by
+	// their trace_id and span_id, and an event per line makes every span larger.
+	SpanEvents bool `koanf:"span_events"`
+
 	// Writer receives built-in handler output.
 	Writer io.Writer `code_only:"WithWriter" koanf:"-"`
 
@@ -78,6 +84,7 @@ func NewDefaultConfig() Config {
 		Name:       config.DefaultInstanceName,
 		Level:      levelInfo,
 		Global:     true,
+		SpanEvents: false,
 		TimeFormat: time.RFC3339,
 		Writer:     os.Stdout,
 	}

@@ -12,6 +12,7 @@ import (
 	"github.com/MarvinJWendt/testza"
 	apperrors "github.com/Vilsol/lakta/pkg/errors"
 	errgrpc "github.com/Vilsol/lakta/pkg/errors/grpc"
+	"github.com/Vilsol/lakta/pkg/lakta"
 	"github.com/Vilsol/slox"
 	"github.com/samber/oops"
 	"google.golang.org/grpc"
@@ -243,4 +244,44 @@ func TestBoundaryLogsWhatItDoesNotSend(t *testing.T) {
 	testza.AssertEqual(t, "internal error", status.Convert(err).Message())
 	testza.AssertContains(t, string(line.Error), `"message":"ledger corrupt"`)
 	testza.AssertContains(t, string(line.Error), `"cause":"pq: connection refused 10.0.0.5"`)
+}
+
+// The slots outside the boundary see only what it rendered; telemetry reads
+// what the caller was told, and why, from the outcome.
+func TestBoundaryReportsTheOutcome(t *testing.T) {
+	t.Parallel()
+
+	broken := apperrors.Internal("ledger corrupt").WithCause(stderrors.New("pq: connection refused 10.0.0.5"))
+
+	tests := map[string]struct {
+		err  error
+		code apperrors.Code
+	}{
+		"an AppError":          {apperrors.NotFound("user 42 not found"), apperrors.CodeNotFound},
+		"an internal AppError": {broken, apperrors.CodeInternal},
+		"a foreign error":      {stderrors.New("boom secret"), apperrors.CodeInternal},
+		"a bare status":        {status.Error(codes.ResourceExhausted, "slow down"), apperrors.CodeResourceExhausted},
+		"a deadline":           {context.DeadlineExceeded, apperrors.CodeDeadlineExceeded},
+	}
+
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			ctx, outcome := lakta.WithOutcome(slox.Into(t.Context(), slog.New(slog.DiscardHandler)))
+			handler := func(context.Context, any) (any, error) { return nil, tt.err }
+
+			_, _ = errgrpc.UnaryServerInterceptor()(ctx, nil, &grpc.UnaryServerInfo{FullMethod: procedure}, handler)
+
+			testza.AssertEqual(t, string(tt.code), outcome.Code)
+			// The handler's error, not the rendering: an INTERNAL answer has lost its cause.
+			testza.AssertTrue(t, outcome.Err == tt.err, "the outcome carries what the handler returned") //nolint:errorlint // identity is the point
+		})
+	}
+
+	ctx, outcome := lakta.WithOutcome(t.Context())
+	_, err := errgrpc.UnaryServerInterceptor()(ctx, nil, &grpc.UnaryServerInfo{FullMethod: procedure},
+		func(context.Context, any) (any, error) { return struct{}{}, nil })
+	testza.AssertNil(t, err)
+	testza.AssertEqual(t, lakta.Outcome{}, *outcome)
 }

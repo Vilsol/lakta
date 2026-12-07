@@ -36,6 +36,7 @@ use (
 	./pkg/resilience/grpc
 	./pkg/resilience/http
 	./pkg/resilience/policy
+	./pkg/telemetry
 	./pkg/testkit
 	./pkg/validation/fiber
 	./pkg/validation/grpc
@@ -52,6 +53,7 @@ replace (
 	github.com/Vilsol/lakta/pkg/auth/connect v0.4.1 => ./pkg/auth/connect
 	github.com/Vilsol/lakta/pkg/auth/spiffe v0.4.1 => ./pkg/auth/spiffe
 	github.com/Vilsol/lakta/pkg/http/client v0.5.1 => ./pkg/http/client
+	github.com/Vilsol/lakta/pkg/telemetry v0.5.1 => ./pkg/telemetry
 	github.com/Vilsol/lakta/pkg/http/connect/client v0.4.1 => ./pkg/http/connect/client
 	github.com/Vilsol/lakta/pkg/http/management v0.4.1 => ./pkg/http/management
 )

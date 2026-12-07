@@ -24,7 +24,14 @@ func resolveBaseURL(base *url.URL, next http.RoundTripper) http.RoundTripper {
 			return next.RoundTrip(req)
 		}
 
-		resolved := base.JoinPath(req.URL.EscapedPath())
+		// JoinPath keeps a base without a path relative ("v1/x"), which is
+		// not a request target a server accepts.
+		rooted := *base
+		if rooted.Path == "" {
+			rooted.Path = "/"
+		}
+
+		resolved := rooted.JoinPath(req.URL.EscapedPath())
 		resolved.RawQuery = req.URL.RawQuery
 
 		out := req.Clone(req.Context())

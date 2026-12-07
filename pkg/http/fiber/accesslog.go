@@ -33,8 +33,8 @@ func unlogged(h fiber.Handler) fiber.Handler {
 //
 // Requests to the module's own health route are not logged, as on the gRPC
 // server: probes arrive every few seconds and would bury the requests worth
-// reading. Telemetry still records them. A health route the application
-// registers itself is logged like any other.
+// reading. The telemetry slot leaves them out too. A health route the
+// application registers itself is logged like any other.
 func newAccessLog() fiber.Handler {
 	return func(c fiber.Ctx) error {
 		ctx, start := c.Context(), time.Now()
@@ -62,15 +62,16 @@ func newAccessLog() fiber.Handler {
 // atBoundary wraps the app's error handler, where a failed request leaves the
 // pipeline. It logs the failure with its cause, which the response does not
 // carry, in the fields of the other transports' failure lines, and finishes
-// the access-log line with the status the handler rendered.
+// the access-log line and the request's telemetry with the status the handler
+// rendered.
 func atBoundary(render fiber.ErrorHandler) fiber.ErrorHandler {
 	if render == nil {
 		render = fiber.DefaultErrorHandler
 	}
 
 	return func(c fiber.Ctx, err error) error {
-		// The outer slots have put their own context back by now, and it
-		// predates the request ID.
+		// A slot that puts its own context back on the way out leaves one
+		// that predates the request ID.
 		if id, ok := c.Locals(requestIDLocal{}).(string); ok && lakta.RequestID(c.Context()) == "" {
 			c.SetContext(lakta.WithRequestID(c.Context(), id))
 		}
@@ -91,6 +92,9 @@ func atBoundary(render fiber.ErrorHandler) fiber.ErrorHandler {
 		if finish, ok := c.Locals(pendingAccessLog{}).(func()); ok {
 			finish()
 		}
+
+		// Last: the lines above belong to the request's span.
+		endOpenCall(c, err)
 
 		return renderErr
 	}

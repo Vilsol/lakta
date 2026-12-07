@@ -6,9 +6,9 @@ import (
 	"testing"
 
 	"github.com/MarvinJWendt/testza"
+	"github.com/Vilsol/lakta/pkg/lakta"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
-	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
@@ -38,13 +38,14 @@ func TestQueryName(t *testing.T) {
 	}
 }
 
-func collectHistogram(t *testing.T, reader *sdkmetric.ManualReader, name string) metricdata.HistogramDataPoint[float64] {
+// collectHistogram returns the one data point of the query duration histogram.
+func collectHistogram(t *testing.T, reader *sdkmetric.ManualReader) metricdata.HistogramDataPoint[float64] {
 	t.Helper()
 	var rm metricdata.ResourceMetrics
 	testza.AssertNil(t, reader.Collect(context.Background(), &rm))
 	for _, sm := range rm.ScopeMetrics {
 		for _, m := range sm.Metrics {
-			if m.Name != name {
+			if m.Name != queryDuration {
 				continue
 			}
 			h, ok := m.Data.(metricdata.Histogram[float64])
@@ -53,7 +54,7 @@ func collectHistogram(t *testing.T, reader *sdkmetric.ManualReader, name string)
 			return h.DataPoints[0]
 		}
 	}
-	t.Fatalf("histogram %q not found", name)
+	t.Fatalf("histogram %q not found", queryDuration)
 	return metricdata.HistogramDataPoint[float64]{}
 }
 
@@ -79,67 +80,76 @@ func TestTraceQueryEnd_NoStartValue_NoOp(t *testing.T) {
 	tr.TraceQueryEnd(context.Background(), nil, pgx.TraceQueryEndData{})
 }
 
-//nolint:paralleltest // mutates the global otel MeterProvider; serial by design
-func TestQueryMetricsTracer_RecordsSQLSTATE(t *testing.T) {
-	reader := sdkmetric.NewManualReader()
-	prev := otel.GetMeterProvider()
-	t.Cleanup(func() { otel.SetMeterProvider(prev) })
-	otel.SetMeterProvider(sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader)))
+const (
+	queryDuration = "db.client.query.duration"
+	replica       = "replica"
+	testDatabase  = "testdb"
+)
 
-	tr := newQueryMetricsTracer("testdb")
+func TestQueryMetricsTracer_RecordsSQLSTATE(t *testing.T) {
+	t.Parallel()
+
+	reader := sdkmetric.NewManualReader()
+	tr := newQueryMetricsTracer(sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader)), replica, testDatabase)
 	ctx := tr.TraceQueryStart(context.Background(), nil, pgx.TraceQueryStartData{
 		SQL: "-- name: InsertUser :exec\nINSERT INTO users VALUES (1)",
 	})
 	tr.TraceQueryEnd(ctx, nil, pgx.TraceQueryEndData{Err: &pgconn.PgError{Code: "23505"}})
 
-	dp := collectHistogram(t, reader, "db.client.query.duration")
+	dp := collectHistogram(t, reader)
 	et, ok := dp.Attributes.Value(attribute.Key("error.type"))
 	testza.AssertTrue(t, ok)
 	testza.AssertEqual(t, "23505", et.AsString())
 }
 
-//nolint:paralleltest // mutates the global otel MeterProvider; serial by design
 func TestQueryMetricsTracer_RecordsSuccess(t *testing.T) {
-	reader := sdkmetric.NewManualReader()
-	prev := otel.GetMeterProvider()
-	t.Cleanup(func() { otel.SetMeterProvider(prev) })
-	otel.SetMeterProvider(sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader)))
+	t.Parallel()
 
-	tr := newQueryMetricsTracer("testdb")
+	reader := sdkmetric.NewManualReader()
+	tr := newQueryMetricsTracer(sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader)), replica, testDatabase)
 	ctx := tr.TraceQueryStart(context.Background(), nil, pgx.TraceQueryStartData{
 		SQL: "-- name: GetUsers :many\nSELECT 1",
 	})
 	tr.TraceQueryEnd(ctx, nil, pgx.TraceQueryEndData{})
 
-	dp := collectHistogram(t, reader, "db.client.query.duration")
+	dp := collectHistogram(t, reader)
 	testza.AssertEqual(t, uint64(1), dp.Count)
-
-	name, ok := dp.Attributes.Value(attribute.Key("db.query.name"))
-	testza.AssertTrue(t, ok)
-	testza.AssertEqual(t, "GetUsers", name.AsString())
-
-	ns, ok := dp.Attributes.Value(attribute.Key("db.namespace"))
-	testza.AssertTrue(t, ok)
-	testza.AssertEqual(t, "testdb", ns.AsString())
-
-	_, hasErr := dp.Attributes.Value(attribute.Key("error.type"))
-	testza.AssertFalse(t, hasErr)
+	testza.AssertEqual(t, attribute.NewSet(
+		attribute.String("db.query.name", "GetUsers"),
+		attribute.String("db.namespace", testDatabase),
+		attribute.String(lakta.InstanceAttribute, replica),
+	), dp.Attributes)
 }
 
-//nolint:paralleltest // mutates the global otel MeterProvider; serial by design
-func TestQueryMetricsTracer_RecordsErrorType(t *testing.T) {
-	reader := sdkmetric.NewManualReader()
-	prev := otel.GetMeterProvider()
-	t.Cleanup(func() { otel.SetMeterProvider(prev) })
-	otel.SetMeterProvider(sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader)))
+// A query takes milliseconds: with the SDK's default boundaries (0, 5, 10, ...)
+// every one would land in the first bucket.
+func TestQueryMetricsTracer_BoundariesSuitQueryDurationsInSeconds(t *testing.T) {
+	t.Parallel()
 
-	tr := newQueryMetricsTracer("testdb")
+	reader := sdkmetric.NewManualReader()
+	tr := newQueryMetricsTracer(sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader)), replica, testDatabase)
+	ctx := tr.TraceQueryStart(context.Background(), nil, pgx.TraceQueryStartData{SQL: "SELECT 1"})
+	tr.TraceQueryEnd(ctx, nil, pgx.TraceQueryEndData{})
+
+	var rm metricdata.ResourceMetrics
+	testza.AssertNil(t, reader.Collect(context.Background(), &rm))
+	testza.AssertEqual(t, "s", rm.ScopeMetrics[0].Metrics[0].Unit)
+
+	dp := collectHistogram(t, reader)
+	testza.AssertEqual(t, []float64{0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10}, dp.Bounds)
+}
+
+func TestQueryMetricsTracer_RecordsErrorType(t *testing.T) {
+	t.Parallel()
+
+	reader := sdkmetric.NewManualReader()
+	tr := newQueryMetricsTracer(sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader)), replica, testDatabase)
 	ctx := tr.TraceQueryStart(context.Background(), nil, pgx.TraceQueryStartData{
 		SQL: "-- name: GetUsers :many\nSELECT 1",
 	})
 	tr.TraceQueryEnd(ctx, nil, pgx.TraceQueryEndData{Err: errors.New("boom")})
 
-	dp := collectHistogram(t, reader, "db.client.query.duration")
+	dp := collectHistogram(t, reader)
 	et, ok := dp.Attributes.Value(attribute.Key("error.type"))
 	testza.AssertTrue(t, ok)
 	testza.AssertEqual(t, "_OTHER", et.AsString())

@@ -1408,6 +1408,11 @@ modules:
         default: 2006-01-02T15:04:05Z07:00
         envVar: LAKTA_MODULES__LOGGING__SLOG__<NAME>__TIME_FORMAT
         description: The Go time layout of the "text" format's timestamps; empty uses tint's own layout. The "json" format always writes RFC 3339
+      - key: span_events
+        type: bool
+        default: "false"
+        envVar: LAKTA_MODULES__LOGGING__SLOG__<NAME>__SPAN_EVENTS
+        description: 'Copies every log line written under a recording span into that span as a "log_record" event with the line''s message, level and attributes. Off by default: the lines are already tied to the trace by their trace_id and span_id, and an event per line makes every span larger'
     codeOnly:
       - option: WithWriter
         type: io.Writer
@@ -1517,7 +1522,7 @@ modules:
         type: bool
         default: "true"
         envVar: LAKTA_MODULES__OTEL__OTEL__<NAME>__GLOBAL
-        description: 'Makes this instance set the process-wide OpenTelemetry tracer, meter and logger providers, propagator and error handler, which instrumentation reads when it is handed no provider. Only one instance in a runtime may claim them: set it to false on the others, which then serve their providers through DI only'
+        description: 'Makes this instance also set the process-wide OpenTelemetry tracer, meter and logger providers, propagator and error handler. Lakta''s own modules do not need it: they take the providers from DI. It is for what reads the process-wide ones: instrumentation an application adds itself without handing it a provider, and the OTLP log pipeline of the slog module. Only one instance in a runtime may claim them: set it to false on the others, which then serve their providers through DI only'
       - key: signals
         type: '[]string'
         default: '["traces","metrics","logs"]'

@@ -56,6 +56,25 @@ covered step by step, with every removed option and renamed symbol, in the
   Connect. A request body fiber cannot parse is `INVALID_ARGUMENT` instead of a 500.
 - Temporal activities: an `AppError` with a permanent code (`NOT_FOUND`, `INVALID_ARGUMENT`,
   ...) fails the activity without a retry, and the failure's type is the code.
+- One telemetry contract, in the new module `pkg/telemetry`: every server, client and task
+  runner emits `lakta.server.request.duration`, `lakta.server.active_requests`,
+  `lakta.client.request.duration` or `lakta.task.duration` with the attributes
+  `lakta.transport` (or `lakta.task.kind`), `lakta.procedure`, `lakta.code` and
+  `lakta.instance`, and a span carrying the same. One query covers a service whatever it
+  speaks; the reference page `reference/telemetry` lists names, labels and PromQL.
+- Background tasks have metrics and spans: scheduler jobs, worker pool tasks, asynchronous
+  event deliveries and Temporal activities are measured as `lakta.task.duration`.
+- `lakta.ReportOutcome`, `lakta.WithOutcome` and `lakta.Outcome`, through which an error
+  boundary tells the telemetry slot what the caller was answered; `lakta.RequestIDAttribute`
+  (`lakta.request_id`), which `lakta.WithRequestID` sets on the current span;
+  `apperrors.CodeFromHTTP` and `apperrors.Code.ServerFault`; `httpclient.WithProcedure` to name
+  a plain HTTP call for telemetry.
+- The otel module provides its `propagation.TextMapPropagator` through DI, gives
+  `db.client.operation.duration` bucket boundaries in seconds, and warns once at startup when
+  telemetry is exported under the default `service_name`.
+- The slog module's `span_events` setting, which copies log lines into the current span.
+- `/metrics` on the management server answers in the OpenMetrics format to a scraper that asks
+  for it, which exposes the trace exemplars on histogram buckets.
 
 ### Changed
 - The request path is measured: benchmarks sit next to the code (`mise run bench`), the pieces lakta
@@ -65,6 +84,31 @@ covered step by step, with every removed option and renamed symbol, in the
   fails the exit when the collector is unreachable, unless `required` is set.
 - The example services have an end-to-end test (`examples/microservices/e2e`), run by
   `mise run test-integration` together with new Temporal tests against a real dev server.
+- **Breaking:** lakta's own instrumentation replaces otelfiber, otelgrpc and otelconnect in
+  every telemetry slot. The metrics `http_server_*`, `rpc_server_*` and `rpc_client_*` and
+  their labels (`http_route`, `rpc_method`,
+  `http_response_status_code`, `rpc_response_status_code`, `rpc_connect_rpc_error_code`,
+  `net_peer_name`, `server_address`, ...) are gone; the `lakta_*` series replace them, with
+  the duration in seconds on every transport. Request and response sizes are no longer
+  recorded. A library can still be put into a slot with `ReplaceSlot`.
+- **Breaking:** the answer decides a span's status. A server span is marked failed only for a
+  fault of the service (`INTERNAL`, `UNAVAILABLE`, `DEADLINE_EXCEEDED`, `UNIMPLEMENTED`), with
+  the handler's error recorded on it; a client or task span for any failure. A log line at
+  `ERROR` no longer marks the current span failed.
+- **Breaking:** log lines are no longer copied into spans as `log_record` events unless the
+  slog module's `span_events` is set, and baggage members are no longer added to log lines.
+  `trace_id` and `span_id` are now on every line written under a valid span context, also
+  under an unsampled span and after the span has ended.
+- **Breaking:** span attributes follow one rule per protocol and leave out what a caller
+  chooses or what may hold a secret: no query string, `Host` header, caller address or user
+  name. The scheduler's span is `job <name>` instead of `scheduler.job`.
+- **Breaking:** the module's own health endpoint (fiber `health_path`, gRPC `health_check`) is
+  neither measured nor traced. A gRPC client call that is retried is one span and one
+  measurement instead of one per attempt.
+- Every module takes its tracer provider, meter provider and propagator from DI and falls back
+  to the process-wide ones: an otel instance with `global: false`, and `otel.WithSetupFn`, no
+  longer silence part of the modules. The cache module reports to the process-wide meter
+  provider when none is in DI, where it used to report nowhere.
 - **Breaking:** a module's `Init` signature is its dependency declaration. `lakta.Module` is
   `Shutdown` only, every built-in module's `Init` has its own parameters and results, and tests
   drive it with `lakta.InitModule`.
@@ -116,6 +160,9 @@ covered step by step, with every removed option and renamed symbol, in the
   `resgrpc.NewUnaryClientInterceptor` and their siblings).
 - The `apperrors.Class*` oops tags and `connectclient.DownstreamCode` (now
   `apperrors.DownstreamCode`).
+- The dependencies on `github.com/gofiber/contrib/v3/otel`, `connectrpc.com/otelconnect` and
+  `github.com/remychantenay/slog-otel`, and on otelgrpc in the gRPC modules (the Temporal
+  module keeps it for its connection to the Temporal server).
 
 ## 0.5.x
 

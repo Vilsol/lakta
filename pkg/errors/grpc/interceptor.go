@@ -123,6 +123,10 @@ func (b boundary) interceptors() Interceptors {
 func (b boundary) render(ctx context.Context, procedure string, err error) error {
 	answer, rendered := b.answer(err)
 
+	// The slots further out are handed the rendering, which for INTERNAL says
+	// nothing: telemetry gets the code and the cause from here.
+	lakta.ReportOutcome(ctx, string(answer.Code), err)
+
 	level := slog.LevelWarn
 	if answer.HTTP >= http.StatusInternalServerError {
 		level = slog.LevelError

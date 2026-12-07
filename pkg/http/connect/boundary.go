@@ -8,18 +8,16 @@ import (
 
 	"connectrpc.com/connect"
 	apperrors "github.com/Vilsol/lakta/pkg/errors"
+	"github.com/Vilsol/lakta/pkg/lakta"
 	"github.com/Vilsol/slox"
-	"github.com/samber/oops"
-	"go.opentelemetry.io/otel/attribute"
-	"go.opentelemetry.io/otel/codes"
-	"go.opentelemetry.io/otel/trace"
 	grpccodes "google.golang.org/grpc/codes"
 )
 
 // errorBoundaryInterceptor is the single place a failed call is rendered,
-// logged and recorded. Everything inner (recovery, limits, deadline, auth,
-// authz, validation, handler) returns plain errors; the boundary decides what
-// the caller is told, so no oops context, stack or cause leaks.
+// logged and reported to the telemetry slot. Everything inner (recovery,
+// limits, deadline, auth, authz, validation, handler) returns plain errors;
+// the boundary decides what the caller is told, so no oops context, stack or
+// cause leaks.
 type errorBoundaryInterceptor struct {
 	mappers *apperrors.Mappers
 }
@@ -65,7 +63,11 @@ func (b errorBoundaryInterceptor) render(ctx context.Context, procedure string, 
 		// Only the returned error itself: a *connect.Error under a wrap came
 		// from a call this service made and is not its answer.
 		if native, ok := err.(*connect.Error); ok { //nolint:errorlint // a wrapped *connect.Error must not match
-			logFailure(ctx, procedure, err, native.Code(), apperrors.New(apperrors.CodeFromGRPC(grpccodes.Code(native.Code())), ""))
+			// Connect and gRPC number their codes alike.
+			answer := apperrors.New(apperrors.CodeFromGRPC(grpccodes.Code(native.Code())), "")
+			logFailure(ctx, procedure, err, native.Code(), answer)
+			lakta.ReportOutcome(ctx, string(answer.Code), err)
+
 			return err
 		}
 
@@ -74,7 +76,7 @@ func (b errorBoundaryInterceptor) render(ctx context.Context, procedure string, 
 
 	wire := appErr.Wire()
 	logFailure(ctx, procedure, err, connect.Code(wire.GRPC), wire)
-	recordSpan(ctx, err, appErr)
+	lakta.ReportOutcome(ctx, string(wire.Code), err)
 
 	return toConnectError(wire)
 }
@@ -91,24 +93,4 @@ func logFailure(ctx context.Context, procedure string, err error, code connect.C
 		slog.String("code", code.String()),
 		slog.String("error_code", string(answer.Code)),
 		slog.Any("error", err))
-}
-
-func recordSpan(ctx context.Context, err error, app *apperrors.AppError) {
-	span := trace.SpanFromContext(ctx)
-	if !span.IsRecording() {
-		return
-	}
-
-	attrs := []attribute.KeyValue{
-		attribute.String("error.code", app.ReasonOrCode()),
-		attribute.String("error.domain", app.Domain),
-	}
-	if oopsErr, ok := oops.AsOops(err); ok {
-		attrs = append(attrs, attribute.String("exception.stacktrace", oopsErr.Stacktrace()))
-	}
-	span.RecordError(err, trace.WithAttributes(attrs...))
-
-	if app.HTTP >= http.StatusInternalServerError {
-		span.SetStatus(codes.Error, app.ReasonOrCode())
-	}
 }

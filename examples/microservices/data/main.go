@@ -2,6 +2,7 @@
 //   - Connects to a PostgreSQL database.
 //   - Exposes a gRPC server that serves database entities.
 //   - Exposes a gRPC server that serves health checks.
+//   - Exposes a management server that serves /health, /ready and /metrics.
 //
 // A `migrate` subcommand applies the embedded schema migrations out-of-band
 // (init-container / prod path) and exits, without starting the runtime.
@@ -22,6 +23,7 @@ import (
 	apperrors "github.com/Vilsol/lakta/pkg/errors"
 	grpcserver "github.com/Vilsol/lakta/pkg/grpc/server"
 	"github.com/Vilsol/lakta/pkg/health"
+	"github.com/Vilsol/lakta/pkg/http/management"
 	"github.com/Vilsol/lakta/pkg/lakta"
 	loggingslog "github.com/Vilsol/lakta/pkg/logging/slog"
 	"github.com/Vilsol/lakta/pkg/logging/tint"
@@ -53,6 +55,9 @@ func main() {
 		loggingslog.NewModule(),
 		otel.NewModule(),
 		health.NewModule(),
+		// Named after the service: the three share one config file, and each
+		// needs a management port of its own.
+		management.NewModule(management.WithName("data")),
 		pgx.NewModule(pgx.WithName(pgxInstance), pgx.WithMigrations(migrationsFS)),
 		sql.NewModule(),
 		lakta.Provide(newErrorMappers),

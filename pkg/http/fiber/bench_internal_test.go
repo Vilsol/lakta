@@ -87,7 +87,8 @@ type benchVariant struct {
 	options []Option
 	// logger defaults to formattingLogger.
 	logger *slog.Logger
-	// tracer is the global provider otelfiber picks up; nil is the no-op one.
+	// tracer is the global provider the telemetry slot falls back to with
+	// none in DI; nil is the no-op one.
 	tracer oteltrace.TracerProvider
 	// plainErrors marks a variant without the problem+json error handler.
 	plainErrors bool
@@ -99,6 +100,8 @@ func benchVariants() []benchVariant {
 	variants := []benchVariant{
 		{name: benchDefaults},
 		{name: "defaults-otel-unsampled", tracer: sdktrace.NewTracerProvider(sdktrace.WithSampler(sdktrace.NeverSample()))},
+		// Recorded and dropped: no processor is registered.
+		{name: "defaults-otel-sampled", tracer: sdktrace.NewTracerProvider()},
 		{name: "defaults-log-off", logger: slog.New(slog.DiscardHandler)},
 	}
 
@@ -158,8 +161,8 @@ func serveOnce(handler fasthttp.RequestHandler, fctx *fasthttp.RequestCtx) {
 	handler(fctx)
 }
 
-// useTracerProvider sets the global provider otelfiber reads when the
-// telemetry slot is built.
+// useTracerProvider sets the global provider the telemetry slot reads when
+// it is built.
 func useTracerProvider(b *testing.B, provider oteltrace.TracerProvider) {
 	b.Helper()
 

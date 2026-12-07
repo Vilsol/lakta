@@ -58,7 +58,7 @@ u, err := users.GetOrLoad(ctx, "u1", func(ctx context.Context, id string) (*User
 })
 ```
 
-`cache.Memoize` wraps a cache and loader into a plain lookup function. `reg.Stats()` returns per-cache hit/miss/eviction/size counters, and caches with `RecordStats: true` also export otel metrics: the counters `cache_hits_total`, `cache_misses_total` and `cache_evictions_total`, and the gauge `cache_size`. Each carries a `cache` attribute with the cache name and a `lakta.instance` attribute (`lakta.InstanceAttribute`) with the module's instance name. They are created on the `metric.MeterProvider` from DI; without one nothing is exported.
+`cache.Memoize` wraps a cache and loader into a plain lookup function. `reg.Stats()` returns per-cache hit/miss/eviction/size counters, and caches with `RecordStats: true` also export otel metrics: the counters `cache_hits_total`, `cache_misses_total` and `cache_evictions_total`, and the gauge `cache_size`. Each carries a `cache` attribute with the cache name and a `lakta.instance` attribute (`lakta.InstanceAttribute`) with the module's instance name. They are created on the `metric.MeterProvider` from DI, which the otel module provides, and on the process-wide one when no module provides it, as in every lakta module. [Telemetry](/lakta/reference/telemetry/#other-instruments) lists them with their Prometheus names.
 
 ## Hot-reload
 

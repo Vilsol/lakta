@@ -3,8 +3,8 @@
 // Package e2e_test boots the three example services as real processes against
 // a real Postgres and a Temporal dev server, and checks what only the composed
 // system can show: one request ID across HTTP, gRPC and a workflow activity,
-// the error model on the wire, the access and failure logs, strict config and
-// graceful shutdown.
+// the error model on the wire, the access and failure logs, one set of metrics
+// for every transport, strict config and graceful shutdown.
 package e2e_test
 
 import (
@@ -65,6 +65,8 @@ const (
 	envPrefix         = "LAKTA_"
 	envGRPCServerPort = "LAKTA_MODULES__GRPC__SERVER__DEFAULT__PORT"
 	envFiberPort      = "LAKTA_MODULES__HTTP__FIBER__DEFAULT__PORT"
+	// Each service names its management instance after itself.
+	envManagement = "LAKTA_MODULES__HTTP__MANAGEMENT__"
 
 	requestIDHeader = "X-Request-Id"
 	problemJSON     = "application/problem+json"
@@ -95,6 +97,19 @@ const (
 
 	codeNotFound   = "NOT_FOUND"
 	codeValidation = "VALIDATION"
+
+	// The series every lakta service has, whatever it speaks.
+	metricServer = "lakta_server_request_duration_seconds"
+	metricClient = "lakta_client_request_duration_seconds"
+	metricTask   = "lakta_task_duration_seconds"
+
+	labelFiber    = `lakta_transport="fiber"`
+	labelGRPC     = `lakta_transport="grpc"`
+	labelOK       = `lakta_code="OK"`
+	labelToData   = `lakta_instance="data"`
+	labelActivity = `lakta_task_kind="activity"`
+
+	openMetrics = "application/openmetrics-text; version=1.0.0"
 
 	levelWarn  = " WRN "
 	levelError = " ERR "
@@ -215,6 +230,9 @@ type stack struct {
 	dataAddr         string
 	orchestratorAddr string
 
+	// Each service's management server, where /metrics is.
+	management map[string]string
+
 	api, data, orchestrator *process
 }
 
@@ -265,6 +283,7 @@ func TestMicroservices(t *testing.T) {
 	s := newStack(t)
 
 	t.Run("happy path", s.happyPath)
+	t.Run("metrics", s.metrics)
 	t.Run("one request ID end to end", s.requestIDEndToEnd)
 	t.Run("generated request ID", s.generatedRequestID)
 	t.Run("errors", s.errorResponses)
@@ -400,6 +419,44 @@ func (s *stack) happyPath(t *testing.T) {
 	testza.AssertEqual(t, int64(orderTotalCents), order.GetTotalCents())
 	testza.AssertEqual(t, int64(orderDeliveryCents), order.GetDeliveryFeeCents())
 	testza.AssertEqual(t, int64(orderTaxCents), order.GetTaxCents())
+}
+
+// metrics reads what the happy path left on each service's /metrics: the same
+// series on the HTTP server, the gRPC servers, the gRPC clients between them
+// and the workflow activity, told apart by labels only.
+func (s *stack) metrics(t *testing.T) {
+	// The api service: its routes as patterns, and its calls to both callees.
+	s.awaitSeries(t, svcAPI, metricServer+"_count", labelFiber, `lakta_procedure="GET /restaurants"`, labelOK, `lakta_instance="default"`)
+	s.awaitSeries(t, svcAPI, metricServer+"_count", labelFiber, `lakta_procedure="GET /restaurants/:id/menu"`, labelOK)
+	s.awaitSeries(t, svcAPI, metricServer+"_count", labelFiber, `lakta_procedure="POST /orders"`, labelOK)
+	s.awaitSeries(t, svcAPI, metricClient+"_count", labelGRPC, `lakta_procedure="/example.v1.DataService/ListRestaurants"`, labelOK, labelToData)
+	s.awaitSeries(t, svcAPI, metricClient+"_count", labelGRPC, `lakta_procedure="/example.v1.DataService/CreateOrder"`, labelOK, labelToData)
+	s.awaitSeries(
+		t, svcAPI, metricClient+"_count",
+		labelGRPC, `lakta_procedure="/example.v1.WorkflowService/StartOrderWorkflow"`, labelOK, `lakta_instance="orchestrator"`,
+	)
+
+	// The data service: the server side of the same calls.
+	s.awaitSeries(t, svcData, metricServer+"_count", labelGRPC, `lakta_procedure="/example.v1.DataService/ListRestaurants"`, labelOK)
+	s.awaitSeries(t, svcData, metricServer+"_count", labelGRPC, `lakta_procedure="/example.v1.DataService/CreateOrder"`, labelOK)
+	s.awaitSeries(t, svcData, metricServer+"_count", labelGRPC, `lakta_procedure="/example.v1.DataService/UpdateOrderStatus"`, labelOK)
+
+	// The orchestrator: a server, a client of the data service, and the activity.
+	s.awaitSeries(t, svcOrchestrator, metricServer+"_count", labelGRPC, `lakta_procedure="/example.v1.WorkflowService/StartOrderWorkflow"`, labelOK)
+	s.awaitSeries(
+		t, svcOrchestrator, metricClient+"_count",
+		labelGRPC, `lakta_procedure="/example.v1.DataService/UpdateOrderStatus"`, labelOK, labelToData,
+	)
+	s.awaitSeries(t, svcOrchestrator, metricTask+"_count", labelActivity, `lakta_procedure="UpdateOrderStatus"`, labelOK)
+
+	// Readiness probes hit both kinds of server many times and are not measured.
+	testza.AssertLen(t, seriesWith(s.scrape(t, svcAPI, ""), metricServer+"_count", "/health"), 0)
+	testza.AssertLen(t, seriesWith(s.scrape(t, svcData, ""), metricServer+"_count", "grpc.health"), 0)
+
+	// A scraper that asks for OpenMetrics also gets, on a latency bucket, the
+	// trace of a request that landed in it.
+	exemplars := seriesWith(s.scrape(t, svcAPI, openMetrics), metricServer+"_bucket", labelFiber, `# {`, `trace_id="`)
+	testza.AssertTrue(t, len(exemplars) > 0, "no exemplar on the api service's latency buckets")
 }
 
 func (s *stack) requestIDEndToEnd(t *testing.T) {
@@ -634,9 +691,10 @@ func newStack(t *testing.T) *stack {
 
 	s.binDir = buildServices(t, s.root, svcAPI, svcData, svcOrchestrator)
 
-	const services = 3
+	names := []string{svcAPI, svcData, svcOrchestrator}
 
-	ports := freePorts(t, services)
+	// One port each for the service and for its management server.
+	ports := freePorts(t, 2*len(names))
 	apiPort, dataPort, orchestratorPort := ports[0], ports[1], ports[2]
 	s.orchestratorAddr = net.JoinHostPort(loopback, strconv.Itoa(orchestratorPort))
 	s.apiURL = "http://" + net.JoinHostPort(loopback, strconv.Itoa(apiPort))
@@ -652,6 +710,16 @@ func newStack(t *testing.T) *stack {
 		"LAKTA_MODULES__HTTP__FIBER__DEFAULT__HOST="+loopback,
 		envFiberPort+"="+strconv.Itoa(apiPort),
 	)
+
+	s.management = make(map[string]string, len(names))
+
+	for i, name := range names {
+		port := strconv.Itoa(ports[len(names)+i])
+		instance := envManagement + strings.ToUpper(name)
+
+		s.management[name] = "http://" + net.JoinHostPort(loopback, port)
+		s.env = append(s.env, instance+"__HOST="+loopback, instance+"__PORT="+port)
+	}
 
 	s.loadSchema(t)
 
@@ -926,6 +994,62 @@ func (s *stack) awaitHTTPHealth(t *testing.T) {
 
 		return resp.StatusCode == http.StatusOK
 	})
+}
+
+// scrape reads a service's /metrics; accept is the format asked for, empty for
+// the default one.
+func (s *stack) scrape(t *testing.T, service, accept string) string {
+	t.Helper()
+
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, s.management[service]+"/metrics", nil)
+	if err != nil {
+		t.Fatalf("build request: %v", err)
+	}
+
+	if accept != "" {
+		req.Header.Set("Accept", accept)
+	}
+
+	resp, err := s.http.Do(req)
+	if err != nil {
+		t.Fatalf("scrape %s: %v", service, err)
+	}
+
+	defer func() { _ = resp.Body.Close() }()
+
+	var buf bytes.Buffer
+	if _, err = buf.ReadFrom(resp.Body); err != nil {
+		t.Fatalf("scrape %s: read body: %v", service, err)
+	}
+
+	testza.AssertEqual(t, http.StatusOK, resp.StatusCode, "%s /metrics", service)
+
+	return buf.String()
+}
+
+// awaitSeries waits for the service to expose a sample of metric carrying every
+// one of labels. A request is measured when it ends, which can be just after
+// its response was read.
+func (s *stack) awaitSeries(t *testing.T, service, metric string, labels ...string) {
+	t.Helper()
+
+	eventually(t, logTimeout, service+" to expose "+metric+" with "+strings.Join(labels, ", "), func() bool {
+		return len(seriesWith(s.scrape(t, service, ""), metric, labels...)) > 0
+	})
+}
+
+// seriesWith returns the samples of metric in an exposition whose line contains
+// every one of parts.
+func seriesWith(exposition, metric string, parts ...string) []string {
+	var matched []string
+
+	for line := range strings.SplitSeq(exposition, "\n") {
+		if strings.HasPrefix(line, metric+"{") && containsAll(line, parts...) {
+			matched = append(matched, line)
+		}
+	}
+
+	return matched
 }
 
 // call sends one request to the api service. An empty body sends none and an

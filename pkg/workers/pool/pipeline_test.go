@@ -127,7 +127,7 @@ func TestPipeline_FailureAndPanicAreLoggedWithKindAndTask(t *testing.T) {
 		testza.AssertEqual(t, emails, spy.attr(msg, "task"), msg)
 	}
 
-	// No telemetry or access log by default: a task that succeeds logs nothing.
+	// No access log by default: a task that succeeds logs nothing.
 	testza.AssertEqual(t, 2, spy.count())
 }
 

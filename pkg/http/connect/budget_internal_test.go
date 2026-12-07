@@ -33,8 +33,7 @@ func assertAllocBudget(t *testing.T, calls []slotCall, budget map[string]float64
 // The numbers are today's count plus a little slack where slog, connect or
 // protovalidate do the allocating. Raise one only for a change that buys
 // something per call: a new field on the access log line, a second response
-// header, a deadline configured by default. Telemetry is otelconnect's own
-// and has no budget here.
+// header, a deadline configured by default.
 //
 //nolint:paralleltest // testing.AllocsPerRun must not run beside other tests
 func TestAllocBudget_SuccessfulCall(t *testing.T) {
@@ -43,6 +42,10 @@ func TestAllocBudget_SuccessfulCall(t *testing.T) {
 	}
 
 	assertAllocBudget(t, slotCalls(t, formattingLogger(), nil), map[string]float64{
+		// With no otel module, so nothing is recorded: the span and the outcome
+		// in the context, and the measurement. All of it is pkg/telemetry's;
+		// the procedure's span name and attributes are built once.
+		SlotTelemetry.String(): 7,
 		// A plaintext request is passed on as it came; a client certificate or
 		// a trusted X-Client-IP derives a context and copies the request.
 		callHTTPMiddlewares: 0,

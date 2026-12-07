@@ -95,3 +95,5 @@ require (
 	golang.org/x/text v0.42.0 // indirect
 	google.golang.org/grpc v1.83.2 // indirect
 )
+
+replace github.com/Vilsol/lakta/pkg/auth/authz => ../authz

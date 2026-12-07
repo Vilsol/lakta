@@ -38,6 +38,14 @@ modules:
         host: "0.0.0.0"
         port: 8080
         health_path: "/health"
+    # /health, /ready and /metrics, one instance per service.
+    management:
+      api:
+        port: 9101
+      data:
+        port: 9102
+      orchestrator:
+        port: 9103
 
   db:
     pgx:

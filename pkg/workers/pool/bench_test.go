@@ -17,6 +17,9 @@ const (
 	benchDefaults = "defaults"
 	benchWithout  = "no-"
 	benchKnownID  = "0192b7a4-7c1e-7d0a-9a5e-3f1c2b4d5e6f"
+
+	benchInRequest = "in-request"
+	benchNoRequest = "no-request"
 )
 
 type benchContext struct {
@@ -34,8 +37,8 @@ func benchContexts() []benchContext {
 	logged := slox.Into(context.Background(), formatting)
 
 	return []benchContext{
-		{"in-request", lakta.WithRequestID(logged, benchKnownID)},
-		{"no-request", logged},
+		{benchInRequest, lakta.WithRequestID(logged, benchKnownID)},
+		{benchNoRequest, logged},
 	}
 }
 
@@ -108,6 +111,7 @@ func BenchmarkSubmit(b *testing.B) {
 			options []pool.Option
 		}{
 			{benchDefaults, nil},
+			{benchWithout + lakta.SlotTelemetry.String(), []pool.Option{pool.ReplaceSlot(lakta.SlotTelemetry)}},
 			{benchWithout + lakta.SlotRequestID.String(), []pool.Option{pool.ReplaceSlot(lakta.SlotRequestID)}},
 			{benchWithout + lakta.SlotErrorBoundary.String(), []pool.Option{pool.ReplaceSlot(lakta.SlotErrorBoundary)}},
 			{benchWithout + lakta.SlotRecovery.String(), []pool.Option{pool.ReplaceSlot(lakta.SlotRecovery)}},

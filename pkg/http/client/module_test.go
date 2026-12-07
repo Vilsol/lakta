@@ -18,12 +18,6 @@ import (
 	httpclient "github.com/Vilsol/lakta/pkg/http/client"
 	"github.com/Vilsol/lakta/pkg/lakta"
 	"github.com/Vilsol/lakta/pkg/testkit"
-	otelmetric "go.opentelemetry.io/otel/metric"
-	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
-	"go.opentelemetry.io/otel/sdk/metric/metricdata"
-	sdktrace "go.opentelemetry.io/otel/sdk/trace"
-	"go.opentelemetry.io/otel/sdk/trace/tracetest"
-	oteltrace "go.opentelemetry.io/otel/trace"
 )
 
 const (
@@ -144,6 +138,28 @@ func TestBaseURL_ResolvesRequestsWithoutHost(t *testing.T) {
 	// Entries see the URL the request goes to, and the caller's request is left as it was.
 	testza.AssertEqual(t, up.URL+"/api/v1/users?page=2", seen)
 	testza.AssertEqual(t, "/v1/users?page=2", req.URL.String())
+}
+
+// A base URL is most often just a host. The request target must still start
+// with a slash, or the upstream refuses the request line.
+func TestBaseURL_WithoutAPathStillSendsARootedTarget(t *testing.T) {
+	t.Parallel()
+
+	up := newUpstream(t)
+	client, _ := start(t, map[string]any{baseURLKey: up.URL})
+
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/users?page=2", nil)
+	testza.AssertNil(t, err)
+
+	resp, err := client.Do(req)
+	testza.AssertNil(t, err)
+
+	body, err := io.ReadAll(resp.Body)
+	testza.AssertNil(t, err)
+	testza.AssertNil(t, resp.Body.Close())
+
+	testza.AssertEqual(t, http.StatusOK, resp.StatusCode)
+	testza.AssertEqual(t, "/v1/users?page=2", string(body))
 }
 
 func TestBaseURL_LeavesAbsoluteURLsAlone(t *testing.T) {
@@ -446,53 +462,6 @@ func TestSlots_RejectWhatIsNotAMiddleware(t *testing.T) {
 
 	testza.AssertPanics(t, func() { httpclient.WithSlot(lakta.ClientSlotUser, http.DefaultTransport) })
 	testza.AssertPanics(t, func() { httpclient.ReplaceSlot(lakta.ClientSlotUser, func() string { return "" }) })
-}
-
-func TestTelemetry_UsesTheProvidersFromDI(t *testing.T) {
-	t.Parallel()
-
-	up := newUpstream(t)
-	spans := tracetest.NewSpanRecorder()
-	metrics := sdkmetric.NewManualReader()
-
-	s := testkit.NewSlice(t, httpclient.NewModule(httpclient.WithName("billing")))
-	testkit.Mock[oteltrace.TracerProvider](s, sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(spans)))
-	testkit.Mock[otelmetric.MeterProvider](s, sdkmetric.NewMeterProvider(sdkmetric.WithReader(metrics)))
-	s.WithConfig(map[string]any{
-		"modules": map[string]any{"http": map[string]any{"client": map[string]any{"billing": map[string]any{baseURLKey: up.URL}}}},
-	}).Start()
-
-	get(t, testkit.Get[*http.Client](s), t.Context(), "/v1/invoices")
-
-	ended := spans.Ended()
-	testza.AssertEqual(t, 1, len(ended))
-	testza.AssertEqual(t, oteltrace.SpanKindClient, ended[0].SpanKind())
-
-	attrs := map[string]string{}
-	for _, kv := range ended[0].Attributes() {
-		attrs[string(kv.Key)] = kv.Value.AsString()
-	}
-	testza.AssertEqual(t, "billing", attrs[lakta.InstanceAttribute])
-	// The span describes the resolved URL, not the host-less one the caller wrote.
-	testza.AssertEqual(t, up.URL+"/v1/invoices", attrs["url.full"])
-
-	var collected metricdata.ResourceMetrics
-	testza.AssertNil(t, metrics.Collect(t.Context(), &collected))
-
-	var instances []string
-	for _, scope := range collected.ScopeMetrics {
-		for _, m := range scope.Metrics {
-			histogram, ok := m.Data.(metricdata.Histogram[float64])
-			if !ok || m.Name != "http.client.request.duration" {
-				continue
-			}
-			for _, point := range histogram.DataPoints {
-				instance, _ := point.Attributes.Value(lakta.InstanceAttribute)
-				instances = append(instances, instance.AsString())
-			}
-		}
-	}
-	testza.AssertEqual(t, []string{"billing"}, instances)
 }
 
 func TestWithTransport_RefusesNativeSettings(t *testing.T) {

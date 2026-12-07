@@ -1,19 +1,14 @@
 package scheduler
 
 import (
-	"context"
-	"errors"
 	"reflect"
 
 	"github.com/Vilsol/lakta/pkg/lakta"
-	"github.com/sourcegraph/conc/panics"
-	"go.opentelemetry.io/otel/attribute"
-	"go.opentelemetry.io/otel/codes"
-	oteltrace "go.opentelemetry.io/otel/trace"
+	"github.com/Vilsol/lakta/pkg/telemetry"
+	"go.opentelemetry.io/otel/metric"
+	"go.opentelemetry.io/otel/propagation"
+	"go.opentelemetry.io/otel/trace"
 )
-
-// tracerName identifies this module's tracer.
-const tracerName = "github.com/Vilsol/lakta/pkg/workers/scheduler"
 
 // WithSlot appends an entry to a slot of the pipeline every job run goes
 // through, after the slot's defaults and earlier entries (code-only). v is a
@@ -49,46 +44,23 @@ func WithRequiredSlots(slots ...lakta.Slot) Option {
 	return func(m *Config) { m.Slots.Require(slots...) }
 }
 
-// defaultSlots adds a span and a log line per run to the shared task
-// defaults: jobs are few and named, and nothing else traces or logs a run.
+// defaultSlots adds telemetry and a log line per run to the shared task
+// defaults: jobs are few and named, and nothing else logs a run.
 func defaultSlots() lakta.Slots {
 	slots := lakta.DefaultTaskSlots()
-	slots.SetDefault(lakta.SlotTelemetry, lakta.NewConstructor(jobSpan))
+	slots.SetDefault(lakta.SlotTelemetry, lakta.NewConstructor(taskTelemetry))
 	slots.SetDefault(lakta.SlotAccessLog, lakta.NewConstructor(lakta.TaskLog))
 	slots.SetDefault(lakta.SlotDeadline, lakta.NewConstructor(defaultDeadline, reflect.TypeFor[*Config]()))
 
 	return slots
 }
 
-// jobSpan wraps each run in a span. The otel module always provides a
-// TracerProvider (noop when disabled); without the module there is nothing to
-// record to, so the slot stays empty.
-func jobSpan(tp lakta.Optional[oteltrace.TracerProvider]) lakta.TaskMiddleware {
-	provider, ok := tp.Get()
-	if !ok {
-		return nil
-	}
-
-	tracer := provider.Tracer(tracerName)
-
-	return func(ctx context.Context, task lakta.Task, next func(context.Context) error) error {
-		ctx, span := tracer.Start(ctx, "scheduler.job",
-			oteltrace.WithAttributes(attribute.String("job.name", task.Name), attribute.String(lakta.InstanceAttribute, task.Instance)))
-		defer span.End()
-
-		err := next(ctx)
-
-		// The recovery slot further in has turned a panic into this error.
-		_, panicked := errors.AsType[*panics.ErrRecovered](err)
-		switch {
-		case panicked:
-			span.SetStatus(codes.Error, "panic")
-		case err != nil:
-			span.SetStatus(codes.Error, err.Error())
-		}
-
-		return err
-	}
+// taskTelemetry measures and traces each run. The providers come from DI (the
+// otel module) and fall back to the process-wide ones without it.
+func taskTelemetry(
+	tp lakta.Optional[trace.TracerProvider], mp lakta.Optional[metric.MeterProvider], propagator lakta.Optional[propagation.TextMapPropagator],
+) (lakta.TaskMiddleware, error) {
+	return telemetry.Task(telemetry.ProvidersFrom(tp, mp, propagator)) //nolint:wrapcheck // names the instrument
 }
 
 func defaultDeadline(c *Config) lakta.TaskMiddleware {

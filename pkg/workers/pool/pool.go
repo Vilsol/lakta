@@ -76,8 +76,8 @@ type Pool struct {
 }
 
 // New creates a pool and starts its workers. Its tasks run through
-// [lakta.DefaultTaskRunner]; the pools of a [Module] run through the module's
-// pipeline instead.
+// [lakta.DefaultTaskRunner], which has no telemetry: only the pools of a
+// [Module], which run through the module's pipeline, are measured and traced.
 func New(cfg PoolConfig) *Pool {
 	return newPool(cfg, lakta.DefaultTaskRunner(), lakta.Task{Kind: lakta.TaskPool})
 }

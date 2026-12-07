@@ -50,10 +50,13 @@ func start(t *testing.T) (string, *deps) {
 	return "http://" + testkit.WaitForAddr(t, m).String(), d
 }
 
-func get(t *testing.T, url string) (int, string) {
+func get(t *testing.T, url string, accept ...string) (int, string) {
 	t.Helper()
 	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, url, nil)
 	testza.AssertNil(t, err)
+	for _, mediaType := range accept {
+		req.Header.Add("Accept", mediaType)
+	}
 	resp, err := http.DefaultClient.Do(req)
 	testza.AssertNil(t, err)
 	defer func() { _ = resp.Body.Close() }()
@@ -104,6 +107,35 @@ func TestMetrics_ServesPrivateRegistry(t *testing.T) {
 	code, body := get(t, base+"/metrics")
 	testza.AssertEqual(t, http.StatusOK, code)
 	testza.AssertContains(t, body, "mgmt_test_total 1")
+}
+
+// Exemplars exist only in the OpenMetrics format, which a scraper asks for.
+func TestMetrics_ServesExemplarsToAnOpenMetricsScraper(t *testing.T) {
+	t.Parallel()
+
+	const (
+		traceID  = "4bf92f3577b34da6a3ce929d0e0e4736"
+		exemplar = `# {trace_id="` + traceID + `"} 0.02`
+	)
+
+	base, d := start(t)
+
+	histogram := prometheus.NewHistogram(prometheus.HistogramOpts{Name: "mgmt_test_duration_seconds", Help: "Test histogram.", Buckets: []float64{0.05}})
+	d.registry.MustRegister(histogram)
+
+	observer, ok := histogram.(prometheus.ExemplarObserver)
+	testza.AssertTrue(t, ok)
+	observer.ObserveWithExemplar(0.02, prometheus.Labels{"trace_id": traceID})
+
+	code, body := get(t, base+"/metrics", "application/openmetrics-text; version=1.0.0")
+	testza.AssertEqual(t, http.StatusOK, code)
+	testza.AssertContains(t, body, `mgmt_test_duration_seconds_bucket{le="0.05"} 1 `+exemplar)
+
+	// A scraper that does not ask keeps getting the classic text format.
+	code, body = get(t, base+"/metrics")
+	testza.AssertEqual(t, http.StatusOK, code)
+	testza.AssertContains(t, body, `mgmt_test_duration_seconds_bucket{le="0.05"} 1`)
+	testza.AssertNotContains(t, body, traceID)
 }
 
 func TestConfigPath(t *testing.T) {

@@ -18,6 +18,7 @@ import (
 	"github.com/Vilsol/slox"
 	"github.com/knadh/koanf/providers/confmap"
 	"github.com/knadh/koanf/v2"
+	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	otelmetric "go.opentelemetry.io/otel/metric"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
@@ -204,6 +205,48 @@ func TestNoMeter_StillWorks(t *testing.T) {
 	v, ok := c.Get("a")
 	testza.AssertTrue(t, ok)
 	testza.AssertEqual(t, 9, v)
+}
+
+// Without a provider in DI the cache reports where every other lakta module
+// does, to the process-wide provider, and not nowhere.
+//
+//nolint:paralleltest // installs the process-wide meter provider
+func TestMetrics_GoToTheGlobalProviderWithoutOneInDI(t *testing.T) {
+	reader := sdkmetric.NewManualReader()
+	previous := otel.GetMeterProvider()
+	otel.SetMeterProvider(sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader)))
+	t.Cleanup(func() { otel.SetMeterProvider(previous) })
+
+	reg, _, _, ctx := setupWith(t, map[string]any{
+		prefix + "fallback.max_size":     100,
+		prefix + "fallback.record_stats": true,
+	}, nil)
+
+	c, err := cache.Named[string, int](reg, "fallback")
+	testza.AssertNoError(t, err)
+	_, err = c.GetOrLoad(ctx, "k", func(context.Context, string) (int, error) { return 1, nil })
+	testza.AssertNoError(t, err)
+
+	var rm metricdata.ResourceMetrics
+	testza.AssertNoError(t, reader.Collect(t.Context(), &rm))
+
+	var misses int64
+
+	for _, sm := range rm.ScopeMetrics {
+		for _, m := range sm.Metrics {
+			data, ok := m.Data.(metricdata.Sum[int64])
+			if m.Name != "cache_misses_total" || !ok {
+				continue
+			}
+			for _, dp := range data.DataPoints {
+				if name, _ := dp.Attributes.Value("cache"); name.AsString() == "fallback" {
+					misses += dp.Value
+				}
+			}
+		}
+	}
+
+	testza.AssertEqual(t, int64(1), misses)
 }
 
 func TestMetrics_InstancesAreDistinctSeries(t *testing.T) {

@@ -4,6 +4,10 @@ import (
 	"reflect"
 
 	"github.com/Vilsol/lakta/pkg/lakta"
+	"github.com/Vilsol/lakta/pkg/telemetry"
+	"go.opentelemetry.io/otel/metric"
+	"go.opentelemetry.io/otel/propagation"
+	"go.opentelemetry.io/otel/trace"
 )
 
 // WithSlot appends an entry to a slot of the pipeline every async delivery
@@ -40,13 +44,24 @@ func WithRequiredSlots(slots ...lakta.Slot) Option {
 	return func(m *Config) { m.Slots.Require(slots...) }
 }
 
-// defaultSlots leaves telemetry and the access log empty: deliveries are
-// high-volume and already carry the publisher's trace and logger.
+// defaultSlots adds telemetry to the shared task defaults and leaves the
+// access log empty: deliveries are high-volume.
 func defaultSlots() lakta.Slots {
 	slots := lakta.DefaultTaskSlots()
+	slots.SetDefault(lakta.SlotTelemetry, lakta.NewConstructor(taskTelemetry))
 	slots.SetDefault(lakta.SlotDeadline, lakta.NewConstructor(defaultDeadline, reflect.TypeFor[*Config]()))
 
 	return slots
+}
+
+// taskTelemetry measures each delivery and gives it a span in the publisher's
+// trace: that span is live while the delivery runs, when the publisher's own
+// has usually ended. The providers come from DI (the otel module) and fall back
+// to the process-wide ones without it.
+func taskTelemetry(
+	tp lakta.Optional[trace.TracerProvider], mp lakta.Optional[metric.MeterProvider], propagator lakta.Optional[propagation.TextMapPropagator],
+) (lakta.TaskMiddleware, error) {
+	return telemetry.Task(telemetry.ProvidersFrom(tp, mp, propagator)) //nolint:wrapcheck // names the instrument
 }
 
 func defaultDeadline(c *Config) lakta.TaskMiddleware {

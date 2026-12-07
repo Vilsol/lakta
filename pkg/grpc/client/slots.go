@@ -8,7 +8,6 @@ import (
 
 	"github.com/Vilsol/lakta/pkg/lakta"
 	"github.com/samber/oops"
-	"go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/stats"
 )
@@ -35,7 +34,8 @@ type Interceptors struct {
 // A constructor returning nil adds nothing.
 //
 // grpc-go calls a stats.Handler from the transport, inside every interceptor,
-// so it sees each attempt of a retried call rather than the call as a whole.
+// so it sees each attempt of a retried call rather than the call as a whole,
+// which the default telemetry entry (an interceptor pair) measures once.
 //
 //	grpcclient.WithSlot(lakta.ClientSlotResilience, resgrpc.NewClient("upstream"))
 //	grpcclient.WithSlot(lakta.ClientSlotAuth, func(tokens *Tokens) grpc.UnaryClientInterceptor {
@@ -113,16 +113,12 @@ func entryConstructor(slot lakta.ClientSlot, t reflect.Type) func(option string,
 
 func defaultSlots() lakta.ClientSlots {
 	var slots lakta.ClientSlots
-	slots.SetDefault(lakta.ClientSlotTelemetry, lakta.NewConstructor(telemetryHandler))
+	slots.SetDefault(lakta.ClientSlotTelemetry, lakta.NewConstructor(telemetryInterceptors, reflect.TypeFor[*Config]()))
 	slots.SetDefault(lakta.ClientSlotRequestID, lakta.NewConstructor(requestIDInterceptors))
 	slots.SetDefault(lakta.ClientSlotErrorMapping, lakta.NewConstructor(errorMappingInterceptors))
 	slots.SetDefault(lakta.ClientSlotDeadline, lakta.NewConstructor(deadlineInterceptor, reflect.TypeFor[*Config]()))
 
 	return slots
-}
-
-func telemetryHandler() stats.Handler { //nolint:ireturn // the slot holds the interface
-	return otelgrpc.NewClientHandler()
 }
 
 // deadlineInterceptor caps a unary call at max_deadline: it runs under the

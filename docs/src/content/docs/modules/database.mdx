@@ -190,6 +190,23 @@ rows, err := pgx.QNamed(ctx, "replica").Query(ctx, "SELECT name FROM users")
 
 Each transaction carries a **done flag**: once it commits or rolls back, `Q(ctx)` falls back to the pool rather than handing out the finished transaction. This guards against a goroutine detached inside `WithTx` (which copies the context values under `context.WithoutCancel`) accidentally using a completed transaction — a spawned goroutine correctly gets the pool, never the dead transaction.
 
+## Telemetry
+
+The module reports to the tracer and meter providers in DI (the otel module provides them), else to the process-wide ones. Every span and every metric series carries `lakta.instance`, the module's instance name, so two pools are told apart even when both point at one database.
+
+| Signal | Name | What it is |
+|---|---|---|
+| Span | `query <name>` | One statement, of client kind, from [otelpgx](https://github.com/exaring/otelpgx). `<name>` is the sqlc query name when the statement starts with `-- name: GetOrder :one`, else its first keyword (`SELECT`); the statement itself is the attribute `db.query.text`, without its arguments. Other attributes: `db.system.name`, `db.operation.name`, `db.namespace`, `server.address`, `server.port`, `user.name` (the database role), `pgx.rows_affected` |
+| Span | `prepare <name>`, `batch start`, `copy_from <table>`, `connect`, `pool.acquire` | The other pgx operations, from otelpgx |
+| Span | `db.tx` | One per `WithTx` or `WithNewTx` and one per nested savepoint, of internal kind, with `db.tx.nested`, `db.tx.isolation`, `db.tx.read_only` and `db.tx.outcome` (`commit`, `rollback` or `panic`). Its statements are its children |
+| Histogram | `db.client.query.duration` | Seconds per statement, with `db.query.name` (the name above), `db.namespace` and, for a failed one, `error.type`: the SQLSTATE, or `_OTHER`. Boundaries from 1 ms to 10 s |
+| Histogram | `db.client.operation.duration` | Seconds per pgx operation, from otelpgx, with `db.system.name` and `pgx.operation.type` (`query`, `batch`, `copy`, `connect`, `prepare`, `acquire`). The library sets no boundaries for it; the otel module gives it those of `db.client.query.duration` through a view |
+| Counter | `db.client.operation.errors` | Failed pgx operations, from otelpgx, with the same attributes |
+
+otelpgx starts a span only inside a recording one: a statement run outside any trace, or in an unsampled one, has metrics but no span. A statement that fails has error status on its span, except a query that found no rows; a `db.tx` span has error status unless the transaction committed.
+
+`RunMigrations` and `Config.NewPoolConfig` run without DI and report to the process-wide providers. The Prometheus names of the metrics are in the [telemetry reference](/lakta/reference/telemetry/#other-instruments).
+
 ## Native settings
 
 `pgxpool.Config` fields the module has no key for are set under `native`, by the snake_case name of the Go field. The connection settings of `pgx.ConnConfig` are under `native.conn_config`:

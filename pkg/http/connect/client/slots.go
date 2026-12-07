@@ -5,7 +5,6 @@ import (
 	"reflect"
 
 	"connectrpc.com/connect"
-	"connectrpc.com/otelconnect"
 	connectmod "github.com/Vilsol/lakta/pkg/http/connect"
 	"github.com/Vilsol/lakta/pkg/lakta"
 	"github.com/samber/oops"
@@ -49,18 +48,13 @@ func WithRequiredSlots(slots ...lakta.ClientSlot) Option {
 func defaultSlots() lakta.ClientSlots {
 	var slots lakta.ClientSlots
 
-	slots.SetDefault(lakta.ClientSlotTelemetry, lakta.NewConstructor(newTelemetry))
+	slots.SetDefault(lakta.ClientSlotTelemetry, lakta.NewConstructor(newTelemetry, reflect.TypeFor[*Config]()))
 	slots.SetDefault(lakta.ClientSlotRequestID, lakta.NewConstructor(newRequestID))
 	slots.SetDefault(lakta.ClientSlotErrorMapping, lakta.NewConstructor(newErrorMapping))
 	slots.SetDefault(lakta.ClientSlotDeadline, lakta.NewConstructor(newDeadline, reflect.TypeFor[*Config]()))
 	slots.SetDefault(lakta.ClientSlotAuth, lakta.NewConstructor(newCredentials, reflect.TypeFor[*Client]()))
 
 	return slots
-}
-
-func newTelemetry() (*otelconnect.Interceptor, error) {
-	ic, err := otelconnect.NewInterceptor()
-	return ic, oops.Wrapf(err, "failed to build otelconnect interceptor")
 }
 
 func newRequestID() headerInterceptor {

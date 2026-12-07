@@ -37,6 +37,10 @@ func TestAllocBudget_SuccessfulCall(t *testing.T) {
 	}
 
 	assertAllocBudget(t, slotCalls(t, nil), map[string]float64{
+		// With no otel module, so nothing is recorded: the span and the outcome
+		// in the context, and the measurement. All of it is pkg/telemetry's;
+		// the procedure's span name and attributes are built once.
+		callTelemetry: 7,
 		// No verified client IP in the context: nothing to forward.
 		callClientIP: 0,
 		// The header value.

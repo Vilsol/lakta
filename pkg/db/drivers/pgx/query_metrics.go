@@ -6,9 +6,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Vilsol/lakta/pkg/lakta"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
-	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
 )
@@ -17,8 +17,16 @@ const unnamedQuery = "unnamed"
 
 const meterName = "github.com/Vilsol/lakta/pkg/db/drivers/pgx"
 
-// maxQueryAttrs is the capacity hint for the per-query attribute slice: query name, namespace, and optional error type.
-const maxQueryAttrs = 3
+// maxQueryAttrs is the capacity hint for the per-query attribute slice: query
+// name, namespace, instance and optional error type.
+const maxQueryAttrs = 4
+
+// queryDurationBuckets are the boundaries, in seconds, of the query duration
+// histogram: most queries take single milliseconds, and the SDK's default
+// boundaries (0, 5, 10, ...) would put every one of them into one bucket.
+//
+//nolint:gochecknoglobals // boundaries, read only
+var queryDurationBuckets = []float64{0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10}
 
 // queryName extracts the sqlc query name from a leading "-- name: X :cmd"
 // comment. Falls back to the leading SQL verb (uppercased), then "unnamed".
@@ -51,6 +59,7 @@ func queryName(sql string) string {
 type queryMetricsTracer struct {
 	duration  metric.Float64Histogram
 	namespace attribute.KeyValue
+	instance  attribute.KeyValue
 }
 
 type queryMetricsCtxKey struct{}
@@ -62,17 +71,19 @@ type queryMetricsCtxValue struct {
 
 // newQueryMetricsTracer builds the tracer. database is read once from the pool
 // config (constant per pool), so no per-query conn.Config() copy is needed.
-func newQueryMetricsTracer(database string) *queryMetricsTracer {
+func newQueryMetricsTracer(provider metric.MeterProvider, instance, database string) *queryMetricsTracer {
 	// On error the OTel API returns a usable no-op instrument, so ignoring the
 	// error is safe (matches otelpgx behaviour when metrics are disabled).
-	duration, _ := otel.GetMeterProvider().Meter(meterName).Float64Histogram(
+	duration, _ := provider.Meter(meterName).Float64Histogram(
 		"db.client.query.duration",
 		metric.WithDescription("Duration of database queries, by sqlc query name."),
 		metric.WithUnit("s"),
+		metric.WithExplicitBucketBoundaries(queryDurationBuckets...),
 	)
 	return &queryMetricsTracer{
 		duration:  duration,
 		namespace: attribute.String("db.namespace", database),
+		instance:  attribute.String(lakta.InstanceAttribute, instance),
 	}
 }
 
@@ -90,7 +101,7 @@ func (t *queryMetricsTracer) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, dat
 	}
 
 	attrs := make([]attribute.KeyValue, 0, maxQueryAttrs)
-	attrs = append(attrs, attribute.String("db.query.name", val.name), t.namespace)
+	attrs = append(attrs, attribute.String("db.query.name", val.name), t.namespace, t.instance)
 	if data.Err != nil {
 		attrs = append(attrs, attribute.String("error.type", errorType(data.Err)))
 	}

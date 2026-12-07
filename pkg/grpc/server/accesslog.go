@@ -17,8 +17,8 @@ import (
 // codes.
 //
 // Calls to the module's own health service are not logged: probes arrive
-// every few seconds and would bury the calls worth reading. Telemetry still
-// records them. A health service the application registers itself is logged
+// every few seconds and would bury the calls worth reading. Telemetry leaves
+// them out too. A health service the application registers itself is logged
 // like any other.
 func accessLogInterceptors(c *Config) Interceptors {
 	entry := Interceptors{

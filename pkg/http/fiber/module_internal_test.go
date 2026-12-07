@@ -133,8 +133,8 @@ func TestJoinRuntimeContext_KeepsRequestContext(t *testing.T) {
 	injectRuntimeCtx(m, runtimeCtx)
 
 	app := fiber.New()
-	// Stands in for anything that ran before the module's middleware, as
-	// otelfiber does when it stores the span.
+	// Stands in for anything that ran before the module's middleware and
+	// stored something in the request context.
 	app.Use(func(c fiber.Ctx) error {
 		c.SetContext(context.WithValue(c.Context(), requestKey{}, "from-request"))
 		return c.Next()

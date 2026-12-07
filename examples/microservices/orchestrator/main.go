@@ -2,6 +2,7 @@
 //   - Connects to the data microservice.
 //   - Runs Temporal workflows that orchestrate order processing.
 //   - Exposes a gRPC server that serves health checks.
+//   - Exposes a management server that serves /health, /ready and /metrics.
 package main
 
 import (
@@ -12,6 +13,7 @@ import (
 	grpcclient "github.com/Vilsol/lakta/pkg/grpc/client"
 	grpcserver "github.com/Vilsol/lakta/pkg/grpc/server"
 	"github.com/Vilsol/lakta/pkg/health"
+	"github.com/Vilsol/lakta/pkg/http/management"
 	"github.com/Vilsol/lakta/pkg/lakta"
 	"github.com/Vilsol/lakta/pkg/logging/slog"
 	"github.com/Vilsol/lakta/pkg/logging/tint"
@@ -31,6 +33,9 @@ func main() {
 		slog.NewModule(),
 		otel.NewModule(),
 		health.NewModule(),
+		// Named after the service: the three share one config file, and each
+		// needs a management port of its own.
+		management.NewModule(management.WithName("orchestrator")),
 		grpcclient.NewModule(
 			grpcclient.WithName("data"),
 			grpcclient.WithClient(v1.NewDataServiceClient),

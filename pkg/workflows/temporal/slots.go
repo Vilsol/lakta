@@ -6,6 +6,10 @@ import (
 
 	apperrors "github.com/Vilsol/lakta/pkg/errors"
 	"github.com/Vilsol/lakta/pkg/lakta"
+	"github.com/Vilsol/lakta/pkg/telemetry"
+	"go.opentelemetry.io/otel/metric"
+	"go.opentelemetry.io/otel/propagation"
+	"go.opentelemetry.io/otel/trace"
 	"go.temporal.io/sdk/activity"
 	"go.temporal.io/sdk/interceptor"
 	sdktemporal "go.temporal.io/sdk/temporal"
@@ -49,16 +53,26 @@ func WithRequiredSlots(slots ...lakta.Slot) Option {
 	return func(m *Config) { m.Slots.Require(slots...) }
 }
 
-// defaultSlots fills the request ID and the error boundary. The rest of
-// lakta.DefaultTaskSlots would repeat the Temporal worker, which logs a failed
-// activity with its cause and recovers a panic into its own PanicError;
+// defaultSlots fills telemetry, the request ID and the error boundary. The rest
+// of lakta.DefaultTaskSlots would repeat the Temporal worker, which logs a
+// failed activity with its cause and recovers a panic into its own PanicError;
 // activity timeouts bound the run.
 func defaultSlots() lakta.Slots {
 	var slots lakta.Slots
+	slots.SetDefault(lakta.SlotTelemetry, lakta.NewConstructor(activityTelemetry))
 	slots.SetDefault(lakta.SlotRequestID, lakta.NewConstructor(lakta.TaskRequestID))
 	slots.SetDefault(lakta.SlotErrorBoundary, lakta.NewConstructor(retryByCode))
 
 	return slots
+}
+
+// activityTelemetry measures each activity execution like every other lakta
+// task. It starts no span: the SDK's tracing interceptor, outside the
+// pipeline, already traces the execution.
+func activityTelemetry(
+	tp lakta.Optional[trace.TracerProvider], mp lakta.Optional[metric.MeterProvider], propagator lakta.Optional[propagation.TextMapPropagator],
+) (lakta.TaskMiddleware, error) {
+	return telemetry.Task(telemetry.ProvidersFrom(tp, mp, propagator), telemetry.WithoutSpan()) //nolint:wrapcheck // names the instrument
 }
 
 // retryByCode tells Temporal whether an activity's AppError is worth another

@@ -4,8 +4,9 @@
 // Timeout 20s, PermitWithoutStream false}.
 //
 // Every call runs through the client pipeline, the slots of lakta.ClientSlot
-// in their declared order. By default the telemetry slot holds the otelgrpc
-// stats handler, the request ID slot forwards the ID of the request being
+// in their declared order. By default the telemetry slot traces and measures
+// each call, retries included, and sends the trace context to the callee
+// (pkg/telemetry), the request ID slot forwards the ID of the request being
 // served (lakta.RequestID) as x-request-id metadata, the error mapping slot
 // returns a failed call as an *apperrors.DownstreamError and the deadline slot
 // caps unary calls at max_deadline (30s). WithSlot adds to a slot, ReplaceSlot

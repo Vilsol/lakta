@@ -11,11 +11,14 @@ import (
 const budgetRuns = 200
 
 // Publishing to a sync subscriber allocates nothing. An async delivery through
-// the default pipeline costs 6 today for an event a request published: the
-// detached context, the boxed event, one closure per default middleware (3)
-// and the request ID read through that context. An event nothing started
-// costs 17: a new ID and the logger that carries it, most of it log/slog
-// cloning the handler. Raise one only for a change every delivery benefits from.
+// the default pipeline of a bus built with NewBus costs 6 today for an event a
+// request published: the detached context, the boxed event, one closure per
+// default middleware (3) and the request ID read through that context. An
+// event nothing started costs 17: a new ID and the logger that carries it, most
+// of it log/slog cloning the handler. A module's bus adds telemetry, 5 more
+// when no SDK is installed: its closure, the span's name and the placeholder
+// span of the process-wide tracer (3). Raise one only for a change every
+// delivery benefits from.
 //
 //nolint:paralleltest // testing.AllocsPerRun must not run beside other tests
 func TestAllocBudget_Publish(t *testing.T) {
@@ -29,21 +32,31 @@ func TestAllocBudget_Publish(t *testing.T) {
 	allocs := testing.AllocsPerRun(budgetRuns, func() { _ = bus.Publish(context.Background(), inline, userCreated{ID: 1}) })
 	testza.AssertEqual(t, 0.0, allocs)
 
-	queued := bus.NewBus(0)
-	defer func() { _ = queued.Close(context.Background()) }()
+	bare := bus.NewBus(0)
+	defer func() { _ = bare.Close(context.Background()) }()
 
-	done := make(chan struct{}, 1)
-	bus.SubscribeAsync(queued, func(context.Context, userCreated) error {
-		done <- struct{}{}
-		return nil
-	})
-
-	budgets := map[string]float64{"in-request": 7, "no-request": 19}
-	for _, c := range benchContexts() {
-		allocs = testing.AllocsPerRun(budgetRuns, func() {
-			_ = bus.Publish(c.ctx, queued, userCreated{ID: 1})
-			<-done
+	cases := []struct {
+		name    string
+		bus     *bus.Bus
+		budgets map[string]float64
+	}{
+		{"NewBus", bare, map[string]float64{benchInRequest: 7, benchNoRequest: 19}},
+		{"module", moduleBus(t, nil), map[string]float64{benchInRequest: 12, benchNoRequest: 24}},
+	}
+	for _, tc := range cases {
+		done := make(chan struct{}, 1)
+		bus.SubscribeAsync(tc.bus, func(context.Context, userCreated) error {
+			done <- struct{}{}
+			return nil
 		})
-		testza.AssertTrue(t, allocs <= budgets[c.name], "%s: an async delivery allocates %v times, budget %v", c.name, allocs, budgets[c.name])
+
+		for _, c := range benchContexts() {
+			allocs = testing.AllocsPerRun(budgetRuns, func() {
+				_ = bus.Publish(c.ctx, tc.bus, userCreated{ID: 1})
+				<-done
+			})
+			testza.AssertTrue(t, allocs <= tc.budgets[c.name],
+				"%s/%s: an async delivery allocates %v times, budget %v", tc.name, c.name, allocs, tc.budgets[c.name])
+		}
 	}
 }

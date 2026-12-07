@@ -12,8 +12,11 @@ import (
 	errgrpc "github.com/Vilsol/lakta/pkg/errors/grpc"
 	"github.com/Vilsol/lakta/pkg/lakta"
 	"github.com/Vilsol/slox"
-	"go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc"
+	"go.opentelemetry.io/otel/metric"
+	"go.opentelemetry.io/otel/propagation"
+	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/trace"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
@@ -77,6 +80,13 @@ func plainClient(tb testing.TB, dial dialer) *grpc.ClientConn {
 func laktaClient(tb testing.TB, dial dialer, options ...Option) *grpc.ClientConn {
 	tb.Helper()
 
+	return laktaClientIn(tb, lakta.NewContext(context.Background()), dial, options...)
+}
+
+// laktaClientIn is laktaClient on a DI context the caller has provided into.
+func laktaClientIn(tb testing.TB, ctx context.Context, dial dialer, options ...Option) *grpc.ClientConn {
+	tb.Helper()
+
 	m := NewModule(append([]Option{
 		func(c *Config) {
 			c.Target = benchTarget
@@ -84,17 +94,22 @@ func laktaClient(tb testing.TB, dial dialer, options ...Option) *grpc.ClientConn
 		},
 		WithDialOptions(grpc.WithContextDialer(dial)),
 	}, options...)...)
-	testza.AssertNil(tb, lakta.InitModule(lakta.NewContext(context.Background()), m))
+	testza.AssertNil(tb, lakta.InitModule(ctx, m))
 	tb.Cleanup(func() { _ = m.Shutdown(context.Background()) })
 
 	return m.conn
 }
 
-// unsampledTelemetry is the default telemetry entry on a real SDK provider
-// that records nothing.
-func unsampledTelemetry() Option {
-	provider := sdktrace.NewTracerProvider(sdktrace.WithSampler(sdktrace.NeverSample()))
-	return ReplaceSlot(lakta.ClientSlotTelemetry, otelgrpc.NewClientHandler(otelgrpc.WithTracerProvider(provider)))
+// unsampledSDK provides the OpenTelemetry SDK the way the otel module does,
+// sampling every call out: the default telemetry entry then records its
+// metrics and sends the trace context, which is what telemetry costs a service
+// for a call it does not trace.
+func unsampledSDK(ctx context.Context) context.Context {
+	lakta.ProvideValue[trace.TracerProvider](ctx, sdktrace.NewTracerProvider(sdktrace.WithSampler(sdktrace.NeverSample())))
+	lakta.ProvideValue[metric.MeterProvider](ctx, sdkmetric.NewMeterProvider(sdkmetric.WithReader(sdkmetric.NewManualReader())))
+	lakta.ProvideValue[propagation.TextMapPropagator](ctx, propagation.TraceContext{})
+
+	return ctx
 }
 
 // servedRequest is the context of a call made while serving a request: it
@@ -141,7 +156,7 @@ func BenchmarkUnary(b *testing.B) {
 		benchCheck(b, ctx, laktaClient(b, plainServer(b, nil), func(c *Config) { c.MaxDeadline = 2 * time.Hour }), false)
 	})
 	b.Run("defaults_otel_sdk_unsampled", func(b *testing.B) {
-		benchCheck(b, servedRequest(), laktaClient(b, plainServer(b, nil), unsampledTelemetry()), false)
+		benchCheck(b, servedRequest(), laktaClientIn(b, unsampledSDK(lakta.NewContext(context.Background())), plainServer(b, nil)), false)
 	})
 
 	for _, slot := range defaultClientSlots() {
@@ -176,6 +191,8 @@ type slotCall struct {
 }
 
 const (
+	callTelemetry       = "telemetry"
+	callTelemetrySDK    = "telemetry_otel_sdk_unsampled"
 	callRequestID       = "request_id"
 	callRequestIDAbsent = "request_id_absent"
 	callErrorMapping    = "error_mapping"
@@ -199,7 +216,18 @@ func slotCalls(tb testing.TB, fail error) []slotCall {
 	withDeadline, cancel := context.WithTimeout(servedRequest(), config.MaxDeadline/2)
 	tb.Cleanup(cancel)
 
+	// The telemetry entry on the no-op providers of a service without the
+	// otel module, and on the SDK.
+	telemetryOn := func(ctx context.Context) grpc.UnaryClientInterceptor {
+		values, err := config.Slots.At(lakta.ClientSlotTelemetry)[0].Call(ctx, &config)
+		testza.AssertNil(tb, err)
+
+		return toInterceptors(values[0]).Unary
+	}
+
 	return []slotCall{
+		call(callTelemetry, servedRequest(), telemetryOn(lakta.NewContext(context.Background()))),
+		call(callTelemetrySDK, servedRequest(), telemetryOn(unsampledSDK(lakta.NewContext(context.Background())))),
 		call(callRequestID, servedRequest(), requestIDUnaryInterceptor),
 		call(callRequestIDAbsent, context.Background(), requestIDUnaryInterceptor),
 		call(callErrorMapping, servedRequest(), errorMappingUnaryInterceptor),

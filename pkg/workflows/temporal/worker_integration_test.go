@@ -15,8 +15,13 @@ import (
 	"github.com/MarvinJWendt/testza"
 	apperrors "github.com/Vilsol/lakta/pkg/errors"
 	"github.com/Vilsol/lakta/pkg/lakta"
+	"github.com/Vilsol/lakta/pkg/telemetry"
 	"github.com/Vilsol/lakta/pkg/testkit"
 	pkgtemporal "github.com/Vilsol/lakta/pkg/workflows/temporal"
+	"go.opentelemetry.io/otel/attribute"
+	otelmetric "go.opentelemetry.io/otel/metric"
+	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
+	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 	oteltrace "go.opentelemetry.io/otel/trace"
@@ -50,6 +55,8 @@ const (
 	notFoundActivity    = "NotFound"
 	unavailableActivity = "Unavailable"
 	plainActivity       = "Plain"
+
+	tracedInstance = "traced"
 
 	startWorkflowSpan = "StartWorkflow:"
 	runWorkflowSpan   = "RunWorkflow:"
@@ -407,8 +414,12 @@ func TestWorker_WorkflowAndActivityAreTracedOnce(t *testing.T) {
 	provider := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(recorder))
 	t.Cleanup(func() { _ = provider.Shutdown(context.WithoutCancel(t.Context())) })
 
+	reader := sdkmetric.NewManualReader()
+	meters := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+
 	d := deploy(t,
-		[]lakta.Module{lakta.Provide(func() oteltrace.TracerProvider { return provider })},
+		[]lakta.Module{lakta.Provide(func() (oteltrace.TracerProvider, otelmetric.MeterProvider) { return provider, meters })},
+		pkgtemporal.WithName(tracedInstance),
 		pkgtemporal.WithRegistrar(func(w worker.Worker) {
 			w.RegisterWorkflow(greetWorkflow)
 			w.RegisterActivity(greetActivity)
@@ -417,9 +428,36 @@ func TestWorker_WorkflowAndActivityAreTracedOnce(t *testing.T) {
 
 	testza.AssertNil(t, d.run(t.Context(), t, nil, greetWorkflow, guestName))
 
+	// The activity is measured like every other lakta task, by the pipeline
+	// inside the span the SDK gave it.
+	var collected metricdata.ResourceMetrics
+	testza.AssertNil(t, reader.Collect(t.Context(), &collected))
+
+	var runs []metricdata.HistogramDataPoint[float64]
+	for _, scope := range collected.ScopeMetrics {
+		for _, m := range scope.Metrics {
+			if m.Name == telemetry.MetricTaskDuration {
+				runs = m.Data.(metricdata.Histogram[float64]).DataPoints //nolint:forcetypeassert // the instrument is a histogram
+			}
+		}
+	}
+
+	testza.AssertLen(t, runs, 1)
+	if len(runs) == 1 {
+		testza.AssertEqual(t, uint64(1), runs[0].Count)
+		testza.AssertEqual(t, attribute.NewSet(
+			attribute.String(telemetry.AttrTaskKind, lakta.TaskActivity), attribute.String(telemetry.AttrProcedure, "greetActivity"),
+			attribute.String(telemetry.AttrCode, telemetry.CodeOK), attribute.String(telemetry.AttrInstance, tracedInstance),
+		), runs[0].Attributes)
+	}
+
 	parents := make(map[oteltrace.SpanID]oteltrace.SpanID)
 	byOperation := make(map[string][]oteltrace.SpanID)
 	for _, span := range recorder.Started() {
+		attrs := attribute.NewSet(span.Attributes()...)
+		instance, _ := attrs.Value(lakta.InstanceAttribute)
+		testza.AssertEqual(t, tracedInstance, instance.AsString(), span.Name())
+
 		id := span.SpanContext().SpanID()
 		parents[id] = span.Parent().SpanID()
 

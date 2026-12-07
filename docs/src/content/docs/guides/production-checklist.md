@@ -23,7 +23,10 @@ A pass over every switch worth flipping before a Lakta service takes real traffi
 ## Observability
 
 - [ ] **OpenTelemetry exports somewhere** — set the otel `endpoint` and `service_name`; traces, metrics, and logs are wired through automatically ([otel module](/lakta/modules/otel/))
-- [ ] **Log level is `info` or higher** and structured logging goes through `slox` with context, so trace IDs land on every line ([logging](/lakta/modules/logging/), [context-aware logging](/lakta/guides/context-logging/))
+- [ ] **`service_name` is the service's own** — left at the default every service reports as `lakta` and a startup warning says so ([otel module](/lakta/modules/otel/#service-name))
+- [ ] **Dashboards and alerts use the `lakta_*` series** — request rate, fault ratio and latency are the same query for every transport, for outbound calls and for background tasks ([telemetry](/lakta/reference/telemetry/#queries))
+- [ ] **Alerts on servers select the service's own faults** (`lakta_code` of `INTERNAL`, `UNAVAILABLE`, `DEADLINE_EXCEEDED`, `UNIMPLEMENTED`), not every answer that is not `OK`: a `NOT_FOUND` is the caller's mistake ([telemetry](/lakta/reference/telemetry/#code))
+- [ ] **Log level is `info` or higher** and structured logging goes through `slox` with context, so every line written under a request or a task carries its `trace_id`, `span_id` and `request_id` ([logging](/lakta/modules/logging/#logs-and-traces), [context-aware logging](/lakta/guides/context-logging/))
 
 ## Lifecycle
 

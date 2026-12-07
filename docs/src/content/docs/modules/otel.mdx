@@ -28,15 +28,34 @@ lakta.NewRuntime(
 | `trace.TracerProvider` | Trace provider (`go.opentelemetry.io/otel/trace`) |
 | `metric.MeterProvider` | Metric provider (`go.opentelemetry.io/otel/metric`) |
 | `log.LoggerProvider` | Log provider (`go.opentelemetry.io/otel/log`) |
+| `propagation.TextMapPropagator` | What carries the trace context between services (`go.opentelemetry.io/otel/propagation`): W3C trace context and baggage unless `otel.WithPropagators` says otherwise |
 | `*prometheus.Registry` | Private registry the metrics are readable from |
 
-All four types are always registered — a no-op provider stands in where the SDK does not create one — so a constructor can always depend on them.
+All five types are always registered — a no-op provider stands in where the SDK does not create one — so a constructor can always depend on them.
+
+Every lakta module that emits telemetry takes the providers and the propagator from here: the servers, the clients, the task runners, pgx, cache, resilience and Temporal. Only when no module provides them do they fall back to the process-wide OpenTelemetry ones. What they emit, and the two things that report process-wide only, are listed in [Telemetry](/lakta/reference/telemetry/#where-it-is-reported).
+
+## Service name
+
+`service_name` is the name every backend groups a service's telemetry by. Its default, `lakta`, is a placeholder: a fleet left at it shows up as one service. A service that exports over OTLP under the default name logs one warning at startup:
+
+```
+telemetry is exported under the default service name, which every service left at the default shares: set service_name
+```
+
+`service_version`, `service_namespace` and `environment` become the resource attributes `service.version`, `service.namespace` and `deployment.environment.name`.
 
 ## Process-wide state
 
-By default the module also sets the process-wide OpenTelemetry state: the global tracer, meter and logger providers, the propagator and the error handler. Instrumentation that is handed no provider reads these globals.
+By default the module also sets the process-wide OpenTelemetry state: the global tracer, meter and logger providers, the propagator and the error handler.
 
-`global: false` leaves all of that untouched. The instance still registers its providers and registry in DI.
+Lakta's own modules do not depend on it. It is there for what reads the process-wide state:
+
+- instrumentation an application adds itself and hands no provider, such as a database driver's or an SDK's own tracing;
+- the OTLP log pipeline of the [slog module](/lakta/modules/logging/#logs-and-traces);
+- the Temporal module's gRPC connection to the Temporal server, and pgx's `RunMigrations` run as a one-off command.
+
+`global: false` leaves all of that untouched. The instance still registers its providers, its propagator and its registry in DI, so the lakta modules of the service report through it as before, while third-party instrumentation sees no provider unless the application passes it one from DI, and log lines are not exported over OTLP.
 
 Only one instance in a runtime may claim the globals. A second one fails startup in its `Init`:
 
@@ -52,6 +71,24 @@ modules:
       audit:
         global: false
 ```
+
+A constructor parameter of a provider type resolves to the instance named `default` when there are several.
+
+## A setup of your own
+
+`otel.WithSetupFn` replaces the module's SDK setup with a function of the application's. The function returns only a shutdown, so it must install what it builds process-wide (`otel.SetTracerProvider`, `otel.SetMeterProvider`, `otel.SetTextMapPropagator`, and `global.SetLoggerProvider` for logs). The module then registers whatever is installed in DI, and the lakta modules report to it like everything else in the process.
+
+Two things the module's own setup does are the function's to do in that case: the private `*prometheus.Registry` stays empty unless the function's meter provider feeds one, and the [histogram boundaries](#metrics-the-module-adds) are not applied.
+
+## Metrics the module adds
+
+Next to what the other modules emit, the module's meter provider:
+
+- reports the Go runtime (`go.memory.used`, `go.goroutine.count` and the rest), read at most once per `runtime_interval`;
+- gives `db.client.operation.duration`, which the pgx driver's instrumentation creates without bucket boundaries, boundaries in seconds through a view. The SDK's defaults start at 5, which would put every query into one bucket;
+- records an exemplar, the trace ID of a sampled request, on histogram buckets. The management server [serves them](/lakta/modules/management/) to scrapers that ask for OpenMetrics.
+
+The names, as OpenTelemetry instruments and as Prometheus series, are in [Telemetry](/lakta/reference/telemetry/#other-instruments).
 
 ## Using traces
 

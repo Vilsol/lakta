@@ -129,6 +129,8 @@ func (cfg config) handle(c fiber.Ctx, err error) error {
 	body.Title = cfg.titleFunc(body.Status)
 
 	c.Locals(renderedCode{}, body.Code)
+	// For the telemetry of the request: the response no longer says why.
+	lakta.ReportOutcome(c.Context(), string(body.Code), err)
 
 	return c.Status(body.Status).JSON(body, problemContentType) //nolint:wrapcheck // fiber's own write error; fiber answers 500 on any error from here
 }
@@ -174,33 +176,12 @@ func (cfg config) problem(err error) problemDetail {
 	return body
 }
 
-// codeForStatus picks the canonical code for a native HTTP status. Statuses
-// without one of their own fall back by class, so the rendered status stays
-// the authoritative part.
+// codeForStatus picks the canonical code for a native HTTP status, from the
+// one table telemetry and the clients use too, so the code in a response, in
+// the log and on a metric never differ for the same status.
 func codeForStatus(status int) apperrors.Code {
-	switch status {
-	case http.StatusUnauthorized:
-		return apperrors.CodeUnauthenticated
-	case http.StatusForbidden:
-		return apperrors.CodePermissionDenied
-	case http.StatusNotFound:
-		return apperrors.CodeNotFound
-	case http.StatusMethodNotAllowed:
-		return apperrors.CodeFailedPrecondition
-	case http.StatusConflict:
-		return apperrors.CodeAborted
-	case http.StatusTooManyRequests:
-		return apperrors.CodeResourceExhausted
-	case http.StatusNotImplemented:
-		return apperrors.CodeUnimplemented
-	case http.StatusBadGateway, http.StatusServiceUnavailable:
-		return apperrors.CodeUnavailable
-	case http.StatusRequestTimeout, http.StatusGatewayTimeout:
-		return apperrors.CodeDeadlineExceeded
-	}
-
-	if status >= http.StatusBadRequest && status < http.StatusInternalServerError {
-		return apperrors.CodeInvalidArgument
+	if code := apperrors.CodeFromHTTP(status); code != "" {
+		return code
 	}
 
 	return apperrors.CodeInternal

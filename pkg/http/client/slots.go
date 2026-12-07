@@ -8,10 +8,6 @@ import (
 
 	"github.com/Vilsol/lakta/pkg/lakta"
 	"github.com/samber/oops"
-	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
-	"go.opentelemetry.io/otel/attribute"
-	otelmetric "go.opentelemetry.io/otel/metric"
-	oteltrace "go.opentelemetry.io/otel/trace"
 )
 
 // Middleware is one pipeline entry: it returns a RoundTripper that does its
@@ -70,37 +66,6 @@ func defaultSlots() lakta.ClientSlots {
 	slots.SetDefault(lakta.ClientSlotDeadline, lakta.NewConstructor(newDeadline, reflect.TypeFor[*Config]()))
 
 	return slots
-}
-
-// newTelemetry builds the otelhttp transport: a client span and the HTTP client
-// metrics per request, and the trace context in the request headers. Without an
-// otel module it uses the global providers.
-func newTelemetry(c *Config, tp lakta.Optional[oteltrace.TracerProvider], mp lakta.Optional[otelmetric.MeterProvider]) Middleware {
-	instance := attribute.String(lakta.InstanceAttribute, c.Name)
-	opts := []otelhttp.Option{otelhttp.WithSpanOptions(oteltrace.WithAttributes(instance))}
-	if p, ok := tp.Get(); ok {
-		opts = append(opts, otelhttp.WithTracerProvider(p))
-	}
-	if p, ok := mp.Get(); ok {
-		opts = append(opts, otelhttp.WithMeterProvider(p))
-	}
-
-	return func(next http.RoundTripper) http.RoundTripper {
-		transport := otelhttp.NewTransport(next, opts...)
-
-		return RoundTripperFunc(func(req *http.Request) (*http.Response, error) {
-			// otelhttp takes metric attributes from the labeler in the context.
-			// The call gets one of its own: a labeler already there may be the
-			// inbound request's, whose server metrics must not gain this attribute.
-			labeler := &otelhttp.Labeler{}
-			if outer, ok := otelhttp.LabelerFromContext(req.Context()); ok {
-				labeler.Add(outer.Get()...)
-			}
-			labeler.Add(instance)
-
-			return transport.RoundTrip(req.WithContext(otelhttp.ContextWithLabeler(req.Context(), labeler)))
-		})
-	}
 }
 
 func newRequestID() Middleware { return forwardRequestID }

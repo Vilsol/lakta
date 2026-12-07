@@ -12,7 +12,7 @@ import ModuleCodeOnly from '../../../components/ModuleCodeOnly.astro';
 |---|---|
 | `/health` | Liveness: `200` while the process serves. Never checks dependencies, so a downstream outage does not restart pods. |
 | `/ready` | Readiness: runs every check registered on `*health.Health` (from `pkg/health`) at request time; `503` when a required check fails. Checks registered after `Init` (lazy clients) are included. |
-| `/metrics` | Prometheus exposition of the private registry the `otel` module provides. |
+| `/metrics` | Prometheus exposition of the private registry the `otel` module provides. The series are listed in [Telemetry](/lakta/reference/telemetry/#prometheus-names). |
 
 ## Setup
 
@@ -25,6 +25,10 @@ lakta.NewRuntime(
 	// ...
 )
 ```
+
+`/metrics` answers in the classic Prometheus text format, and in the OpenMetrics format to a scraper that asks for it with its `Accept` header, as Prometheus does. Only OpenMetrics carries [exemplars](/lakta/reference/telemetry/#exemplars): the trace ID of a sampled request on the latency bucket it landed in. Prometheus stores them when started with `--enable-feature=exemplar-storage`.
+
+The management server's own endpoints are not measured or traced.
 
 The listener binds `0.0.0.0:8081` by default. `read_header_timeout` (default `5s`) bounds reading request headers as a slowloris guard; `0` means no limit. `host` must be an IP address.
 

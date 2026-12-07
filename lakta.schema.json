@@ -1797,6 +1797,11 @@
           "type": "string",
           "description": "Added to every line as \"service\" when Format is set"
         },
+        "span_events": {
+          "type": "boolean",
+          "description": "Copies every log line written under a recording span into that span as a \"log_record\" event with the line's message, level and attributes. Off by default: the lines are already tied to the trace by their trace_id and span_id, and an event per line makes every span larger",
+          "default": false
+        },
         "time_format": {
           "type": "string",
           "description": "The Go time layout of the \"text\" format's timestamps; empty uses tint's own layout. The \"json\" format always writes RFC 3339",
@@ -1861,7 +1866,7 @@
         },
         "global": {
           "type": "boolean",
-          "description": "Makes this instance set the process-wide OpenTelemetry tracer, meter and logger providers, propagator and error handler, which instrumentation reads when it is handed no provider. Only one instance in a runtime may claim them: set it to false on the others, which then serve their providers through DI only",
+          "description": "Makes this instance also set the process-wide OpenTelemetry tracer, meter and logger providers, propagator and error handler. Lakta's own modules do not need it: they take the providers from DI. It is for what reads the process-wide ones: instrumentation an application adds itself without handing it a provider, and the OTLP log pipeline of the slog module. Only one instance in a runtime may claim them: set it to false on the others, which then serve their providers through DI only",
           "default": true
         },
         "headers": {

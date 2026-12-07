@@ -64,7 +64,11 @@ pkg/config: Apply, Config, NewConfig, NewDefaultConfig (low-level/boilerplate co
 | `MapConstructor[T, U](c Constructor, fn func(T) (U, error)) Constructor` | A constructor with `c`'s name and dependencies that yields `fn` applied to `c`'s result; for an option that takes "a T or a constructor of T" and has to turn the T into what its module runs |
 | `SlotValue` | One built pipeline entry: its `Slot` and the `Value` its constructor returned |
 | `RequestID(ctx) string` | The request ID the transport's `SlotRequestID` put on the context, empty outside a request. The same call on Fiber, gRPC and Connect |
-| `WithRequestID(ctx, id string) context.Context` | Put a request ID on the context and on its logger as `request_id`; for a custom `SlotRequestID` entry or a non-request entry point (job, consumer) |
+| `WithRequestID(ctx, id string) context.Context` | Put a request ID on the context, on its logger as `request_id` and on the current span as `RequestIDAttribute`; for a custom `SlotRequestID` entry or a non-request entry point (job, consumer) |
+| `RequestIDAttribute` | The span attribute key the request ID is recorded under, `lakta.request_id` |
+| `Outcome` | What a request was answered and why: `Code`, the canonical code the caller was told (empty for a success), and `Err`, the error the handler returned before it was rendered |
+| `WithOutcome(ctx) (context.Context, *Outcome)` | Give the request an `Outcome` for slots further in to report to; the built-in telemetry does it, and a custom `SlotTelemetry` entry that wants the answer calls it |
+| `ReportOutcome(ctx, code string, err error)` | Record what the request is being answered; for a custom `SlotErrorBoundary` entry, so the [telemetry](/lakta/reference/telemetry/) of the request carries the answer. Does nothing when no slot asked |
 | `NewRequestID() string` | A new request ID (UUIDv7), accepted by every server transport when forwarded |
 | `SlotKind`, `SlotsOf[S]`, `SlotValueOf[S]` | The generic pipeline behind `Slots` (`SlotsOf[Slot]`) and `ClientSlots` (`SlotsOf[ClientSlot]`), for a module that defines a pipeline of its own kind |
 | `ClientSlot` | A position in a client's [call pipeline](/lakta/core-concepts/pipeline/#outbound-calls). Constants, outer to inner: `ClientSlotTelemetry`, `ClientSlotRequestID`, `ClientSlotErrorMapping`, `ClientSlotResilience`, `ClientSlotDeadline`, `ClientSlotAuth`, `ClientSlotUser` |
@@ -146,6 +150,8 @@ pkg/config: Apply, Config, NewConfig, NewDefaultConfig (low-level/boilerplate co
 | `DownstreamCode(err error) Code` | The code the callee answered, or `""` when `err` is not a downstream failure |
 | `Forward(err error) error` | Make a downstream failure this service's own answer; any other error unchanged |
 | `CodeFromGRPC(code codes.Code) Code` | The canonical code for a gRPC status code |
+| `CodeFromHTTP(status int) Code` | The canonical code for an HTTP status: `""` below 400, the status's own code where it has one, otherwise `INVALID_ARGUMENT` for a 4xx and `INTERNAL` for a 5xx |
+| `Code.ServerFault() bool` | Whether the code blames the service and not its caller: the codes answered with an HTTP status of 500 or above. Telemetry marks a server span failed for these only |
 | `Mapper` | `func(err error) (*AppError, bool)`: recognises an error that did not originate in the app and says which `AppError` it stands for |
 | `Mappers` | The list of `Mapper`s every transport's error boundary consults before falling back to `INTERNAL`; provide a `*Mappers` through DI |
 | `NewMappers(fns ...Mapper) *Mappers` | Build a list consulted in the order given |

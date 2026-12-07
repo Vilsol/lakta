@@ -83,11 +83,13 @@ type Config struct {
 	// are logged and the app continues with noop providers.
 	Required bool `koanf:"required"`
 
-	// Global makes this instance set the process-wide OpenTelemetry tracer, meter
-	// and logger providers, propagator and error handler, which instrumentation
-	// reads when it is handed no provider. Only one instance in a runtime may
-	// claim them: set it to false on the others, which then serve their providers
-	// through DI only.
+	// Global makes this instance also set the process-wide OpenTelemetry tracer,
+	// meter and logger providers, propagator and error handler. Lakta's own
+	// modules do not need it: they take the providers from DI. It is for what
+	// reads the process-wide ones: instrumentation an application adds itself
+	// without handing it a provider, and the OTLP log pipeline of the slog
+	// module. Only one instance in a runtime may claim them: set it to false on
+	// the others, which then serve their providers through DI only.
 	Global bool `koanf:"global"`
 
 	// Signals lists which telemetry signals to enable: "traces", "metrics", "logs".
@@ -101,7 +103,9 @@ type Config struct {
 	// get a provider only for "otlp". A signal left out means "none".
 	Exporters map[string]string `koanf:"exporters"`
 
-	// SetupFn overrides the default OTLP SDK setup. Useful for testing or custom exporters.
+	// SetupFn overrides the default OTLP SDK setup. Useful for testing or custom
+	// exporters. It installs what it builds as the process-wide providers and
+	// propagator, and the module provides those through DI.
 	SetupFn func(ctx context.Context, serviceName string) (func(context.Context) error, error) `koanf:"-"`
 
 	// TraceExporter overrides the trace exporter; takes precedence over Protocol selection.
@@ -117,13 +121,18 @@ type Config struct {
 	Propagators []propagation.TextMapPropagator `koanf:"-"`
 }
 
-const defaultShutdownTimeout = 5 * time.Second
+const (
+	defaultShutdownTimeout = 5 * time.Second
+
+	// defaultServiceName is a placeholder: a service is expected to set its own.
+	defaultServiceName = "lakta"
+)
 
 // NewDefaultConfig returns default configuration
 func NewDefaultConfig() Config {
 	return Config{
 		Name:            config.DefaultInstanceName,
-		ServiceName:     "lakta",
+		ServiceName:     defaultServiceName,
 		Protocol:        protocolGRPC,
 		SampleRate:      1.0,
 		MetricInterval:  time.Minute,
@@ -140,6 +149,11 @@ func NewDefaultConfig() Config {
 // NewConfig returns configuration with provided options based on defaults.
 func NewConfig(options ...Option) Config {
 	return config.Apply(NewDefaultConfig(), options...)
+}
+
+// propagator is the one propagator the configured list makes.
+func (c *Config) propagator() propagation.TextMapPropagator { //nolint:ireturn // what the OTel API takes
+	return propagation.NewCompositeTextMapPropagator(c.Propagators...)
 }
 
 // Validate checks the value sets and ranges that tags cannot express.
@@ -194,7 +208,9 @@ func WithName(name string) Option {
 	return func(m *Config) { m.Name = name }
 }
 
-// WithSetupFn overrides the default OTLP SDK setup function.
+// WithSetupFn overrides the default OTLP SDK setup function. The function must
+// install its providers and propagator process-wide (otel.SetTracerProvider and
+// the like): the module provides whatever is installed through DI.
 func WithSetupFn(fn func(ctx context.Context, serviceName string) (func(context.Context) error, error)) Option {
 	return func(m *Config) { m.SetupFn = fn }
 }

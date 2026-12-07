@@ -22,7 +22,6 @@ import (
 	"go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp"
 	otelprom "go.opentelemetry.io/otel/exporters/prometheus"
 	"go.opentelemetry.io/otel/log/global"
-	"go.opentelemetry.io/otel/propagation"
 	sdklog "go.opentelemetry.io/otel/sdk/log"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/metric/exemplar"
@@ -37,6 +36,33 @@ type otelProviders struct {
 	meterProvider  *sdkmetric.MeterProvider
 	loggerProvider *sdklog.LoggerProvider
 	registry       *prometheus.Registry
+
+	// fromGlobals: a setup function built the providers, and the process-wide
+	// ones are the only place it can have put them.
+	fromGlobals bool
+	// exports: telemetry leaves the process under the configured service name.
+	exports bool
+}
+
+// dbOperationBuckets are boundaries, in seconds, for database operations: most
+// take single milliseconds. They are the ones the pgx module gives its own
+// db.client.query.duration, so the two histograms can be laid over each other.
+//
+//nolint:gochecknoglobals // boundaries, read only
+var dbOperationBuckets = []float64{0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10}
+
+// thirdPartyViews gives histograms lakta does not create the boundaries their
+// library left out: a duration in seconds would otherwise get the SDK's
+// defaults, which start at 5 and put every operation into the first bucket.
+// A view for an instrument nothing creates does nothing.
+func thirdPartyViews() []sdkmetric.View {
+	return []sdkmetric.View{
+		// otelpgx has no option for it.
+		sdkmetric.NewView(
+			sdkmetric.Instrument{Name: "db.client.operation.duration", Unit: "s"},
+			sdkmetric.Stream{Aggregation: sdkmetric.AggregationExplicitBucketHistogram{Boundaries: dbOperationBuckets}},
+		),
+	}
 }
 
 // signalMode reports whether a signal gets a provider and whether that
@@ -73,7 +99,7 @@ func setupOTelSDK(ctx context.Context, cfg Config) (otelProviders, error) {
 			slog.Default().Error("OpenTelemetry internal error", slog.Any("error", handlerErr))
 		}))
 
-		otel.SetTextMapPropagator(propagation.NewCompositeTextMapPropagator(cfg.Propagators...))
+		otel.SetTextMapPropagator(cfg.propagator())
 	}
 
 	res := buildResource(ctx, cfg)
@@ -84,7 +110,8 @@ func setupOTelSDK(ctx context.Context, cfg Config) (otelProviders, error) {
 
 	tracesOn, tracesOTLP := cfg.signalMode(signalTraces)
 	metricsOn, metricsOTLP := cfg.signalMode(signalMetrics)
-	logsOn, _ := cfg.signalMode(signalLogs)
+	logsOn, logsOTLP := cfg.signalMode(signalLogs)
+	providers.exports = tracesOTLP || metricsOTLP || logsOTLP
 
 	if tracesOn {
 		tp, tpErr := newTracerProvider(ctx, cfg, res, tracesOTLP)
@@ -269,6 +296,7 @@ func newMeterProvider(ctx context.Context, cfg Config, res *resource.Resource, e
 		sdkmetric.WithReader(promReader),
 		sdkmetric.WithResource(res),
 		sdkmetric.WithExemplarFilter(exemplar.TraceBasedFilter),
+		sdkmetric.WithView(thirdPartyViews()...),
 	}
 
 	if export {

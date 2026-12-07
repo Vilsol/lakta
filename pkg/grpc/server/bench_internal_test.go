@@ -12,8 +12,11 @@ import (
 	apperrors "github.com/Vilsol/lakta/pkg/errors"
 	"github.com/Vilsol/lakta/pkg/lakta"
 	"github.com/Vilsol/slox"
-	"go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc"
+	"go.opentelemetry.io/otel/metric"
+	"go.opentelemetry.io/otel/propagation"
+	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/trace"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
@@ -29,14 +32,14 @@ const (
 
 	benchBufSize = 1 << 20
 
-	benchInboundID = "01ARZ3NDEKTSV4RRFFQ69G5FAV"
-	benchCallee    = "bench"
+	benchInboundID   = "01ARZ3NDEKTSV4RRFFQ69G5FAV"
+	benchTraceparent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-00"
+	benchCallee      = "bench"
 )
 
-// interceptorSlots are the slots a default server fills with interceptors;
-// SlotTelemetry holds a stats handler.
-func interceptorSlots() []Slot {
-	return []Slot{SlotRequestID, SlotAccessLog, SlotErrorBoundary, SlotRecovery, SlotDeadline, SlotValidate}
+// defaultServerSlots are the slots a default server fills.
+func defaultServerSlots() []Slot {
+	return []Slot{SlotTelemetry, SlotRequestID, SlotAccessLog, SlotErrorBoundary, SlotRecovery, SlotDeadline, SlotValidate}
 }
 
 // formattingLogger writes every record as JSON to nowhere. A service logs its
@@ -48,11 +51,16 @@ func formattingLogger() *slog.Logger {
 
 func discardLogger() *slog.Logger { return slog.New(slog.DiscardHandler) }
 
-// unsampledTelemetry is the default telemetry entry on a real SDK provider
-// that records nothing: what tracing costs a service that samples a call out.
-func unsampledTelemetry() Option {
-	provider := sdktrace.NewTracerProvider(sdktrace.WithSampler(sdktrace.NeverSample()))
-	return ReplaceSlot(SlotTelemetry, otelgrpc.NewServerHandler(otelgrpc.WithTracerProvider(provider)))
+// unsampledSDK provides the OpenTelemetry SDK the way the otel module does,
+// sampling every call out: the default telemetry entry then records its
+// metrics and propagates the trace, which is what telemetry costs a service
+// for a call it does not trace.
+func unsampledSDK(ctx context.Context) context.Context {
+	lakta.ProvideValue[trace.TracerProvider](ctx, sdktrace.NewTracerProvider(sdktrace.WithSampler(sdktrace.NeverSample())))
+	lakta.ProvideValue[metric.MeterProvider](ctx, sdkmetric.NewMeterProvider(sdkmetric.WithReader(sdkmetric.NewManualReader())))
+	lakta.ProvideValue[propagation.TextMapPropagator](ctx, propagation.TraceContext{})
+
+	return ctx
 }
 
 // benchDesc is an application service over the health messages, written the
@@ -132,7 +140,14 @@ func bareServer(tb testing.TB, fail error) *grpc.ClientConn {
 func benchModule(tb testing.TB, logger *slog.Logger, fail error, options ...Option) *Module {
 	tb.Helper()
 
-	ctx := slox.Into(lakta.NewContext(context.Background()), logger)
+	return benchModuleIn(tb, lakta.NewContext(context.Background()), logger, fail, options...)
+}
+
+// benchModuleIn is benchModule on a DI context the caller has provided into.
+func benchModuleIn(tb testing.TB, ctx context.Context, logger *slog.Logger, fail error, options ...Option) *Module {
+	tb.Helper()
+
+	ctx = slox.Into(ctx, logger)
 	m := NewModule(append([]Option{WithService(benchDesc(fail), struct{}{})}, options...)...)
 	injectRuntimeCtx(m, ctx)
 	testza.AssertNil(tb, lakta.InitModule(ctx, m))
@@ -144,6 +159,12 @@ func laktaServer(tb testing.TB, logger *slog.Logger, fail error, options ...Opti
 	tb.Helper()
 
 	return serveInMemory(tb, benchModule(tb, logger, fail, options...).server)
+}
+
+func unsampledServer(tb testing.TB, logger *slog.Logger) *grpc.ClientConn {
+	tb.Helper()
+
+	return serveInMemory(tb, benchModuleIn(tb, unsampledSDK(lakta.NewContext(context.Background())), logger, nil).server)
 }
 
 func benchUnary(b *testing.B, conn *grpc.ClientConn, want codes.Code) {
@@ -202,9 +223,7 @@ func BenchmarkUnary(b *testing.B) {
 	b.Run("bare", func(b *testing.B) { benchUnary(b, bareServer(b, nil), codes.OK) })
 	b.Run("defaults", func(b *testing.B) { benchUnary(b, laktaServer(b, formattingLogger(), nil), codes.OK) })
 	b.Run("defaults_log_off", func(b *testing.B) { benchUnary(b, laktaServer(b, discardLogger(), nil), codes.OK) })
-	b.Run("defaults_otel_sdk_unsampled", func(b *testing.B) {
-		benchUnary(b, laktaServer(b, formattingLogger(), nil, unsampledTelemetry()), codes.OK)
-	})
+	b.Run("defaults_otel_sdk_unsampled", func(b *testing.B) { benchUnary(b, unsampledServer(b, formattingLogger()), codes.OK) })
 	b.Run("defaults_health_check", func(b *testing.B) {
 		benchUnary(b, laktaServer(b, formattingLogger(), nil, func(c *Config) { c.HealthCheck = true }), codes.OK)
 	})
@@ -212,7 +231,7 @@ func BenchmarkUnary(b *testing.B) {
 		benchUnary(b, laktaServer(b, formattingLogger(), nil, func(c *Config) { c.DefaultDeadline = time.Minute }), codes.OK)
 	})
 
-	for _, slot := range append([]Slot{SlotTelemetry}, interceptorSlots()...) {
+	for _, slot := range defaultServerSlots() {
 		b.Run("without_"+slot.String(), func(b *testing.B) {
 			benchUnary(b, laktaServer(b, formattingLogger(), nil, ReplaceSlot(slot)), codes.OK)
 		})
@@ -237,9 +256,7 @@ func BenchmarkUnaryNotFound(b *testing.B) {
 func BenchmarkServerStream(b *testing.B) {
 	b.Run("bare", func(b *testing.B) { benchStream(b, bareServer(b, nil)) })
 	b.Run("defaults", func(b *testing.B) { benchStream(b, laktaServer(b, formattingLogger(), nil)) })
-	b.Run("defaults_otel_sdk_unsampled", func(b *testing.B) {
-		benchStream(b, laktaServer(b, formattingLogger(), nil, unsampledTelemetry()))
-	})
+	b.Run("defaults_otel_sdk_unsampled", func(b *testing.B) { benchStream(b, unsampledServer(b, formattingLogger())) })
 }
 
 // headerSink stands in for the transport stream grpc.SetHeader writes to.
@@ -261,6 +278,8 @@ type slotCall struct {
 const (
 	callContextJoin      = "context_join"
 	callRequestIDInbound = "request_id_inbound"
+	callTelemetrySDK     = "telemetry_otel_sdk_unsampled"
+	callTelemetryTraced  = "telemetry_traced_caller"
 )
 
 // slotCalls returns each interceptor-shaped piece of the unary pipeline as a
@@ -280,7 +299,7 @@ func slotCalls(tb testing.TB, logger *slog.Logger, fail error) []slotCall {
 	info := &grpc.UnaryServerInfo{FullMethod: benchUnaryMethod}
 	handler := func(context.Context, any) (any, error) { return resp, fail }
 
-	calls := make([]slotCall, 0, len(interceptorSlots())+2)
+	calls := make([]slotCall, 0, len(defaultServerSlots())+4)
 	add := func(name string, ctx context.Context, interceptor grpc.UnaryServerInterceptor) {
 		calls = append(calls, slotCall{name: name, ctx: ctx, run: func(ctx context.Context) error {
 			_, err := interceptor(ctx, req, info, handler)
@@ -295,7 +314,7 @@ func slotCalls(tb testing.TB, logger *slog.Logger, fail error) []slotCall {
 		return handler(ctx, req)
 	})
 
-	for _, slot := range interceptorSlots() {
+	for _, slot := range defaultServerSlots() {
 		values, err := m.config.Slots.At(slot)[0].Call(joined, &m.config)
 		testza.AssertNil(tb, err)
 		add(slot.String(), joined, toInterceptors(values[0]).Unary)
@@ -303,6 +322,13 @@ func slotCalls(tb testing.TB, logger *slog.Logger, fail error) []slotCall {
 
 	inbound := metadata.NewIncomingContext(joined, metadata.Pairs(RequestIDMetadataKey, benchInboundID))
 	add(callRequestIDInbound, inbound, requestIDInterceptors().Unary)
+
+	// The telemetry entry again, on the SDK: the default above runs on the
+	// no-op providers of a service without the otel module.
+	values, err := m.config.Slots.At(SlotTelemetry)[0].Call(unsampledSDK(lakta.NewContext(context.Background())), &m.config)
+	testza.AssertNil(tb, err)
+	add(callTelemetrySDK, joined, toInterceptors(values[0]).Unary)
+	add(callTelemetryTraced, metadata.NewIncomingContext(joined, metadata.Pairs("traceparent", benchTraceparent)), toInterceptors(values[0]).Unary)
 
 	return calls
 }

@@ -8,11 +8,15 @@ import (
 
 	"github.com/Vilsol/lakta/pkg/config"
 	"github.com/Vilsol/lakta/pkg/lakta"
+	"github.com/Vilsol/lakta/pkg/telemetry"
 	"github.com/Vilsol/slox"
 	"github.com/hellofresh/health-go/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/samber/oops"
+	"go.opentelemetry.io/otel/metric"
+	"go.opentelemetry.io/otel/propagation"
+	"go.opentelemetry.io/otel/trace"
 )
 
 const moduleType = "pgx"
@@ -38,7 +42,14 @@ func NewModule(options ...Option) *Module {
 
 // Init prepares the pool config, creates the pool and provides it so
 // dependents can hold it from their own Init. Connecting is left to StartAsync.
-func (m *Module) Init(ctx context.Context, h lakta.Optional[*health.Health]) (*pgxpool.Pool, *sql.DB, error) {
+// Telemetry goes to the providers in DI (the otel module) and to the
+// process-wide ones without it.
+func (m *Module) Init(
+	ctx context.Context,
+	h lakta.Optional[*health.Health],
+	tp lakta.Optional[trace.TracerProvider],
+	mp lakta.Optional[metric.MeterProvider],
+) (*pgxpool.Pool, *sql.DB, error) {
 	level, err := m.config.ParseLogLevel()
 	if err != nil {
 		return nil, nil, err
@@ -51,7 +62,8 @@ func (m *Module) Init(ctx context.Context, h lakta.Optional[*health.Health]) (*p
 	}
 	m.health = registry
 
-	poolConfig, err := m.config.NewPoolConfig()
+	// A database driver propagates nothing, so it asks for no propagator.
+	poolConfig, err := m.config.newPoolConfig(telemetry.ProvidersFrom(tp, mp, lakta.Optional[propagation.TextMapPropagator]{}))
 	if err != nil {
 		return nil, nil, err
 	}

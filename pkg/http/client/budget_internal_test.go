@@ -31,7 +31,6 @@ func assertAllocBudget(t *testing.T, calls []slotCall, budget map[string]float64
 // that they are today's count plus one where the middleware copies the
 // request, and exact where it has nothing to do. Raise one only for a change
 // that buys something per round trip, such as a second forwarded header.
-// Telemetry is mostly otelhttp's own and has no budget here.
 //
 //nolint:paralleltest // testing.AllocsPerRun must not run beside other tests
 func TestAllocBudget_RoundTrip(t *testing.T) {
@@ -40,6 +39,13 @@ func TestAllocBudget_RoundTrip(t *testing.T) {
 	}
 
 	assertAllocBudget(t, slotCalls(t, nil), map[string]float64{
+		// With no otel module, so nothing is recorded: the span and the
+		// outcome in the context (most of it), a copy of the headers for the
+		// trace context, the request under the span's context and the status
+		// attribute. A response with a body adds the wrapper that ends the call.
+		callTelemetry: 11,
+		// A name from WithProcedure is read from the context, not built.
+		callTelemetryNamed: 11,
 		// A clone of the request to set the header on.
 		callRequestID: 7,
 		// Nothing to forward outside a request.

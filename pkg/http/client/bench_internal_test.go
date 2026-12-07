@@ -10,6 +10,8 @@ import (
 	"github.com/MarvinJWendt/testza"
 	apperrors "github.com/Vilsol/lakta/pkg/errors"
 	"github.com/Vilsol/lakta/pkg/lakta"
+	otelmetric "go.opentelemetry.io/otel/metric"
+	"go.opentelemetry.io/otel/propagation"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	oteltrace "go.opentelemetry.io/otel/trace"
 )
@@ -146,6 +148,8 @@ type slotCall struct {
 }
 
 const (
+	callTelemetry       = "telemetry"
+	callTelemetryNamed  = "telemetry_named"
 	callRequestID       = "request_id"
 	callRequestIDAbsent = "request_id_absent"
 	callErrorMapping    = "error_mapping"
@@ -166,7 +170,16 @@ func slotCalls(tb testing.TB, fail error) []slotCall {
 	served := benchRequest(tb, servedRequest(), benchURL)
 	next := stub(fail)
 
+	// No otel module: the global providers, which record nothing.
+	config := NewDefaultConfig()
+	telemetry, err := newTelemetry(
+		&config, lakta.Optional[oteltrace.TracerProvider]{}, lakta.Optional[otelmetric.MeterProvider]{}, lakta.Optional[propagation.TextMapPropagator]{},
+	)
+	testza.AssertNil(tb, err)
+
 	return []slotCall{
+		{name: callTelemetry, rt: telemetry(next), req: served},
+		{name: callTelemetryNamed, rt: telemetry(next), req: benchRequest(tb, WithProcedure(servedRequest(), "GET /things"), benchURL)},
 		{name: callRequestID, rt: forwardRequestID(next), req: served},
 		{name: callRequestIDAbsent, rt: forwardRequestID(next), req: benchRequest(tb, context.Background(), benchURL)},
 		{name: callErrorMapping, rt: mapTransportFailure(next), req: served},

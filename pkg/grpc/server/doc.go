@@ -8,7 +8,7 @@
 // and stream interceptor of one concern (Interceptors). The request context
 // is first joined with the runtime's, then the slots run:
 //
-//	SlotTelemetry      otelgrpc stats handler
+//	SlotTelemetry      one span and one measurement per call (pkg/telemetry)
 //	SlotRequestID      x-request-id metadata: a UUID or ULID is kept, otherwise a ULID is generated
 //	SlotAccessLog      one log line per finished call: procedure, code, duration_ms
 //	SlotErrorBoundary  errgrpc: AppError, status and foreign errors to a gRPC status
@@ -22,8 +22,8 @@
 //
 // Handlers read the request ID with lakta.RequestID; the client gets it back
 // in the response headers, on failed calls too. Calls to the module's own
-// health service (health_check) are left out of the access log and bypass the
-// limits, deadline, auth and authz slots.
+// health service (health_check) are left out of telemetry and the access log
+// and bypass the limits, deadline, auth and authz slots.
 //
 // WithSlot appends to a slot, ReplaceSlot replaces or empties one, and
 // WithRequiredSlots fails startup when a slot does not cover both RPC kinds.

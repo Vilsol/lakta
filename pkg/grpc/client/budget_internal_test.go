@@ -37,6 +37,14 @@ func TestAllocBudget_SuccessfulCall(t *testing.T) {
 	}
 
 	assertAllocBudget(t, slotCalls(t, nil), map[string]float64{
+		// On the no-op providers of a service without the otel module: the span
+		// and the context carrying it, the call and its outcome, the carrier the
+		// trace context would be written through, and the option list of the
+		// measurement.
+		callTelemetry: 9,
+		// On the SDK, for a call that is sampled out: the trace context is still
+		// sent, in a copy of the outgoing metadata.
+		callTelemetrySDK: 14,
 		// The outgoing metadata with the ID in it, and the context that carries it.
 		callRequestID: 6,
 		// Nothing to forward outside a request.

@@ -183,7 +183,7 @@ Each transport seeds some slots. Everything else is empty until an option fills 
 
 | Slot | Fiber | gRPC | Connect |
 |---|---|---|---|
-| `SlotTelemetry` | otelfiber middleware | otelgrpc stats handler | otelconnect interceptor |
+| `SlotTelemetry` | a server span and the `lakta.server.*` metrics per request | the same per call, a stream counted once | the same per call, a stream counted once |
 | `SlotRequestID` | `X-Request-Id` accepted or generated | `x-request-id` metadata accepted or generated | `X-Request-Id` accepted or generated |
 | `SlotAccessLog` | one log line per finished request | one log line per finished call | one log line per finished call |
 | `SlotErrorBoundary` | problem+json error handler | gRPC status with `errdetails` | Connect error with `errdetails` |
@@ -196,6 +196,8 @@ Each transport seeds some slots. Everything else is empty until an option fills 
 | `SlotUser` | | | |
 
 `SlotAuth` and `SlotAuthz` have no built-in; the auth add-ons fill them. `authfiber.New()`, `authgrpc.New()` or `authconnect.New()` in `SlotAuth` verifies the caller's token. The add-on's `WithAuthorizer` fills both slots from one authorizer, such as a rule table, and fails startup while a served procedure has no rule: see [Authorization](/lakta/modules/auth/#authorization).
+
+The telemetry slot emits the same metrics and attributes on all three, so one query covers a service whatever it speaks: [Telemetry](/lakta/reference/telemetry/) lists them. The module's own health endpoint is left out of it, as it is left out of the access log.
 
 Transport-specific details are on the module pages: [HTTP (Fiber)](/lakta/modules/http/#request-pipeline), [gRPC server](/lakta/modules/grpc-server/#interceptor-pipeline), [Connect](/lakta/modules/connect/#interceptors).
 
@@ -236,6 +238,8 @@ The HTTP status and gRPC code of every code are listed under [Codes](/lakta/modu
 
 On gRPC and Connect the boundary renders what is raised inside it, so the telemetry, request ID and access log slots see the rendered error. On fiber the boundary is the app's error handler: it renders an error after it has left the whole pipeline, including a router's own 404.
 
+Either way the boundary tells the telemetry slot what it answered and why (`lakta.ReportOutcome`): the canonical code and the error as the handler returned it. The request's metric and span carry that code on every transport, and the span of an `INTERNAL` answer has the cause the caller was not shown. A span is marked failed only for an answer that is the service's fault; the rule is under [Status](/lakta/reference/telemetry/#status).
+
 ### The failure log line
 
 The boundary logs each failed request once, in the same fields on every transport:
@@ -250,6 +254,8 @@ The boundary logs each failed request once, in the same fields on every transpor
 | `error` | the returned error with everything the response leaves out: an `AppError`'s message, reason, metadata and cause, an oops error's context and stack |
 
 A panic is logged by this line, with its value and stack, and by no other.
+
+The line carries the `trace_id` and `span_id` of the request. It does not mark the request's span as failed, at either level, and it is copied into the span only when the slog module's [`span_events`](/lakta/modules/logging/#logs-and-traces) is on.
 
 ### Mapping foreign errors
 
@@ -310,14 +316,14 @@ As on a server, an entry may instead be a constructor returning the middleware, 
 
 | Slot | Scheduler | Worker pool | Event bus | Temporal activities |
 |---|---|---|---|---|
-| `SlotTelemetry` | a span per run | | | the SDK's tracing interceptor, outside the pipeline |
+| `SlotTelemetry` | a span and `lakta.task.duration` per run | a span and `lakta.task.duration` per task | a span and `lakta.task.duration` per delivery | `lakta.task.duration` per execution; the span is the SDK tracing interceptor's, outside the pipeline |
 | `SlotRequestID` | a new ID per run | the submitter's ID, or a new one | the publisher's ID, or a new one | the ID of the request that started the workflow, or a new one |
 | `SlotAccessLog` | `finished task` per run | | | |
 | `SlotErrorBoundary` | `task failed` or `task panicked` with the cause | the same | the same | an `AppError`'s code decides whether the activity is retried; the SDK logs the failure |
 | `SlotRecovery` | panic to an error | panic to an error | panic to an error | empty: the SDK recovers |
 | `SlotDeadline` | `default_deadline` | `default_deadline` | `default_deadline` | empty: activities have their own timeouts |
 
-A task has no caller to render an error for, so its boundary logs the failure with its cause and hands the error back to the module. The request ID is what ties a task's log lines to the request that caused it: a handler that submits a pool task, publishes an event or starts a workflow passes its ID along, and work nothing started gets a fresh one from `lakta.NewRequestID`.
+A task has no caller to render an error for, so its boundary logs the failure with its cause and hands the error back to the module. Its span is marked failed for any error, and its `lakta.code` is the code that error would be answered with. A pool task or an event delivery gets a span of its own in the trace of the request that started it, which is live while the task runs even though the request's span has ended. The request ID is what ties a task's log lines to the request that caused it: a handler that submits a pool task, publishes an event or starts a workflow passes its ID along, and work nothing started gets a fresh one from `lakta.NewRequestID`.
 
 Two kinds of work are deliberately outside this pipeline. A synchronous event handler runs inside `Publish` and returns its error to the publisher, so the publisher's own pipeline already covers it. Workflow code must be deterministic, so no general middleware can run around it; temporal's native interceptors do that (`temporal.WithWorkerInterceptor`).
 
@@ -357,7 +363,7 @@ An entry is native to the client's library, or a constructor returning one: a `g
 
 | Slot | gRPC client | Connect client | HTTP client |
 |---|---|---|---|
-| `ClientSlotTelemetry` | otelgrpc stats handler | otelconnect interceptor | otelhttp transport |
+| `ClientSlotTelemetry` | a client span and `lakta.client.request.duration` per call, the trace context in the metadata | the same, the trace context in the headers | the same; a call lasts until the response body is closed |
 | `ClientSlotRequestID` | `x-request-id` metadata | `X-Request-Id` | `X-Request-Id` |
 | `ClientSlotErrorMapping` | a failed call becomes an `*apperrors.DownstreamError` | the same | only a call that got no response does; a response is never an error |
 | `ClientSlotResilience` | | | |
@@ -367,6 +373,8 @@ An entry is native to the client's library, or a constructor returning one: a `g
 
 With these defaults a request ID accepted by any server transport follows every call the handler makes, and a call without a deadline of its own is cut off after `max_deadline` (30 seconds unless configured).
 
+Telemetry is the outermost slot on every client, outside resilience: a call that is retried is one span and one measurement, and its code is the error the caller finally got. The metric is the same on all three and is described in [Telemetry](/lakta/reference/telemetry/).
+
 Details per module: [gRPC client](/lakta/modules/grpc-client/#client-pipeline), [Connect client](/lakta/modules/connect/#client-pipeline), [HTTP client](/lakta/modules/http-client/#pipeline).
 
 ## What the defaults cost
@@ -375,18 +383,19 @@ Every default runs on every request, so each is measured. Allocations per reques
 
 | One request or call | Library alone | lakta defaults | Defaults without the telemetry slot |
 |---|---|---|---|
-| fiber, `GET` with a route parameter | 2 allocations, 0.25 µs | 87, 8.2 µs | 24, 2.0 µs |
-| Connect, unary | 28, 1.8 µs | 61, 5.1 µs | 43, 4.0 µs |
-| gRPC, unary, client and server together | 150, 17 µs | 225, 28 µs | 187, 26 µs |
-| gRPC client, unary, with its server | 151, 17 µs | 213, 24 µs | 178, 24 µs |
-| Connect client, unary, with its server | 68, 4.5 µs | 103, 7.4 µs | 84, 5.8 µs |
-| HTTP client, one round trip over a stub | 1, 0.03 µs | 37, 2.6 µs | 12, 0.6 µs |
-| A background task through the default task slots | 0, 3 ns | 3 inside a request, 14 outside one | no telemetry slot by default |
+| fiber, `GET` with a route parameter | 2 allocations, 0.2 µs | 33, 3.1 µs | 24, 2.0 µs |
+| Connect, unary | 28, 1.8 µs | 49, 5.0 µs | 43, 4.0 µs |
+| gRPC, unary, client and server together | 150, 17 µs | 195, 25 µs | 187, 25 µs |
+| gRPC client, unary, with its server | 151, 17 µs | 186, 21 µs | 178, 20 µs |
+| Connect client, unary, with its server | 68, 4.3 µs | 90, 6.0 µs | 84, 5.5 µs |
+| HTTP client, one round trip over a stub | 1, 0.03 µs | 22, 1.1 µs | 12, 0.6 µs |
+| A worker-pool task submitted from a request | 0, 0.2 µs | 10, 0.8 µs | 6, 0.5 µs |
+| A scheduled job run | 0 | 18, 1.5 µs | 15, 1.2 µs |
 
 What stands out:
 
-- **Telemetry is the largest default on every transport**, and it costs that much before anything is exported: on fiber it is 63 of the 87 allocations. The cost is in the instrumentation libraries. A service that exports no traces or metrics can empty the slot with `ReplaceSlot(SlotTelemetry)`.
-- **The request ID is the next**, at 13 to 15 allocations: generating or checking the ID, the response header, and giving the request's logger the `request_id` attribute.
+- **Telemetry costs 6 to 10 allocations per request or call**, the same code on every transport: starting and ending a span, plus the call's own bookkeeping. The labels of a measurement are built once per procedure and code and reused, and a span's attributes are set only when the span records. With a real SDK that samples the request out it costs one allocation more; a sampled request about ten more. The instrumentation libraries lakta used before cost 20 to 60 allocations before anything was exported.
+- **The request ID costs more than telemetry**, at 13 to 15 allocations: generating or checking the ID, the response header, and giving the request's logger the `request_id` attribute.
 - **Access log, error boundary, recovery, deadline and validation cost almost nothing on a request that succeeds.** The access log formats one line; with the log level above `info` it builds nothing.
 - **A failed request costs more than a successful one**, since it is rendered and logged with its cause: about 10 more allocations on fiber and gRPC, 30 on Connect.
 - **On fiber, naming a request by its route pattern scans the routes in order**, like fiber's own router: about 0.5 µs for an early route and 1.3 µs for the fiftieth.

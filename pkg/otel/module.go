@@ -15,6 +15,7 @@ import (
 	nooplog "go.opentelemetry.io/otel/log/noop"
 	otelmetric "go.opentelemetry.io/otel/metric"
 	noopmetric "go.opentelemetry.io/otel/metric/noop"
+	"go.opentelemetry.io/otel/propagation"
 	oteltrace "go.opentelemetry.io/otel/trace"
 	nooptrace "go.opentelemetry.io/otel/trace/noop"
 )
@@ -45,20 +46,31 @@ func (m *Module) Config() Config {
 // provider, and the registry exists so a management server can mount /metrics
 // regardless of how (or whether) the SDK came up.
 //
+// What is provided is what the modules report to: they take their providers
+// and the propagator from DI before the process-wide ones, so DI must hold
+// the real ones in every configuration, a custom setup function included.
+//
 //nolint:ireturn // the OTel provider interfaces are the types dependents ask for
 func (m *Module) Init(ctx context.Context) (
-	oteltrace.TracerProvider, otelmetric.MeterProvider, otellog.LoggerProvider, *prometheus.Registry, error,
+	oteltrace.TracerProvider, otelmetric.MeterProvider, otellog.LoggerProvider, propagation.TextMapPropagator, *prometheus.Registry, error,
 ) {
 	if err := m.claimGlobals(ctx); err != nil {
-		return nil, nil, nil, nil, err
+		return nil, nil, nil, nil, nil, err
 	}
 
 	if err := m.setup(ctx); err != nil {
-		return nil, nil, nil, nil, err
+		return nil, nil, nil, nil, nil, err
 	}
 
 	if m.providers.registry == nil {
 		m.providers.registry = prometheus.NewRegistry()
+	}
+
+	m.warnDefaultServiceName(ctx)
+
+	// A setup function can only install what it built process-wide.
+	if m.providers.fromGlobals {
+		return otel.GetTracerProvider(), otel.GetMeterProvider(), global.GetLoggerProvider(), otel.GetTextMapPropagator(), m.providers.registry, nil
 	}
 
 	var (
@@ -77,7 +89,21 @@ func (m *Module) Init(ctx context.Context) (
 		loggerProvider = m.providers.loggerProvider
 	}
 
-	return tracerProvider, meterProvider, loggerProvider, m.providers.registry, nil
+	return tracerProvider, meterProvider, loggerProvider, m.config.propagator(), m.providers.registry, nil
+}
+
+// warnDefaultServiceName says once that the service has no name of its own.
+// Every backend groups telemetry by service name, so a fleet left at the
+// default shows up as one service.
+func (m *Module) warnDefaultServiceName(ctx context.Context) {
+	if !m.providers.exports || m.config.ServiceName != defaultServiceName {
+		return
+	}
+
+	slox.Warn(ctx, "telemetry is exported under the default service name, which every service left at the default shares: set service_name",
+		slog.String("service_name", defaultServiceName),
+		slog.String("config", m.ConfigPath()+".service_name"),
+	)
 }
 
 // globalClaim is registered in DI by the instance that owns the process-wide
@@ -124,7 +150,7 @@ func (m *Module) setup(ctx context.Context) error {
 		if err != nil {
 			return m.handleSetupError(ctx, err)
 		}
-		m.providers.shutdown = shutdown
+		m.providers = otelProviders{shutdown: shutdown, fromGlobals: true, exports: true}
 
 		return nil
 	}
@@ -150,8 +176,8 @@ func (m *Module) handleSetupError(ctx context.Context, err error) error {
 
 	m.providers = otelProviders{shutdown: func(context.Context) error { return nil }}
 
-	// Reset the OTel globals to noop too — instrumentation (otelfiber/otelgrpc)
-	// reads the globals, not DI, and setupOTelSDK may have set them before failing.
+	// Reset the OTel globals to noop too: instrumentation an application adds
+	// itself reads them, and the setup may have set them before failing.
 	if m.config.Global {
 		otel.SetTracerProvider(nooptrace.NewTracerProvider())
 		otel.SetMeterProvider(noopmetric.NewMeterProvider())

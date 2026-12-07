@@ -49,8 +49,9 @@ var ErrBusClosed = errors.New("event bus is closed")
 
 // NewBus creates a new event bus. A bufferSize of 0 or less uses the default
 // async queue capacity. Its async deliveries run through
-// [lakta.DefaultTaskRunner]; the bus of a [Module] runs them through the
-// module's pipeline instead.
+// [lakta.DefaultTaskRunner], which has no telemetry: only the bus of a
+// [Module], which runs them through the module's pipeline, is measured and
+// traced.
 func NewBus(bufferSize int) *Bus {
 	return newBus(bufferSize, lakta.DefaultTaskRunner(), "")
 }

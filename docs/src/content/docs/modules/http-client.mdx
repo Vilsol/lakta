@@ -6,7 +6,7 @@ description: A plain *http.Client for third-party HTTP APIs, with telemetry, req
 import ModuleConfig from '../../../components/ModuleConfig.astro';
 import ModuleCodeOnly from '../../../components/ModuleCodeOnly.astro';
 
-`pkg/http/client` (`httpclient`) provides a `*http.Client` for calls to plain HTTP APIs: a payment provider, a geocoder, an internal REST service. Every request made through it gets a client span and metrics, the current request ID, and a deadline, and the same [slot pipeline](/lakta/core-concepts/pipeline/) as the gRPC and Connect clients takes retries, credentials and anything else.
+`pkg/http/client` (`httpclient`) provides a `*http.Client` for calls to plain HTTP APIs: a payment provider, a geocoder, an internal REST service. Every request made through it gets a client span and a duration metric, the current request ID, and a deadline, and the same [slot pipeline](/lakta/core-concepts/pipeline/) as the gRPC and Connect clients takes retries, credentials and anything else.
 
 The module registers the standard library's `*http.Client`, not a type of its own, so it can be handed to any SDK that accepts one.
 
@@ -161,13 +161,45 @@ func getInvoice(ctx context.Context, client *http.Client, id string) (*Invoice, 
 
 An error while reading the response body, which `max_deadline` also bounds, does not pass through the slots: it is the context's error, answered as `DEADLINE_EXCEEDED` or `CANCELED`.
 
+## Telemetry
+
+The telemetry slot emits what every lakta client emits, described in the [telemetry reference](/lakta/reference/telemetry/): `lakta.client.request.duration` with `lakta.transport` = `http` and `lakta.instance` = the client's name, and a client span per call.
+
+### Naming a call
+
+A plain HTTP call has no route pattern, and a path such as `/invoices/8271` would make a series per invoice. By default a call is therefore measured under its method alone: `lakta.procedure` and the span name are `GET`. `httpclient.WithProcedure` gives the calls made with a context a name of your own, which is used for both:
+
+```go compile=decl imports="context,net/http,github.com/Vilsol/lakta/pkg/http/client"
+func invoice(ctx context.Context, client *http.Client, id string) (*http.Response, error) {
+    ctx = httpclient.WithProcedure(ctx, "GET /invoices/:id")
+
+    req, err := http.NewRequestWithContext(ctx, http.MethodGet, "/invoices/"+id, nil)
+    if err != nil {
+        return nil, err
+    }
+
+    return client.Do(req)
+}
+```
+
+The name must come from a bounded set: a pattern written in the code, never the path. A method that is not one of the standard nine is measured as `_OTHER`.
+
+### What a call records
+
+- **Duration:** from the request until the response body is closed, so it covers reading the response. A call that got no response, or a response without a body, ends at once. A body that is never closed is never measured, as it also keeps its connection.
+- **Code:** `lakta.code` is the status of the response: `OK` below 400, otherwise the code the status stands for (`NOT_FOUND` for a 404, `UNAVAILABLE` for a 503, `INVALID_ARGUMENT` for a 4xx and `INTERNAL` for a 5xx without a code of its own). Without a response it is the code from the [table above](#errors): `UNAVAILABLE`, `DEADLINE_EXCEEDED` or `CANCELED`. The span is marked failed for anything but `OK`.
+- **Span attributes:** `http.request.method`, `server.address`, `server.port`, `url.full` and, once there is a response, `http.response.status_code`. `url.full` is recorded without its query string and without a user and password, either of which may hold a secret.
+- **Trace context** is written to the headers of the request that is sent, a copy of the caller's, with the propagator of the [otel module](/lakta/modules/otel/). The tracer and meter providers come from that module too, and from the process-wide ones when it is absent.
+
+`ReplaceSlot(lakta.ClientSlotTelemetry)` turns the instrumentation off, and with a `Middleware` puts another in its place, for example `otelhttp.NewTransport`.
+
 ## Pipeline
 
 The client runs the client slots (`lakta.ClientSlot`) outer to inner around the transport. The order is fixed and does not depend on the order options are written in.
 
 | Slot | Default | What belongs there |
 |---|---|---|
-| `lakta.ClientSlotTelemetry` | `otelhttp` transport: a client span and the HTTP client metrics per call, trace context in the request headers. Uses the providers of the [otel module](/lakta/modules/otel/) when it is present, the global ones otherwise | Tracing and metrics |
+| `lakta.ClientSlotTelemetry` | A client span and `lakta.client.request.duration` per call, trace context in the request headers (see [Telemetry](#telemetry)) | Tracing and metrics |
 | `lakta.ClientSlotRequestID` | Sets `X-Request-Id` to `lakta.RequestID(ctx)` when the context has one and the request does not set the header itself | Forwarding the request identifier |
 | `lakta.ClientSlotErrorMapping` | A call that got no response becomes an `*apperrors.DownstreamError`; a response is never an error | Turning the upstream's failure into the error the caller sees |
 | `lakta.ClientSlotResilience` | empty | Retries, circuit breakers, hedging |
@@ -175,7 +207,7 @@ The client runs the client slots (`lakta.ClientSlot`) outer to inner around the 
 | `lakta.ClientSlotAuth` | empty | Credentials for one attempt |
 | `lakta.ClientSlotUser` | empty | Anything application-specific; the innermost position |
 
-Resilience is outside the deadline and auth slots, so every retry attempt gets a deadline of its own and fresh credentials. Telemetry is outside resilience, so one call is one span however many attempts it takes.
+Resilience is outside the deadline and auth slots, so every retry attempt gets a deadline of its own and fresh credentials. Telemetry is outside resilience, so one call is one span and one measurement however many attempts it takes.
 
 A slot entry is an `httpclient.Middleware`, the usual `func(http.RoundTripper) http.RoundTripper`. Any function of that shape is accepted, so a transport from another library fits without an adapter. The three options are the same as on every other pipeline:
 

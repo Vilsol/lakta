@@ -52,6 +52,9 @@ const (
 	statusInternalServerError = 500
 	statusServiceUnavailable  = 503
 	statusTooManyRequests     = 429
+	statusMethodNotAllowed    = 405
+	statusRequestTimeout      = 408
+	statusBadGateway          = 502
 	statusNotImplemented      = 501
 	statusGatewayTimeout      = 504
 )
@@ -139,6 +142,52 @@ func CodeFromGRPC(code codes.Code) Code {
 	default:
 		return CodeInternal
 	}
+}
+
+// CodeFromHTTP returns the canonical code for an HTTP status, as a client
+// classifies a response or a server names a status it did not produce from an
+// AppError. A status below 400 is ""; one without a code of its own falls
+// back by class.
+func CodeFromHTTP(status int) Code {
+	switch status {
+	case statusUnauthorized:
+		return CodeUnauthenticated
+	case statusForbidden:
+		return CodePermissionDenied
+	case statusNotFound:
+		return CodeNotFound
+	case statusMethodNotAllowed:
+		return CodeFailedPrecondition
+	case statusConflict:
+		return CodeAborted
+	case statusTooManyRequests:
+		return CodeResourceExhausted
+	case statusClientClosedRequest:
+		return CodeCanceled
+	case statusNotImplemented:
+		return CodeUnimplemented
+	case statusBadGateway, statusServiceUnavailable:
+		return CodeUnavailable
+	case statusRequestTimeout, statusGatewayTimeout:
+		return CodeDeadlineExceeded
+	}
+
+	switch {
+	case status < statusBadRequest:
+		return ""
+	case status < statusInternalServerError:
+		return CodeInvalidArgument
+	default:
+		return CodeInternal
+	}
+}
+
+// ServerFault reports whether the code blames the service and not its
+// caller: the ones answered with an HTTP status of 500 or above. Telemetry
+// marks a request failed for these and not for a caller's mistake.
+func (c Code) ServerFault() bool {
+	status, _ := statusFor(c)
+	return c != "" && status >= statusInternalServerError
 }
 
 // CodeFromWire reads a callee's answer from its gRPC status code and the

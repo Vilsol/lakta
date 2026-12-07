@@ -1133,11 +1133,12 @@ grpcclient.NewModule(
 )
 ```
 
-`grpcclient.WithClient` is unchanged. Four things act differently without a code change:
+`grpcclient.WithClient` is unchanged. Five things act differently without a code change:
 
 - Unary calls are capped by `max_deadline`, 30s by default. Set `max_deadline: 0` for no cap.
 - The request ID of the request being served is sent as `x-request-id` metadata.
-- `Config.DialOptions()` no longer includes the otelgrpc stats handler; the module installs it from the telemetry slot. Code that built its own connection from `DialOptions()` has to add `grpc.WithStatsHandler(otelgrpc.NewClientHandler())` itself.
+- `Config.DialOptions()` no longer includes telemetry. v0.5.1 put the otelgrpc stats handler there; v0.6 traces and measures calls from the module's telemetry slot, with lakta's own interceptors. A connection built by hand from `DialOptions()` has no telemetry unless the code adds some, such as `grpc.WithStatsHandler(otelgrpc.NewClientHandler())`.
+- A call is one span and one measurement however often it is retried, where v0.5.1 recorded each attempt. The metric and its labels are new: see [Telemetry](#telemetry).
 - A failed call returns an `*apperrors.DownstreamError` that wraps the gRPC status, instead of the status itself.
 
 The last one changes what a handler answers when it returns the client's error. In v0.5.1 a gRPC handler that returned it passed the callee's code, message and details to its own caller. Now the error is this service's failure, not its answer: `UNAVAILABLE` when the callee's failure was transient, `INTERNAL` otherwise, from a handler of any transport.
@@ -1206,7 +1207,7 @@ connectclient.NewModule(
 )
 ```
 
-Its fixed interceptor is split into replaceable client slots, with the same behaviour by default. A failed otelconnect setup now fails startup instead of leaving the client without telemetry.
+Its fixed interceptor is split into replaceable client slots. Tracing and metrics are lakta's own in place of otelconnect, with new metric names and labels (see [Telemetry](#telemetry)), and a telemetry setup that fails now fails startup instead of leaving the client without telemetry.
 
 A failed call returns the same `*apperrors.DownstreamError` as the gRPC client. Returned from a handler it is `UNAVAILABLE` or `INTERNAL` as before. `connectclient.DownstreamCode` is gone: `apperrors.DownstreamCode` replaces it and returns an `apperrors.Code`, with `""` in place of `connect.CodeUnknown` for an error that is not a downstream failure.
 
@@ -1331,7 +1332,8 @@ lakta.NewRuntime(
 - A workflow names a method of a registered struct through a nil pointer of its type: `var a *Activities` and then `workflow.ExecuteActivity(ctx, a.UpdateOrderStatus, orderID)`.
 - With `enabled: false` the module now still registers its lazy `client.Client`, so services that only start workflows keep their dependency.
 - `task_queue` is required only while the worker is enabled.
-- The module's metrics gain a `lakta.instance` attribute.
+- The module's metrics gain a `lakta.instance` attribute, and so do the spans of the SDK's tracing interceptor.
+- Activity executions are measured as `lakta.task.duration`, like every other background task: see [Telemetry](#telemetry).
 - Tracing is installed once. v0.5.1 installed it on the client and on the worker, and the SDK then ran it twice for every activity and workflow, so the duplicate spans disappear.
 - An activity's `AppError` now decides whether it is retried. With `NOT_FOUND`, `INVALID_ARGUMENT`, `VALIDATION`, `ALREADY_EXISTS`, `PERMISSION_DENIED`, `UNAUTHENTICATED`, `FAILED_PRECONDITION` or `UNIMPLEMENTED` the activity fails without another attempt; in v0.5.1 every error was retried until the retry policy gave up. The failure's type is the code (`NOT_FOUND`) instead of `AppError`, which matters to a `NonRetryableErrorTypes` list. Any other error is retried as before, and an error built with `temporal.NewApplicationError` is left alone. To get the old behaviour back, empty the slot: `temporal.ReplaceSlot(lakta.SlotErrorBoundary)`. See [Errors and retries](/lakta/modules/temporal/#errors-and-retries).
 
@@ -1403,7 +1405,7 @@ Nothing in this section is caught by the compiler.
 | `lakta.Provide(ctx, provider)` left in a module | registered the provider | panics during `Init`: `constructor must be a function` |
 | A type declared in `Provides()` and registered after `Init` | dependents found it once it was there | dependents fail: `declares it but did not provide it during Init` |
 | A scheduler job in configuration without a `WithJob` handler | skipped | startup error |
-| A failed otelconnect setup on the Connect client | client without telemetry | startup error |
+| A failed telemetry setup on the Connect client | client without telemetry | startup error |
 
 Two cases went the other way. A disabled actuator (the default) no longer ends the service: in v0.5.1 its `Start` returned immediately, which the runtime treats as a reason to shut down. A config section no module reads is only a warning.
 
@@ -1419,7 +1421,9 @@ Two cases went the other way. A disabled actuator (the default) no longer ends t
 | gRPC client | unary calls are cut off after `max_deadline`, 30s | `max_deadline: 0` |
 | gRPC client | the request ID is forwarded as `x-request-id` | `grpcclient.ReplaceSlot(lakta.ClientSlotRequestID)` |
 | scheduler | one `info` log line per job run | `scheduler.ReplaceSlot(lakta.SlotAccessLog)` |
-| every server | the module's own health endpoint (`health_path`, `health_check`) bypasses limits, deadline, auth and authz and is left out of the access log | |
+| worker pool, event bus | a span and a `lakta.task.duration` measurement per task and per asynchronous delivery | `ReplaceSlot(lakta.SlotTelemetry)` on the module |
+| Temporal | a `lakta.task.duration` measurement per activity execution | `temporal.ReplaceSlot(lakta.SlotTelemetry)` |
+| every server | the module's own health endpoint (`health_path`, `health_check`) bypasses limits, deadline, auth and authz and is left out of the access log, the metrics and the traces | |
 
 ```go compile imports="github.com/Vilsol/lakta/pkg/grpc/client,github.com/Vilsol/lakta/pkg/grpc/server,github.com/Vilsol/lakta/pkg/http/fiber,github.com/Vilsol/lakta/pkg/lakta"
 fiberserver.NewModule(
@@ -1508,12 +1512,114 @@ Update log queries and alerts that match on these.
 | runtime, bad config | `failed loading config for module` | `invalid config for module`; `Run` returns `invalid configuration: ...` |
 | fiber and gRPC, every line logged with the request context | | gains `request_id` |
 
-### Names in health checks and metrics
+### Telemetry
+
+Dashboards, alerts and trace queries built on v0.5.1 need to move: the instrumentation libraries (otelfiber, otelgrpc, otelconnect) are gone from every telemetry slot, and lakta's own instrumentation emits one set of metrics and attributes for all transports instead. [Telemetry](/lakta/reference/telemetry/) has the contract and ready-made queries.
+
+**Metrics.** The names are as Prometheus exposes them.
+
+| Module | v0.5.1 | v0.6 |
+|---|---|---|
+| fiber server | `http_server_request_duration_seconds` (with buckets `0, 5, 10, …` that made every quantile under five seconds meaningless), `http_server_active_requests`, `http_server_request_body_size_bytes`, `http_server_response_body_size_bytes` | `lakta_server_request_duration_seconds`, `lakta_server_active_requests`; body sizes are not recorded |
+| gRPC server | `rpc_server_call_duration_seconds` | `lakta_server_request_duration_seconds`, `lakta_server_active_requests` |
+| Connect server | `rpc_server_duration_milliseconds`, `rpc_server_request_size_bytes`, `rpc_server_response_size_bytes`, `rpc_server_requests_per_rpc`, `rpc_server_responses_per_rpc` | `lakta_server_request_duration_seconds` (seconds, not milliseconds), `lakta_server_active_requests`; sizes and message counts are not recorded |
+| gRPC client | `rpc_client_call_duration_seconds`, one sample per attempt | `lakta_client_request_duration_seconds`, one sample per call, retries inside it. `rpc_client_call_duration_seconds` is still exported by a service with the Temporal module, and now holds only the Temporal SDK's calls to the Temporal server |
+| Connect client | `rpc_client_duration_milliseconds`, `rpc_client_request_size_bytes`, `rpc_client_response_size_bytes`, `rpc_client_requests_per_rpc`, `rpc_client_responses_per_rpc` | `lakta_client_request_duration_seconds` |
+| scheduler, worker pool, event bus, Temporal activities | none | `lakta_task_duration_seconds` |
+
+**Labels.**
+
+| v0.5.1 | On | v0.6 |
+|---|---|---|
+| `http_request_method` and `http_route` | fiber | `lakta_procedure` (`GET /orders/:id`) |
+| `rpc_method` (`pkg.Service/Method`) | gRPC | `lakta_procedure` (`/pkg.Service/Method`, with the leading slash, as in the access log) |
+| `rpc_service` and `rpc_method` (`Method`) | Connect | `lakta_procedure` (`/pkg.Service/Method`) |
+| `http_response_status_code` (`404`), `error_type` | fiber | `lakta_code` (`NOT_FOUND`) |
+| `rpc_response_status_code` (`NOT_FOUND`) | gRPC | `lakta_code` |
+| `rpc_connect_rpc_error_code` (`not_found`, on errors only) or `rpc_grpc_status_code` (`5`), by the protocol the caller spoke | Connect | `lakta_code`, also `OK` on a success |
+| `rpc_system_name`, `rpc_system` | gRPC, Connect | `lakta_transport` (`fiber`, `grpc`, `connect`, `http`) |
+| `server_address` (the request's `Host` header), `url_scheme`, `network_protocol_name`, `network_protocol_version` | fiber | removed |
+| `net_peer_name`, `net_peer_port` (the caller's address and port, a new series per connection) | Connect server | removed |
+| `server_address`, `server_port` (the address the target resolved to, a new series per pod of the callee) | gRPC client | removed; `lakta_instance` names the client |
+| `net_peer_name`, `net_peer_port` | Connect client | removed; `lakta_instance` names the client |
+| | every server, client and task | `lakta_instance`, the module's instance name |
+
+A query that selected failures by status has to choose what it means now. `lakta_code!="OK"` is every answer that was not a success, a caller's `NOT_FOUND` included; `lakta_code=~"INTERNAL|UNAVAILABLE|DEADLINE_EXCEEDED|UNIMPLEMENTED"` is the service's own faults, which is what the old `5..` and `error_type` selectors meant.
+
+**What is measured.**
+
+| What | v0.5.1 | v0.6 |
+|---|---|---|
+| fiber: a request turned away before its handler (401, 429) or matching no route | counted under route `/`, span `GET /` | counted under the route it was heading for; `GET (unmatched)` when there is none |
+| the module's own health endpoint (fiber `health_path`, gRPC `health_check`) | measured and traced | neither |
+| a gRPC client call that is retried | a span and a sample per attempt | one span, one sample |
+| `OTEL_SEMCONV_STABILITY_OPT_IN` | switched the gRPC metric and attribute names | no effect |
+
+**Spans.** Span names are unchanged on fiber, gRPC and Connect, apart from the two fiber cases above. The scheduler's span is named `job <name>` instead of `scheduler.job`, and its `job.name` attribute is `lakta.procedure`. Pool tasks and asynchronous event deliveries get a span of their own.
+
+| Span attributes | v0.5.1 | v0.6 |
+|---|---|---|
+| every server, client and task span | | `lakta.transport` or `lakta.task.kind`, `lakta.procedure`, `lakta.code`, `lakta.instance`; `lakta.request_id` on server and task spans |
+| fiber | `url.query`, `url.full`, `user_agent.original`, `server.address`, `client.address`, `network.*`, `enduser.id`, the body sizes, `error.type` | removed; `http.request.method`, `http.route`, `url.path`, `url.scheme` and `http.response.status_code` stay |
+| gRPC | `rpc.system.name`, `rpc.method` (`pkg.Service/Method`), `rpc.response.status_code` (`NOT_FOUND`), `server.address` and `server.port` of the resolved peer | `rpc.system`, `rpc.service` and `rpc.method` (`Method`), `rpc.grpc.status_code` (the number); on the client `server.address` and `server.port` of the configured target |
+| Connect | `rpc.system` `grpc` for callers speaking gRPC, `rpc.grpc.status_code` for them, `net.peer.name`, `net.peer.port`, a `message` event per message | `rpc.system` is always `connect_rpc`; `rpc.connect_rpc.error_code` on a failed call; the rest removed |
+
+**Span status.**
+
+| What | v0.5.1 | v0.6 |
+|---|---|---|
+| a log line at `ERROR` under a span | marked the span failed, with the log message as the description, even when the request then succeeded | no effect on the span |
+| fiber: a handler error answered with a 4xx | an `exception` event on the span | none; the status is unset as before |
+| a server span answered `INTERNAL`, `UNAVAILABLE`, `DEADLINE_EXCEEDED` or `UNIMPLEMENTED` | failed; the description and the recorded error differed per transport | failed, with the code as the description and the handler's error as an `exception` event, on every transport |
+| a failed pool task or event handler | marked the submitting request's span failed, when that span was still open | marks its own span |
+
+**Logs and traces.** These are changes of the slog module.
+
+| What | v0.5.1 | v0.6 |
+|---|---|---|
+| a line logged under a recording span | copied into the span as a `log_record` event | copied only with `span_events: true` |
+| `trace_id` and `span_id` on a line | only while the span was recording: missing under an unsampled span and after the span ended | under any valid span context |
+| baggage members of the context | added to each line as attributes | not added |
+
+To keep the events:
+
+```yaml
+modules:
+  logging:
+    slog:
+      default:
+        span_events: true
+```
+
+**Where telemetry goes.**
+
+| What | v0.5.1 | v0.6 |
+|---|---|---|
+| the provider the fiber, gRPC and Connect modules reported to | the process-wide one only | the one in DI (the otel module's), the process-wide one without it |
+| an otel instance with `global: false` | the servers and the gRPC and Connect clients went silent | they report through that instance |
+| `otel.WithSetupFn` | DI held no-op providers, so cache, resilience, the scheduler and Temporal went silent | DI holds what the function installed process-wide |
+| cache metrics without a `metric.MeterProvider` in DI | not recorded | recorded on the process-wide provider |
+| the propagator | the process-wide one | `propagation.TextMapPropagator` from DI, which the otel module now provides |
+| `/metrics` on the management server | Prometheus text format | also OpenMetrics, with exemplars, for a scraper that asks for it |
+| `db_client_operation_duration_seconds`, `db_client_query_duration_seconds` | buckets `0, 5, 10, …` | boundaries in seconds, from `0.001` to `10` |
+| pgx spans and metrics | no `lakta.instance`; the span of a statement was named after its whole SQL text | `lakta.instance` on all of them; the span is named `query <name>` |
+| a service exporting under the default `service_name` | silent | one warning at startup |
+
+A library can be put back in a slot, next to lakta's instrumentation with `WithSlot` or in its place with `ReplaceSlot`:
+
+```go compile=skip
+grpcserver.NewModule(
+    grpcserver.ReplaceSlot(grpcserver.SlotTelemetry, otelgrpc.NewServerHandler()),
+)
+```
+
+### Names in health checks
 
 | What | v0.5.1 | v0.6 |
 |---|---|---|
 | pgx health check | `postgres` | `postgres-<instance>`, so `postgres-default` |
-| cache, resilience-policy and Temporal metrics, scheduler spans | | gain a `lakta.instance` attribute with the module's instance name |
+
+Cache, resilience-policy and Temporal metrics gain a `lakta.instance` attribute with the module's instance name. Their names are unchanged and listed under [Other instruments](/lakta/reference/telemetry/#other-instruments).
 
 ### Other changes
 

@@ -8,7 +8,6 @@ import (
 	errfiber "github.com/Vilsol/lakta/pkg/errors/fiber"
 	"github.com/Vilsol/lakta/pkg/lakta"
 	valfiber "github.com/Vilsol/lakta/pkg/validation/fiber"
-	otelfiber "github.com/gofiber/contrib/v3/otel"
 	"github.com/gofiber/fiber/v3"
 	"github.com/samber/oops"
 )
@@ -20,7 +19,9 @@ type Slot = lakta.Slot
 
 // Pipeline slots, outer to inner, and what each holds by default.
 const (
-	// SlotTelemetry holds otelfiber's tracing and metrics middleware.
+	// SlotTelemetry measures and traces each request with lakta's own
+	// instrumentation (pkg/telemetry), except requests to the module's own
+	// health route.
 	SlotTelemetry = lakta.SlotTelemetry
 	// SlotRequestID takes the request ID from the X-Request-Id header when it is
 	// a UUID or ULID and generates a ULID otherwise, records it with
@@ -147,7 +148,7 @@ func yields[T any](v any) bool {
 func defaultSlots() lakta.Slots {
 	var slots lakta.Slots
 
-	slots.SetDefault(SlotTelemetry, lakta.NewConstructor(newTelemetry))
+	slots.SetDefault(SlotTelemetry, lakta.NewConstructor(newTelemetry, reflect.TypeFor[*Config]()))
 	slots.SetDefault(SlotRequestID, lakta.NewConstructor(newRequestID))
 	slots.SetDefault(SlotAccessLog, lakta.NewConstructor(newAccessLog))
 	slots.SetDefault(SlotErrorBoundary, lakta.NewConstructor(defaultErrorHandler))
@@ -157,8 +158,6 @@ func defaultSlots() lakta.Slots {
 
 	return slots
 }
-
-func newTelemetry() fiber.Handler { return otelfiber.Middleware() }
 
 // newRecovery is not fiber's recover middleware, which returns the panic value
 // itself when it is an error: a panic with an AppError would then be answered

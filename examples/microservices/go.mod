@@ -11,6 +11,7 @@ require (
 	github.com/Vilsol/lakta/pkg/grpc v0.0.0-00010101000000-000000000000
 	github.com/Vilsol/lakta/pkg/health v0.5.1
 	github.com/Vilsol/lakta/pkg/http/fiber v0.0.0-00010101000000-000000000000
+	github.com/Vilsol/lakta/pkg/http/management v0.0.0-00010101000000-000000000000
 	github.com/Vilsol/lakta/pkg/logging/slog v0.0.0-00010101000000-000000000000
 	github.com/Vilsol/lakta/pkg/logging/tint v0.0.0-00010101000000-000000000000
 	github.com/Vilsol/lakta/pkg/otel v0.0.0-00010101000000-000000000000
@@ -35,6 +36,7 @@ require (
 	cel.dev/expr v0.25.2 // indirect
 	github.com/Vilsol/lakta/pkg/errors/fiber v0.5.1 // indirect
 	github.com/Vilsol/lakta/pkg/errors/grpc v0.5.1 // indirect
+	github.com/Vilsol/lakta/pkg/telemetry v0.5.1 // indirect
 	github.com/Vilsol/lakta/pkg/validation/fiber v0.5.1 // indirect
 	github.com/Vilsol/lakta/pkg/validation/grpc v0.5.1 // indirect
 	github.com/andybalholm/brotli v1.2.2 // indirect
@@ -55,7 +57,6 @@ require (
 	github.com/go-playground/universal-translator v0.18.1 // indirect
 	github.com/go-playground/validator/v10 v10.30.3 // indirect
 	github.com/go-viper/mapstructure/v2 v2.5.0 // indirect
-	github.com/gofiber/contrib/v3/otel v1.2.2 // indirect
 	github.com/gofiber/schema v1.8.2 // indirect
 	github.com/gofiber/utils/v2 v2.2.0 // indirect
 	github.com/gogo/protobuf v1.3.2 // indirect
@@ -103,7 +104,6 @@ require (
 	github.com/prometheus/otlptranslator v1.0.0 // indirect
 	github.com/prometheus/procfs v0.21.1 // indirect
 	github.com/pterm/pterm v0.12.83 // indirect
-	github.com/remychantenay/slog-otel v1.3.5 // indirect
 	github.com/robfig/cron v1.2.0 // indirect
 	github.com/samber/lo v1.53.0 // indirect
 	github.com/sergi/go-diff v1.4.0 // indirect
@@ -117,7 +117,6 @@ require (
 	github.com/valyala/fasthttp v1.72.0 // indirect
 	github.com/xo/terminfo v0.0.0-20220910002029-abceb7e1c41e // indirect
 	go.opentelemetry.io/auto/sdk v1.2.1 // indirect
-	go.opentelemetry.io/contrib v1.44.0 // indirect
 	go.opentelemetry.io/contrib/bridges/otelslog v0.20.0 // indirect
 	go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc v0.69.0 // indirect
 	go.opentelemetry.io/contrib/instrumentation/runtime v0.69.0 // indirect
@@ -161,9 +160,12 @@ replace (
 	github.com/Vilsol/lakta/pkg/grpc => ../../pkg/grpc
 	github.com/Vilsol/lakta/pkg/health => ../../pkg/health
 	github.com/Vilsol/lakta/pkg/http/fiber => ../../pkg/http/fiber
+	github.com/Vilsol/lakta/pkg/http/management => ../../pkg/http/management
 	github.com/Vilsol/lakta/pkg/logging/slog => ../../pkg/logging/slog
 	github.com/Vilsol/lakta/pkg/logging/tint => ../../pkg/logging/tint
 	github.com/Vilsol/lakta/pkg/otel => ../../pkg/otel
 	github.com/Vilsol/lakta/pkg/testkit => ../../pkg/testkit
 	github.com/Vilsol/lakta/pkg/workflows/temporal => ../../pkg/workflows/temporal
 )
+
+replace github.com/Vilsol/lakta/pkg/telemetry => ../../pkg/telemetry

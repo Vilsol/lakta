@@ -6,7 +6,6 @@ import (
 
 	"buf.build/go/protovalidate"
 	"connectrpc.com/connect"
-	"connectrpc.com/otelconnect"
 	apperrors "github.com/Vilsol/lakta/pkg/errors"
 	"github.com/Vilsol/lakta/pkg/lakta"
 	"github.com/samber/oops"
@@ -14,7 +13,8 @@ import (
 
 // Slot names a position in the server interceptor chain. Slots run outer to
 // inner in declaration order, so an error raised in any slot below
-// SlotErrorBoundary is rendered, logged and recorded once by the boundary.
+// SlotErrorBoundary is rendered and logged once by the boundary, which tells
+// the telemetry slot what the caller was answered.
 type Slot = lakta.Slot
 
 // Interceptor slots, outer to inner.
@@ -92,7 +92,7 @@ func WithInterceptors(interceptors ...connect.Interceptor) Option {
 func defaultSlots() lakta.Slots {
 	var slots lakta.Slots
 
-	slots.SetDefault(SlotTelemetry, lakta.NewConstructor(newTelemetry))
+	slots.SetDefault(SlotTelemetry, lakta.NewConstructor(newTelemetry, reflect.TypeFor[*Config]()))
 	slots.SetDefault(SlotRequestID, lakta.NewConstructor(newRequestID))
 	slots.SetDefault(SlotAccessLog, lakta.NewConstructor(newAccessLog))
 	slots.SetDefault(SlotErrorBoundary, lakta.NewConstructor(defaultErrorBoundary))
@@ -101,14 +101,6 @@ func defaultSlots() lakta.Slots {
 	slots.SetDefault(SlotValidate, lakta.NewConstructor(defaultValidation))
 
 	return slots
-}
-
-// newTelemetry builds the otelconnect tracing/metrics interceptor. Remote span
-// contexts are trusted: callers are authenticated peers, so their traces
-// continue rather than start new roots.
-func newTelemetry() (*otelconnect.Interceptor, error) {
-	ic, err := otelconnect.NewInterceptor(otelconnect.WithTrustRemote())
-	return ic, oops.Wrapf(err, "failed to build otelconnect interceptor")
 }
 
 func newRequestID() requestIDInterceptor { return requestIDInterceptor{} }

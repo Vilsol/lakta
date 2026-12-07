@@ -44,6 +44,15 @@ func TestAllocBudget_SuccessfulCall(t *testing.T) {
 	assertAllocBudget(t, slotCalls(t, formattingLogger(), nil), map[string]float64{
 		// lakta.JoinContext: a cancel context, its AfterFunc registration and the release closure.
 		callContextJoin: 7,
+		// On the no-op providers of a service without the otel module: the span
+		// and the context carrying it, the outcome the boundary reports to, the
+		// call, the carrier the trace context is read through, and the option
+		// lists of the three measurements.
+		SlotTelemetry.String(): 11,
+		// On the SDK, for a call that is sampled out: the metrics are recorded.
+		callTelemetrySDK: 10,
+		// The same continuing the caller's trace, read from the metadata.
+		callTelemetryTraced: 13,
 		// A generated ULID, the response header metadata, and lakta.WithRequestID
 		// deriving the request's logger (most of it).
 		SlotRequestID.String(): 17,

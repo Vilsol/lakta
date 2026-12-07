@@ -90,3 +90,5 @@ require (
 	google.golang.org/genproto/googleapis/rpc v0.0.0-20260803160001-6ac0973c030d // indirect
 	google.golang.org/grpc v1.83.2 // indirect
 )
+
+replace github.com/Vilsol/lakta/pkg/auth/authz => ../authz

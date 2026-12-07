@@ -121,6 +121,7 @@ export default defineConfig({
 					items: [
 						{ label: 'Config Schema', slug: 'reference/config-schema' },
 						{ label: 'Environment Variables', slug: 'reference/env-vars' },
+						{ label: 'Telemetry', slug: 'reference/telemetry' },
 						{ label: 'API Index', slug: 'reference/api-index' },
 					],
 				},

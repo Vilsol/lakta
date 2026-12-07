@@ -27,7 +27,7 @@ lakta.NewRuntime(
 
 ### Built-in formats
 
-Set `format` on the slog module to skip a separate handler module: `json` writes stdlib JSON lines with the keys `time`, `level` (uppercase), `message`, plus `service` and `version` when set; `text` writes tint output for local development. Trace and span IDs are added from the active span. With `format` left empty the module uses the `slog.Handler` another module (such as tint) provides. Any other value is a configuration error.
+Set `format` on the slog module to skip a separate handler module: `json` writes stdlib JSON lines with the keys `time`, `level` (uppercase), `message`, plus `service` and `version` when set; `text` writes tint output for local development. The trace and span IDs of the context are added to every line, whichever handler writes it: see [Logs and traces](#logs-and-traces). With `format` left empty the module uses the `slog.Handler` another module (such as tint) provides. Any other value is a configuration error.
 
 `time_format` is the Go time layout of the `text` format's timestamps (default RFC 3339); the `json` format always writes RFC 3339.
 
@@ -77,6 +77,24 @@ modules:
 ```
 slog instances "default" and "audit" both claim the process-wide slog default: set `global: false` on one of them
 ```
+
+### Logs and traces
+
+A line logged with a context that carries a span gets the keys `trace_id` and `span_id`. The span only has to be valid, not live: a line under a span that was not sampled (`sample_rate` below `1`), or under one that has already ended, still names its trace. That covers a worker pool task or an event handler that logs after the request that started it was answered. A line logged without a context, or with one that carries no span, has neither key.
+
+Logging never changes a span. Whether a span is marked failed is decided by what the caller was answered (see [Telemetry](/lakta/reference/telemetry/#status)), so an `ERROR` line in a request that then succeeds leaves the request's span as it is.
+
+`span_events: true` also copies each line written under a recording span into that span, as an event named `log_record` with the attributes `msg`, `level` and the attributes of the logging call. It is off by default: the IDs already tie the lines to the trace, and an event per line makes every span larger.
+
+```yaml
+modules:
+  logging:
+    slog:
+      default:
+        span_events: true
+```
+
+Every line is also handed to the OpenTelemetry log pipeline, which exports it when the [otel module](/lakta/modules/otel/#exporters-per-signal) has an exporter for logs. There the trace and span IDs are fields of the log record, taken from the context by the same rule, and not attributes named `trace_id` and `span_id`. That pipeline is the process-wide logger provider, which an otel instance sets unless it has `global: false`.
 
 ### Configuration Reference
 

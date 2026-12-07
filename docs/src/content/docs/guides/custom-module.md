@@ -370,9 +370,61 @@ Values are registered per instance name, so two instances of a module with diffe
 
 - Build `config.Base` from the configured name, as above. It gives each instance its own config block and the name its results are registered under.
 - Put `m.Name()` in every name that has to be unique in a shared registry. A health registry rejects a second check with the same name, which is why the check above is named `"mymodule-" + m.Name()`.
-- Tell instances apart on metrics and spans with an attribute carrying `m.Name()`. Use the key `lakta.InstanceAttribute` (`lakta.instance`), as the built-in modules do: `attribute.String(lakta.InstanceAttribute, m.Name())`.
+- Tell instances apart on metrics and spans with an attribute carrying `m.Name()`. Use the key `lakta.InstanceAttribute` (`lakta.instance`), as the built-in modules do: `attribute.String(lakta.InstanceAttribute, m.Name())`. A module that serves requests, makes calls or runs tasks does not create instruments for that at all: it uses `pkg/telemetry`, which adds the attribute itself (see [Telemetry of a module](#telemetry-of-a-module)).
 - Keep state on the `Module` struct. A package-level variable, `sync.Once` or registry is shared by every instance.
 - Helpers that look a value up from the context should accept an instance name and use `lakta.InvokeNamed[T](ctx, name)`, as `pgx.QNamed` does.
+
+## Telemetry of a module
+
+A module that serves requests, makes calls or runs background tasks reports them through `pkg/telemetry`, as the built-in transports do. The service's dashboards and alerts then cover it without a query of their own: it emits the same [metrics and spans](/lakta/reference/telemetry/), with its own value for `lakta.transport`.
+
+```go compile=decl
+import (
+    "context"
+
+    apperrors "github.com/Vilsol/lakta/pkg/errors"
+    "github.com/Vilsol/lakta/pkg/lakta"
+    "github.com/Vilsol/lakta/pkg/telemetry"
+    "go.opentelemetry.io/otel/metric"
+    "go.opentelemetry.io/otel/propagation"
+    "go.opentelemetry.io/otel/trace"
+)
+
+type Module struct {
+    name   string
+    server *telemetry.Server
+}
+
+func (m *Module) Init(
+    tp lakta.Optional[trace.TracerProvider],
+    mp lakta.Optional[metric.MeterProvider],
+    propagator lakta.Optional[propagation.TextMapPropagator],
+) error {
+    server, err := telemetry.NewServer(telemetry.ProvidersFrom(tp, mp, propagator), "mqtt", m.name)
+    if err != nil {
+        return err
+    }
+
+    m.server = server
+
+    return nil
+}
+
+// serve runs one message through its handler.
+func (m *Module) serve(ctx context.Context, topic string, headers propagation.MapCarrier, handle func(context.Context) error) error {
+    ctx, call := m.server.Start(ctx, topic, topic, headers)
+    err := handle(ctx)
+    call.End(apperrors.CodeOf(err), err)
+
+    return err
+}
+```
+
+- **Take the three providers as optional parameters** and hand them to `telemetry.ProvidersFrom`. It uses what the otel module put in DI and the process-wide providers otherwise, the one rule every lakta module follows. A module that reads `otel.GetTracerProvider()` itself goes silent in a service whose otel instance has `global: false`.
+- **The procedure must come from a bounded set**: a route pattern, a method, a job name. A raw path or an ID creates a series per value.
+- **`Start` and `End` bracket one request.** `telemetry.NewClient` does the same for outbound calls, writing the trace context into the carrier instead of reading it. `telemetry.Task` returns a `lakta.TaskMiddleware` for the telemetry slot of a module that runs tasks.
+- **An error boundary reports what it answered** with `lakta.ReportOutcome(ctx, code, err)`: the canonical code the caller is told and the error the handler returned. `End` prefers that report to its own arguments, so the metric and the span carry the answer even when the boundary sits further in and hands back an opaque error.
+- **Instruments of the module's own** (a queue depth, a cache size) take the `metric.MeterProvider` the same way and carry the `lakta.instance` attribute.
 
 ## Accepting application constructors
 

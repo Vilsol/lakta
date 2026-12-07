@@ -28,6 +28,7 @@ lakta.NewRuntime(
     slog.NewModule(),
     otel.NewModule(),
     health.NewModule(),
+    management.NewModule(management.WithName("data")),
     pgx.NewModule(pgx.WithName("main"), pgx.WithMigrations(migrationsFS)),
     sql.NewModule(),
     lakta.Provide(newErrorMappers),
@@ -97,6 +98,7 @@ lakta.NewRuntime(
     slog.NewModule(),
     otel.NewModule(),
     health.NewModule(),
+    management.NewModule(management.WithName("orchestrator")),
     grpcclient.NewModule(
         grpcclient.WithName("data"),
         grpcclient.WithClient(v1.NewDataServiceClient),
@@ -187,6 +189,7 @@ lakta.NewRuntime(
     slog.NewModule(),
     otel.NewModule(),
     health.NewModule(),
+    management.NewModule(management.WithName("api")),
     grpcclient.NewModule(
         grpcclient.WithName("data"),
         grpcclient.WithClient(v1.NewDataServiceClient),
@@ -347,6 +350,14 @@ modules:
         host: "0.0.0.0"
         port: 8080
         health_path: "/health"
+    # /health, /ready and /metrics, one instance per service.
+    management:
+      api:
+        port: 9101
+      data:
+        port: 9102
+      orchestrator:
+        port: 9103
 
   db:
     pgx:
@@ -367,6 +378,21 @@ modules:
 
 Because the file is shared, each service finds blocks in it that none of its modules read: the api service has no pgx or Temporal module, for example. Every service logs one warning at startup listing those sections (`config sections no module in this service reads`). That is expected here, and the reason [`config.WithStrict()`](/lakta/core-concepts/configuration/#sections-no-module-reads), which turns the warning into a startup error, is not used in this example. Keys inside a block a service does read are still checked strictly: a misspelled key under `modules.http.fiber.default` stops the api service.
 
+## Metrics
+
+Each service runs a [management server](/lakta/modules/management/) with `/health`, `/ready` and `/metrics`. Its instance is named after the service, because the three share one config file and each needs a port of its own: `9101` for api, `9102` for data, `9103` for the orchestrator.
+
+The three services speak HTTP, gRPC and Temporal, and expose the same series, told apart by labels:
+
+| Service | Series | Labels |
+|---|---|---|
+| api | `lakta_server_request_duration_seconds` | `lakta_transport="fiber"`, `lakta_procedure="POST /orders"` |
+| api | `lakta_client_request_duration_seconds` | `lakta_transport="grpc"`, `lakta_instance="data"`, `lakta_procedure="/example.v1.DataService/CreateOrder"` |
+| data | `lakta_server_request_duration_seconds` | `lakta_transport="grpc"`, `lakta_procedure="/example.v1.DataService/CreateOrder"` |
+| orchestrator | `lakta_task_duration_seconds` | `lakta_task_kind="activity"`, `lakta_procedure="UpdateOrderStatus"` |
+
+Every one has a `lakta_code` label, `OK` or the canonical error code. The queries in [Telemetry](/lakta/reference/telemetry/#queries) work on all three without change.
+
 ## End-to-end test
 
 `examples/microservices/e2e` runs the example as a system: it builds the three binaries, starts them as processes against a real Postgres and a Temporal dev server, and talks to the api service over HTTP. It checks what a unit test of one module cannot:
@@ -376,6 +402,7 @@ Because the file is shared, each service finds blocks in it that none of its mod
 - errors arrive as `application/problem+json` with the codes described above, a malformed ID or body is a `400`, and a stopped data service is a `503 UNAVAILABLE` that names no address;
 - a workflow started for an order that does not exist fails after one activity attempt, with the failure type `NOT_FOUND`;
 - every request has one `finished http request` line and a failed one also has `http request failed` with the cause;
+- each service's `/metrics` has the `lakta_*` series for what it served, called and ran, with the route pattern or the RPC method as the procedure, none for its health endpoint, and a trace exemplar on the api service's latency buckets;
 - a service started with an unknown config key exits with an error that names the key;
 - each service exits `0` on `SIGTERM`.
 

@@ -117,7 +117,7 @@ Every call runs through the client's slots: named positions in a fixed outer to 
 
 | Slot | Default on the gRPC client |
 |---|---|
-| `lakta.ClientSlotTelemetry` | The otelgrpc client stats handler (traces and metrics) |
+| `lakta.ClientSlotTelemetry` | One span and one `lakta.client.request.duration` measurement per call; sends the trace context to the callee |
 | `lakta.ClientSlotRequestID` | Forwards the request ID as `x-request-id` metadata |
 | `lakta.ClientSlotErrorMapping` | Returns a failed call as an `*apperrors.DownstreamError` |
 | `lakta.ClientSlotResilience` | Empty |
@@ -188,7 +188,20 @@ func newDataClient() *grpcclient.Module {
 
 ### Telemetry
 
-grpc-go calls a `stats.Handler` from the transport, inside every interceptor. The default otelgrpc handler therefore records one span per attempt: a call retried by the resilience slot shows up as several client spans under the caller's span.
+`lakta.ClientSlotTelemetry` traces and measures every call with the instrumentation all lakta clients share:
+
+- a client span named `pkg.Service/Method`, carrying `rpc.system` (`grpc`), `rpc.service`, `rpc.method`, `rpc.grpc.status_code` and the `server.address` and `server.port` of the configured `target`, next to `lakta.transport`, `lakta.procedure`, `lakta.code` and `lakta.instance`. Its trace context is written into the outgoing metadata, so the callee's span becomes its child. That replaces a trace context the caller put there and leaves the rest of the caller's metadata alone;
+- one sample of the `lakta.client.request.duration` histogram, in seconds, with `lakta.transport` (`grpc`), `lakta.procedure` (`/pkg.Service/Method`), `lakta.code` and `lakta.instance` (the module's name). The address the target resolves to is on neither the metric nor the span: it would make one series per pod of the callee.
+
+`lakta.code` is `OK` for a success and otherwise the code the callee answered (what `apperrors.DownstreamCode` returns). When the callee did not answer, it is the code of the failure itself: `DEADLINE_EXCEEDED` or `CANCELED` for the caller's own deadline or cancellation, and the code of the error for a rejection by a slot of this client, such as an open circuit breaker. To a client every call that did not succeed has failed, so its span is marked failed for a `NOT_FOUND` too.
+
+The slot is the outermost one, so a call the resilience slot retries is one span and one measurement, not one per attempt. Its duration covers every attempt and the waits between them.
+
+A streaming call is measured once, when the stream is over: read to its end, failed, or given up by cancelling its context, which is recorded as `CANCELED`.
+
+The tracer provider, meter provider and propagator are taken from DI when a module provides them, as the otel module does, and are the process-wide OpenTelemetry ones otherwise. `grpcclient.ReplaceSlot(lakta.ClientSlotTelemetry)` turns the instrumentation off.
+
+The slot also accepts a `stats.Handler`, which is what third-party gRPC instrumentation usually is. grpc-go calls one from the transport, inside every interceptor, so it sees each attempt of a retried call rather than the call as a whole.
 
 ### Request ID
 
