@@ -4,9 +4,9 @@ go 1.26.4
 
 require (
 	github.com/MarvinJWendt/testza v0.5.2
-	github.com/Vilsol/lakta v0.5.1
-	github.com/Vilsol/lakta/pkg/telemetry v0.5.1
-	github.com/Vilsol/lakta/pkg/testkit v0.5.1
+	github.com/Vilsol/lakta v0.6.0
+	github.com/Vilsol/lakta/pkg/telemetry v0.6.0
+	github.com/Vilsol/lakta/pkg/testkit v0.6.0
 	github.com/Vilsol/slox v0.1.0
 	github.com/knadh/koanf/v2 v2.3.5
 	github.com/prometheus/client_golang v1.24.1
@@ -87,5 +87,3 @@ require (
 	google.golang.org/grpc v1.83.2 // indirect
 	google.golang.org/protobuf v1.36.11 // indirect
 )
-
-replace github.com/Vilsol/lakta/pkg/telemetry => ../telemetry

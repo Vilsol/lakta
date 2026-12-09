@@ -5,12 +5,12 @@ go 1.26.4
 require (
 	connectrpc.com/connect v1.20.0
 	github.com/MarvinJWendt/testza v0.5.2
-	github.com/Vilsol/lakta v0.5.1
-	github.com/Vilsol/lakta/pkg/auth/spiffe v0.5.1
-	github.com/Vilsol/lakta/pkg/auth/verifier v0.5.1
-	github.com/Vilsol/lakta/pkg/http/connect v0.5.1
-	github.com/Vilsol/lakta/pkg/telemetry v0.5.1
-	github.com/Vilsol/lakta/pkg/testkit v0.5.1
+	github.com/Vilsol/lakta v0.6.0
+	github.com/Vilsol/lakta/pkg/auth/spiffe v0.6.0
+	github.com/Vilsol/lakta/pkg/auth/verifier v0.6.0
+	github.com/Vilsol/lakta/pkg/http/connect v0.6.0
+	github.com/Vilsol/lakta/pkg/telemetry v0.6.0
+	github.com/Vilsol/lakta/pkg/testkit v0.6.0
 	github.com/samber/oops v1.23.0
 	go.opentelemetry.io/otel v1.47.0
 	go.opentelemetry.io/otel/metric v1.47.0
@@ -96,5 +96,3 @@ require (
 	golang.org/x/text v0.42.0 // indirect
 	google.golang.org/genproto/googleapis/api v0.0.0-20260526163538-3dc84a4a5aaa // indirect
 )
-
-replace github.com/Vilsol/lakta/pkg/telemetry => ../../../telemetry

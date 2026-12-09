@@ -4,12 +4,12 @@ go 1.26.4
 
 require (
 	github.com/MarvinJWendt/testza v0.5.2
-	github.com/Vilsol/lakta v0.5.1
-	github.com/Vilsol/lakta/pkg/auth/authz v0.5.1
-	github.com/Vilsol/lakta/pkg/auth/verifier v0.5.1
-	github.com/Vilsol/lakta/pkg/errors/grpc v0.5.1
-	github.com/Vilsol/lakta/pkg/grpc v0.5.1
-	github.com/Vilsol/lakta/pkg/testkit v0.5.1
+	github.com/Vilsol/lakta v0.6.0
+	github.com/Vilsol/lakta/pkg/auth/authz v0.6.0
+	github.com/Vilsol/lakta/pkg/auth/verifier v0.6.0
+	github.com/Vilsol/lakta/pkg/errors/grpc v0.6.0
+	github.com/Vilsol/lakta/pkg/grpc v0.6.0
+	github.com/Vilsol/lakta/pkg/testkit v0.6.0
 	github.com/grpc-ecosystem/go-grpc-middleware/v2 v2.3.3
 	github.com/knadh/koanf/providers/confmap v1.0.0
 	github.com/knadh/koanf/v2 v2.3.5
@@ -85,5 +85,3 @@ require (
 	google.golang.org/genproto/googleapis/rpc v0.0.0-20260803160001-6ac0973c030d // indirect
 	google.golang.org/protobuf v1.36.11 // indirect
 )
-
-replace github.com/Vilsol/lakta/pkg/auth/authz => ../authz

@@ -4,8 +4,8 @@ go 1.26.4
 
 require (
 	github.com/MarvinJWendt/testza v0.5.2
-	github.com/Vilsol/lakta v0.5.1
-	github.com/Vilsol/lakta/pkg/testkit v0.5.1
+	github.com/Vilsol/lakta v0.6.0
+	github.com/Vilsol/lakta/pkg/testkit v0.6.0
 	github.com/hellofresh/health-go/v5 v5.5.5
 	github.com/samber/oops v1.23.0
 )

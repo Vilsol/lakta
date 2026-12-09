@@ -4,12 +4,12 @@ go 1.26.4
 
 require (
 	github.com/MarvinJWendt/testza v0.5.2
-	github.com/Vilsol/lakta v0.5.1
-	github.com/Vilsol/lakta/pkg/errors/fiber v0.5.1
-	github.com/Vilsol/lakta/pkg/health v0.5.1
-	github.com/Vilsol/lakta/pkg/telemetry v0.5.1
-	github.com/Vilsol/lakta/pkg/testkit v0.5.1
-	github.com/Vilsol/lakta/pkg/validation/fiber v0.5.1
+	github.com/Vilsol/lakta v0.6.0
+	github.com/Vilsol/lakta/pkg/errors/fiber v0.6.0
+	github.com/Vilsol/lakta/pkg/health v0.6.0
+	github.com/Vilsol/lakta/pkg/telemetry v0.6.0
+	github.com/Vilsol/lakta/pkg/testkit v0.6.0
+	github.com/Vilsol/lakta/pkg/validation/fiber v0.6.0
 	github.com/Vilsol/slox v0.1.0
 	github.com/gofiber/fiber/v3 v3.4.0
 	github.com/google/uuid v1.6.0
@@ -88,5 +88,3 @@ require (
 	google.golang.org/genproto/googleapis/rpc v0.0.0-20260526163538-3dc84a4a5aaa // indirect
 	google.golang.org/protobuf v1.36.11 // indirect
 )
-
-replace github.com/Vilsol/lakta/pkg/telemetry => ../../telemetry

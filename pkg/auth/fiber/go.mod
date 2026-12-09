@@ -4,12 +4,12 @@ go 1.26.4
 
 require (
 	github.com/MarvinJWendt/testza v0.5.2
-	github.com/Vilsol/lakta v0.5.1
-	github.com/Vilsol/lakta/pkg/auth/authz v0.5.1
-	github.com/Vilsol/lakta/pkg/auth/verifier v0.5.1
-	github.com/Vilsol/lakta/pkg/errors/fiber v0.5.1
-	github.com/Vilsol/lakta/pkg/http/fiber v0.5.1
-	github.com/Vilsol/lakta/pkg/testkit v0.5.1
+	github.com/Vilsol/lakta v0.6.0
+	github.com/Vilsol/lakta/pkg/auth/authz v0.6.0
+	github.com/Vilsol/lakta/pkg/auth/verifier v0.6.0
+	github.com/Vilsol/lakta/pkg/errors/fiber v0.6.0
+	github.com/Vilsol/lakta/pkg/http/fiber v0.6.0
+	github.com/Vilsol/lakta/pkg/testkit v0.6.0
 	github.com/Vilsol/slox v0.1.0
 	github.com/gofiber/fiber/v3 v3.4.0
 	github.com/hellofresh/health-go/v5 v5.5.5
@@ -95,5 +95,3 @@ require (
 	golang.org/x/text v0.42.0 // indirect
 	google.golang.org/grpc v1.83.2 // indirect
 )
-
-replace github.com/Vilsol/lakta/pkg/auth/authz => ../authz
