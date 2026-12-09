@@ -49,8 +49,6 @@ require (
 	github.com/oklog/ulid/v2 v2.1.1 // indirect
 	github.com/pelletier/go-toml/v2 v2.3.1 // indirect
 	github.com/pterm/pterm v0.12.83 // indirect
-	github.com/samber/do/v2 v2.1.0 // indirect
-	github.com/samber/go-type-to-string v1.8.0 // indirect
 	github.com/samber/lo v1.53.0 // indirect
 	github.com/samber/oops v1.23.0 // indirect
 	github.com/segmentio/asm v1.2.1 // indirect

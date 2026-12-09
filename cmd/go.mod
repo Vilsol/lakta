@@ -12,7 +12,7 @@ require (
 	github.com/Vilsol/lakta/pkg/events v0.4.1
 	github.com/Vilsol/lakta/pkg/features/flags v0.4.1
 	github.com/Vilsol/lakta/pkg/grpc v0.0.0-00010101000000-000000000000
-	github.com/Vilsol/lakta/pkg/health v0.5.1
+	github.com/Vilsol/lakta/pkg/health v0.6.0
 	github.com/Vilsol/lakta/pkg/http/client v0.5.1
 	github.com/Vilsol/lakta/pkg/http/connect v0.5.0
 	github.com/Vilsol/lakta/pkg/http/connect/client v0.5.0
@@ -22,7 +22,7 @@ require (
 	github.com/Vilsol/lakta/pkg/logging/tint v0.0.0-00010101000000-000000000000
 	github.com/Vilsol/lakta/pkg/otel v0.0.0-00010101000000-000000000000
 	github.com/Vilsol/lakta/pkg/resilience/policy v0.4.1
-	github.com/Vilsol/lakta/pkg/workers/pool v0.5.1
+	github.com/Vilsol/lakta/pkg/workers/pool v0.6.0
 	github.com/Vilsol/lakta/pkg/workers/scheduler v0.4.1
 	github.com/Vilsol/lakta/pkg/workflows/temporal v0.0.0-00010101000000-000000000000
 	golang.org/x/exp v0.0.0-20260718201538-764159d718ef
@@ -37,11 +37,11 @@ require (
 	connectrpc.com/connect v1.20.0 // indirect
 	connectrpc.com/otelconnect v0.9.0 // indirect
 	github.com/Microsoft/go-winio v0.6.2 // indirect
-	github.com/Vilsol/lakta/pkg/errors/fiber v0.5.1 // indirect
-	github.com/Vilsol/lakta/pkg/errors/grpc v0.5.1 // indirect
-	github.com/Vilsol/lakta/pkg/telemetry v0.5.1 // indirect
-	github.com/Vilsol/lakta/pkg/validation/fiber v0.5.1 // indirect
-	github.com/Vilsol/lakta/pkg/validation/grpc v0.5.1 // indirect
+	github.com/Vilsol/lakta/pkg/errors/fiber v0.6.0 // indirect
+	github.com/Vilsol/lakta/pkg/errors/grpc v0.6.0 // indirect
+	github.com/Vilsol/lakta/pkg/telemetry v0.6.0 // indirect
+	github.com/Vilsol/lakta/pkg/validation/fiber v0.6.0 // indirect
+	github.com/Vilsol/lakta/pkg/validation/grpc v0.6.0 // indirect
 	github.com/antlr4-go/antlr/v4 v4.13.1 // indirect
 	github.com/beorn7/perks v1.0.1 // indirect
 	github.com/bits-and-blooms/bitset v1.24.4 // indirect
@@ -92,7 +92,7 @@ require (
 	atomicgo.dev/cursor v0.2.0 // indirect
 	atomicgo.dev/keyboard v0.2.10 // indirect
 	atomicgo.dev/schedule v0.1.0 // indirect
-	github.com/Vilsol/lakta v0.5.1
+	github.com/Vilsol/lakta v0.6.0
 	github.com/Vilsol/lakta/pkg/reflectcfg v0.0.0-00010101000000-000000000000
 	github.com/Vilsol/slox v0.1.0 // indirect
 	github.com/andybalholm/brotli v1.2.7 // indirect
