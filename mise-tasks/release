@@ -53,8 +53,10 @@ for d in "${MODS[@]}"; do
     for q in $(lakta_paths Require); do go mod edit -require="${q}@${VERSION}"; done
   )
 done
+# [skip ci]: this commit cannot pass alone, its go.sum is completed by the
+# follow-up commit at the end of this script, and that push runs every check.
 if ! git diff --quiet HEAD; then
-  git commit -am "chore(release): pin lakta requires to ${VERSION}, drop bootstrap replaces"
+  git commit -am "chore(release): pin lakta requires to ${VERSION}, drop bootstrap replaces [skip ci]"
 else
   echo "no go.mod changes to commit (already pinned)"
 fi
