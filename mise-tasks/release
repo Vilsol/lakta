@@ -121,7 +121,13 @@ if ! GONOPROXY="github.com/Vilsol/lakta" GONOSUMDB="github.com/Vilsol/lakta" mis
   echo "release ${VERSION}: tags are pushed, but 'mise run tidy' failed. Run it and commit the result, or CI on ${BRANCH} stays red." >&2
   exit 1
 fi
+# api-changes.txt lists what broke since the latest tag, which is now this
+# release, so the committed copy is stale too and apidiff-check would fail.
+if ! mise run apidiff; then
+  echo "release ${VERSION}: tags are pushed, but 'mise run apidiff' failed. Run it and commit the result, or CI on ${BRANCH} stays red." >&2
+  exit 1
+fi
 if ! git diff --quiet HEAD; then
-  git commit -am "chore(release): go.sum entries for ${VERSION}"
+  git commit -am "chore(release): go.sum entries and API report for ${VERSION}"
   git push origin "${BRANCH}"
 fi
