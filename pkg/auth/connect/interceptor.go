@@ -4,6 +4,9 @@
 //	connect.WithSlot(connect.SlotAuth, authconnect.New(authconnect.WithPublic(isPublic)))
 //
 // or, with an authz.Authorizer that fills the authz slot too, WithAuthorizer.
+// An authorizer that also implements authz.ContextAuthorizer sets the
+// handler's context, an authz.MessageAuthorizer sees the request messages, and
+// a MountedAuthorizer gets the mounted services with their descriptors at Init.
 // Interceptor and AuthzInterceptor are the same checks as plain
 // connect.Interceptors, for a handler that is not mounted on a lakta module.
 //

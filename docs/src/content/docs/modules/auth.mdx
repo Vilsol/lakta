@@ -415,9 +415,68 @@ Two optional interfaces give a custom authorizer what `Rules` has. Without them 
 | `authz.Coverage` | `Covers(ctx, procedures []string) error` | called once at `Init` with every procedure that passes through the authz slot; an error fails startup |
 | `authz.PublicProcedures` | `IsPublic(procedure string) bool` | the auth slot lets these procedures through without a token |
 
+### Handing on the caller and checking the request
+
+Three more optional interfaces let a custom authorizer do what would otherwise take an interceptor of its own. The servers look for them once, when the authorizer is built, and the plain forms honour the first two as well:
+
+| Interface | Method | Servers | Effect |
+|---|---|---|---|
+| `authz.ContextAuthorizer` | `AuthorizeContext(ctx, procedure) (context.Context, error)` | all | called instead of `Authorize`; the validate and user slots and the handler run with the context it returns |
+| `authz.MessageAuthorizer` | `AuthorizeMessage(ctx, procedure, msg any) error` | gRPC, Connect | called once the procedure is allowed, with the request message of a unary call and with every message a streaming handler receives; `ctx` is the one `AuthorizeContext` returned, and an error refuses the call |
+| `authconnect.MountedAuthorizer` | `Mounted(ctx, services []connect.MountedService) error` | Connect | called once at `Init`, before `Covers`, with the services whose RPCs pass the slots, descriptors included; an error fails startup |
+| `authgrpc.MountedAuthorizer` | `MountedGRPC(ctx, services []grpcserver.MountedService) error` | gRPC | the same for the gRPC server; named apart so that one authorizer can serve both |
+
+The validate slot runs after the authorizer, so `AuthorizeMessage` sees a message that is not validated yet. fiber never calls it: a fiber handler decodes its own body, so a check on the body belongs in the handler there.
+
+An authorizer that resolves the caller's sites once and refuses a request for a site they do not hold:
+
+```go compile=decl
+import (
+    "context"
+    "slices"
+
+    "github.com/Vilsol/lakta/pkg/auth/verifier"
+    apperrors "github.com/Vilsol/lakta/pkg/errors"
+)
+
+type sitesKey struct{}
+
+// siteRequest is what every request naming a site has, such as a generated
+// message with a site field.
+type siteRequest interface{ GetSite() string }
+
+type siteAuthorizer struct{}
+
+func (a siteAuthorizer) Authorize(ctx context.Context, procedure string) error {
+    _, err := a.AuthorizeContext(ctx, procedure)
+    return err
+}
+
+func (siteAuthorizer) AuthorizeContext(ctx context.Context, _ string) (context.Context, error) {
+    p, ok := verifier.PrincipalFrom(ctx)
+    if !ok {
+        return ctx, apperrors.Unauthenticated("authentication required")
+    }
+    // The handler reads the sites from the context too.
+    return context.WithValue(ctx, sitesKey{}, p.Roles), nil
+}
+
+func (siteAuthorizer) AuthorizeMessage(ctx context.Context, _ string, msg any) error {
+    req, ok := msg.(siteRequest)
+    if !ok {
+        return nil
+    }
+    sites, _ := ctx.Value(sitesKey{}).([]string)
+    if !slices.Contains(sites, req.GetSite()) {
+        return apperrors.PermissionDenied("permission denied")
+    }
+    return nil
+}
+```
+
 ### Checks that depend on the resource
 
-An authorizer sees the procedure and the caller, not the request. "May delete notes" is a rule; "may delete *this* note" depends on the note and belongs in the handler, after it is loaded. The guards are for that: `authgrpc.RequireScope` and `authgrpc.RequireRole` inside a gRPC handler, the `authfiber.Require*` handlers on a fiber route, or the principal itself on any transport:
+An authorizer sees the procedure, the caller and, as an `authz.MessageAuthorizer`, the request, but not the resource the request names. "May delete notes" is a rule; "may delete *this* note" depends on the note and belongs in the handler, after it is loaded. The guards are for that: `authgrpc.RequireScope` and `authgrpc.RequireRole` inside a gRPC handler, the `authfiber.Require*` handlers on a fiber route, or the principal itself on any transport:
 
 ```go compile=skip
 func (s *NoteServer) Update(ctx context.Context, req *notesv1.UpdateRequest) (*notesv1.Note, error) {

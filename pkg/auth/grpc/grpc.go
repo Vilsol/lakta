@@ -14,7 +14,10 @@
 // WithAuthorizer adds authorization on top: one authz.Authorizer, such as an
 // authz.Rules table, decides who may call which procedure, and tells the
 // check above which procedures are public. AuthzUnaryServerInterceptor and
-// AuthzStreamServerInterceptor are its plain forms.
+// AuthzStreamServerInterceptor are its plain forms. An authorizer that also
+// implements authz.ContextAuthorizer sets the handler's context, an
+// authz.MessageAuthorizer sees the request messages, and a MountedAuthorizer
+// gets the served services with their descriptors at Init.
 package authgrpc
 
 import (

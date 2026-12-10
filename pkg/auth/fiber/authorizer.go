@@ -67,7 +67,29 @@ var errUnnamed = errors.New("no route names this request; behind an authorizer e
 //
 // Nothing checks here that every route has a rule, and Middleware learns the
 // public procedures only through WithPublic(rules.IsPublic).
+//
+// When a is an authz.ContextAuthorizer it calls AuthorizeContext instead and
+// sets the context it returns on the request (c.Context()) for what runs
+// next. An authz.MessageAuthorizer is never asked: a fiber handler decodes its
+// own body, so the handler checks it.
 func AuthzMiddleware(a authz.Authorizer) fiber.Handler {
+	if ca, ok := a.(authz.ContextAuthorizer); ok {
+		return authzMiddleware(func(c fiber.Ctx, procedure string) error {
+			ctx, err := ca.AuthorizeContext(c.Context(), procedure)
+			if err != nil {
+				return err //nolint:wrapcheck // the authorizer's AppError must reach the error boundary unchanged
+			}
+			c.SetContext(ctx)
+			return nil
+		})
+	}
+
+	return authzMiddleware(func(c fiber.Ctx, procedure string) error {
+		return a.Authorize(c.Context(), procedure)
+	})
+}
+
+func authzMiddleware(authorize func(c fiber.Ctx, procedure string) error) fiber.Handler {
 	return func(c fiber.Ctx) error {
 		procedure, ok := fiberserver.Procedure(c)
 		if !ok {
@@ -76,8 +98,8 @@ func AuthzMiddleware(a authz.Authorizer) fiber.Handler {
 			return apperrors.NotFound("not found").WithCause(errUnnamed)
 		}
 
-		if err := a.Authorize(c.Context(), procedure); err != nil {
-			return err //nolint:wrapcheck // the authorizer's AppError must reach the error boundary unchanged
+		if err := authorize(c, procedure); err != nil {
+			return err
 		}
 
 		return c.Next()

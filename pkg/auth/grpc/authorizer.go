@@ -31,7 +31,9 @@ const withAuthorizer = "authgrpc.WithAuthorizer"
 // before every unary and streaming call. What those slots already hold stays
 // and runs first. When the authorizer is an authz.Coverage, Init fails unless
 // it covers every procedure the server serves; the module's own health
-// service bypasses both slots and is not asked about.
+// service bypasses both slots and is not asked about. When it is a
+// MountedAuthorizer, Init hands it the same services, descriptors included,
+// before asking for coverage, and fails on its error.
 //
 // A nil v adds nothing; combine with grpcserver.WithRequiredSlots so a
 // missing authorizer fails Init. A constructor that
@@ -67,16 +69,27 @@ func WithAuthorizer(v any, opts ...Option) grpcserver.Option {
 				return oops.Errorf("%s: no authorizer was built: its constructor returned nil, or the authz slot was replaced after it", withAuthorizer)
 			}
 
+			var guarded []grpcserver.MountedService
+			for _, service := range services {
+				if !service.Exempt {
+					guarded = append(guarded, service)
+				}
+			}
+
+			if mounted, ok := (*built).(MountedAuthorizer); ok {
+				if err := mounted.MountedGRPC(ctx, guarded); err != nil {
+					return oops.Wrapf(err, "the authorizer refused the grpc server's services")
+				}
+			}
+
 			coverage, ok := (*built).(authz.Coverage)
 			if !ok {
 				return nil
 			}
 
 			var procedures []string
-			for _, service := range services {
-				if !service.Exempt {
-					procedures = append(procedures, service.Procedures()...)
-				}
+			for _, service := range guarded {
+				procedures = append(procedures, service.Procedures()...)
 			}
 
 			return oops.Wrapf(coverage.Covers(ctx, procedures), "the authorizer does not cover the grpc server")
@@ -84,30 +97,104 @@ func WithAuthorizer(v any, opts ...Option) grpcserver.Option {
 	}
 }
 
+// MountedAuthorizer is implemented by an authz.Authorizer that needs more than
+// the procedure names authz.Coverage gets, such as the service descriptors.
+// WithAuthorizer calls MountedGRPC once at Init, before Covers, with the
+// services whose calls pass the slots (not MountedService.Exempt), and an
+// error fails Init. The method is named apart from
+// authconnect.MountedAuthorizer's Mounted so that one authorizer can serve
+// both servers.
+type MountedAuthorizer interface {
+	MountedGRPC(ctx context.Context, services []grpcserver.MountedService) error
+}
+
 // AuthzUnaryServerInterceptor asks a whether the caller may make the call
 // before the handler runs, and returns its refusal unchanged. The procedure
 // it asks about is the full RPC method, "/pkg.Service/Method".
+//
+// When a is an authz.ContextAuthorizer it calls AuthorizeContext instead and
+// runs the handler with the context that returns. When a is an
+// authz.MessageAuthorizer it then calls AuthorizeMessage with the request.
 //
 // It is the plain form of what WithAuthorizer puts in SlotAuthz, for a
 // grpc.Server built by hand. It belongs inside UnaryServerInterceptor, which
 // sets the caller the authorizer reads, and like it needs
 // errgrpc.UnaryServerInterceptor outside to render the refusal.
 func AuthzUnaryServerInterceptor(a authz.Authorizer) grpc.UnaryServerInterceptor {
+	c := optional(a)
+
 	return func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
-		if err := a.Authorize(ctx, info.FullMethod); err != nil {
-			return nil, err //nolint:wrapcheck // the authorizer returns a renderable AppError; must pass through unwrapped
+		ctx, err := c.authorize(ctx, info.FullMethod)
+		if err != nil {
+			return nil, err
+		}
+		if c.message != nil {
+			if err := c.message.AuthorizeMessage(ctx, info.FullMethod, req); err != nil {
+				return nil, err //nolint:wrapcheck // the authorizer returns a renderable AppError; must pass through unwrapped
+			}
 		}
 		return handler(ctx, req)
 	}
 }
 
 // AuthzStreamServerInterceptor is AuthzUnaryServerInterceptor for streaming
-// RPCs: it asks once, before the handler runs.
+// RPCs: it asks once, before the handler runs. An authz.MessageAuthorizer is
+// asked about every message the handler receives, and its error is RecvMsg's.
 func AuthzStreamServerInterceptor(a authz.Authorizer) grpc.StreamServerInterceptor {
+	c := optional(a)
+	_, wraps := a.(authz.ContextAuthorizer)
+	wraps = wraps || c.message != nil
+
 	return func(srv any, ss grpc.ServerStream, info *grpc.StreamServerInfo, handler grpc.StreamHandler) error {
-		if err := a.Authorize(ss.Context(), info.FullMethod); err != nil {
-			return err //nolint:wrapcheck // the authorizer returns a renderable AppError; must pass through unwrapped
+		ctx, err := c.authorize(ss.Context(), info.FullMethod)
+		if err != nil {
+			return err
+		}
+		if wraps {
+			ss = &authorizedStream{ServerStream: ss, ctx: ctx, procedure: info.FullMethod, message: c.message}
 		}
 		return handler(srv, ss)
 	}
+}
+
+// checks is an authorizer with its optional interfaces resolved once.
+type checks struct {
+	// authorize is AuthorizeContext, or Authorize keeping the context.
+	authorize func(ctx context.Context, procedure string) (context.Context, error)
+	// message is nil unless the authorizer is an authz.MessageAuthorizer.
+	message authz.MessageAuthorizer
+}
+
+func optional(a authz.Authorizer) checks {
+	c := checks{authorize: func(ctx context.Context, procedure string) (context.Context, error) {
+		return ctx, a.Authorize(ctx, procedure)
+	}}
+	if ca, ok := a.(authz.ContextAuthorizer); ok {
+		c.authorize = ca.AuthorizeContext
+	}
+	c.message, _ = a.(authz.MessageAuthorizer)
+
+	return c
+}
+
+// authorizedStream carries the authorized context and checks every received
+// message.
+type authorizedStream struct {
+	grpc.ServerStream
+
+	ctx       context.Context //nolint:containedctx // a ServerStream carries its call's context
+	procedure string
+	message   authz.MessageAuthorizer
+}
+
+func (s *authorizedStream) Context() context.Context { return s.ctx }
+
+func (s *authorizedStream) RecvMsg(m any) error {
+	if err := s.ServerStream.RecvMsg(m); err != nil {
+		return err //nolint:wrapcheck // io.EOF must reach the handler unwrapped
+	}
+	if s.message == nil {
+		return nil
+	}
+	return s.message.AuthorizeMessage(s.ctx, s.procedure, m) //nolint:wrapcheck // the authorizer returns a renderable AppError; must pass through unwrapped
 }

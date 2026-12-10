@@ -4,6 +4,21 @@ All modules are versioned in lockstep; one entry per repo version.
 
 ## Unreleased
 
+### Added
+- Optional interfaces an `authz.Authorizer` may implement, so a custom authorizer needs no
+  interceptor of its own. `authz.ContextAuthorizer` (`AuthorizeContext`) returns the context
+  the handler runs with, for example carrying the principal it resolved.
+  `authz.MessageAuthorizer` (`AuthorizeMessage`) is asked about the request message of a
+  unary call and every message a streaming handler receives, on gRPC and Connect; fiber
+  honours `ContextAuthorizer` and never asks `AuthorizeMessage`, since a fiber handler decodes
+  its own body. `authconnect.MountedAuthorizer` (`Mounted`) and `authgrpc.MountedAuthorizer`
+  (`MountedGRPC`) receive the services `WithAuthorizer` guards, descriptors included, at
+  `Init`, before `Covers`; an error fails `Init`. The plain forms (`AuthzInterceptor`,
+  `AuthzUnaryServerInterceptor`, `AuthzStreamServerInterceptor`, `AuthzMiddleware`) honour the
+  first two.
+
+## 0.6.0
+
 This release breaks wiring, module, config and middleware APIs. Upgrading from v0.5.1 is
 covered step by step, with every removed option and renamed symbol, in the
 [migration guide](https://vilsol.github.io/lakta/guides/migrating-to-06/)

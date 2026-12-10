@@ -800,7 +800,17 @@ An authorizer that decides some other way keeps its own type and changes its met
 | `IsPublic(procedure) bool` | unchanged; the interface is now named `authz.PublicProcedures` |
 | `authconnect.WithAuthorizer(a, opts...)` taking an `Authorizer` | takes an `authz.Authorizer`, or a constructor returning one whose parameters come from DI |
 
-`Covers` receives procedure names, not descriptors, and leaves out services mounted with `WithHandler` or `WithUnprotectedHandler`, which the slots never see. An authorizer that read the descriptors, for example to take its rules from method options, adds its own `connect.WithMountedHook` next to `WithAuthorizer`. See [Authorization](/lakta/modules/auth/#authorization).
+`Covers` receives procedure names, not descriptors, and leaves out services mounted with `WithHandler` or `WithUnprotectedHandler`, which the slots never see. See [Authorization](/lakta/modules/auth/#authorization).
+
+From v0.6.1 an authorizer that kept its own interceptor for more than a yes or no can drop it for optional interfaces; see [Handing on the caller and checking the request](/lakta/modules/auth/#handing-on-the-caller-and-checking-the-request):
+
+| The interceptor did | Implement instead |
+|---|---|
+| put a resolved principal into the handler's context | `authz.ContextAuthorizer`: `AuthorizeContext(ctx, procedure) (context.Context, error)` |
+| check a field of the request message, unary or streamed | `authz.MessageAuthorizer`: `AuthorizeMessage(ctx, procedure, msg any) error` |
+| read the descriptors from `Mounted`, for example to take its rules from method options | `authconnect.MountedAuthorizer`: the same `Mounted(ctx, services)`, called by `WithAuthorizer` with the services the slots guard |
+
+In v0.6.0, which has none of these, such an authorizer adds its own `connect.WithMountedHook` next to `WithAuthorizer`, or keeps its own interceptor in `SlotAuthz`.
 
 ### Limits
 
