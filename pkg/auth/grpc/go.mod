@@ -4,12 +4,12 @@ go 1.26.4
 
 require (
 	github.com/MarvinJWendt/testza v0.5.2
-	github.com/Vilsol/lakta v0.6.0
-	github.com/Vilsol/lakta/pkg/auth/authz v0.6.0
-	github.com/Vilsol/lakta/pkg/auth/verifier v0.6.0
-	github.com/Vilsol/lakta/pkg/errors/grpc v0.6.0
-	github.com/Vilsol/lakta/pkg/grpc v0.6.0
-	github.com/Vilsol/lakta/pkg/testkit v0.6.0
+	github.com/Vilsol/lakta v0.6.1
+	github.com/Vilsol/lakta/pkg/auth/authz v0.6.1
+	github.com/Vilsol/lakta/pkg/auth/verifier v0.6.1
+	github.com/Vilsol/lakta/pkg/errors/grpc v0.6.1
+	github.com/Vilsol/lakta/pkg/grpc v0.6.1
+	github.com/Vilsol/lakta/pkg/testkit v0.6.1
 	github.com/grpc-ecosystem/go-grpc-middleware/v2 v2.3.3
 	github.com/knadh/koanf/providers/confmap v1.0.0
 	github.com/knadh/koanf/v2 v2.3.5
@@ -26,8 +26,8 @@ require (
 	buf.build/gen/go/bufbuild/protovalidate/protocolbuffers/go v1.36.11-20260709200747-435963d16310.1 // indirect
 	buf.build/go/protovalidate v1.2.0 // indirect
 	cel.dev/expr v0.25.2 // indirect
-	github.com/Vilsol/lakta/pkg/telemetry v0.6.0 // indirect
-	github.com/Vilsol/lakta/pkg/validation/grpc v0.6.0 // indirect
+	github.com/Vilsol/lakta/pkg/telemetry v0.6.1 // indirect
+	github.com/Vilsol/lakta/pkg/validation/grpc v0.6.1 // indirect
 	github.com/Vilsol/slox v0.1.0 // indirect
 	github.com/antlr4-go/antlr/v4 v4.13.1 // indirect
 	github.com/cespare/xxhash/v2 v2.3.0 // indirect

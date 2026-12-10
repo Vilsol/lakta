@@ -7,9 +7,9 @@ require (
 	buf.build/go/protovalidate v1.2.0
 	connectrpc.com/connect v1.20.0
 	github.com/MarvinJWendt/testza v0.5.2
-	github.com/Vilsol/lakta v0.6.0
-	github.com/Vilsol/lakta/pkg/telemetry v0.6.0
-	github.com/Vilsol/lakta/pkg/testkit v0.6.0
+	github.com/Vilsol/lakta v0.6.1
+	github.com/Vilsol/lakta/pkg/telemetry v0.6.1
+	github.com/Vilsol/lakta/pkg/testkit v0.6.1
 	github.com/Vilsol/slox v0.1.0
 	github.com/google/uuid v1.6.0
 	github.com/knadh/koanf/v2 v2.3.5

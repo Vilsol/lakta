@@ -4,10 +4,10 @@ go 1.26.4
 
 require (
 	github.com/MarvinJWendt/testza v0.5.2
-	github.com/Vilsol/lakta v0.6.0
-	github.com/Vilsol/lakta/pkg/telemetry v0.6.0
-	github.com/Vilsol/lakta/pkg/testkit v0.6.0
-	github.com/Vilsol/lakta/pkg/workers/pool v0.6.0
+	github.com/Vilsol/lakta v0.6.1
+	github.com/Vilsol/lakta/pkg/telemetry v0.6.1
+	github.com/Vilsol/lakta/pkg/testkit v0.6.1
+	github.com/Vilsol/lakta/pkg/workers/pool v0.6.1
 	github.com/Vilsol/slox v0.1.0
 	github.com/exaring/otelpgx v0.11.1
 	github.com/hellofresh/health-go/v5 v5.5.5

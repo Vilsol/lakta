@@ -5,12 +5,12 @@ go 1.26.4
 require (
 	buf.build/gen/go/bufbuild/protovalidate/protocolbuffers/go v1.36.11-20260709200747-435963d16310.1
 	github.com/MarvinJWendt/testza v0.5.2
-	github.com/Vilsol/lakta v0.6.0
-	github.com/Vilsol/lakta/pkg/errors/grpc v0.6.0
-	github.com/Vilsol/lakta/pkg/health v0.6.0
-	github.com/Vilsol/lakta/pkg/telemetry v0.6.0
-	github.com/Vilsol/lakta/pkg/testkit v0.6.0
-	github.com/Vilsol/lakta/pkg/validation/grpc v0.6.0
+	github.com/Vilsol/lakta v0.6.1
+	github.com/Vilsol/lakta/pkg/errors/grpc v0.6.1
+	github.com/Vilsol/lakta/pkg/health v0.6.1
+	github.com/Vilsol/lakta/pkg/telemetry v0.6.1
+	github.com/Vilsol/lakta/pkg/testkit v0.6.1
+	github.com/Vilsol/lakta/pkg/validation/grpc v0.6.1
 	github.com/Vilsol/slox v0.1.0
 	github.com/google/uuid v1.6.0
 	github.com/grpc-ecosystem/go-grpc-middleware/v2 v2.3.3

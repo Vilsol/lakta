@@ -4,9 +4,9 @@ go 1.26.4
 
 require (
 	github.com/MarvinJWendt/testza v0.5.2
-	github.com/Vilsol/lakta v0.6.0
-	github.com/Vilsol/lakta/pkg/telemetry v0.6.0
-	github.com/Vilsol/lakta/pkg/testkit v0.6.0
+	github.com/Vilsol/lakta v0.6.1
+	github.com/Vilsol/lakta/pkg/telemetry v0.6.1
+	github.com/Vilsol/lakta/pkg/testkit v0.6.1
 	github.com/Vilsol/slox v0.1.0
 	github.com/go-co-op/gocron/v2 v2.22.0
 	github.com/knadh/koanf/providers/confmap v1.0.0

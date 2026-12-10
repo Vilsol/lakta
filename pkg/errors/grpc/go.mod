@@ -4,7 +4,7 @@ go 1.26.4
 
 require (
 	github.com/MarvinJWendt/testza v0.5.2
-	github.com/Vilsol/lakta v0.6.0
+	github.com/Vilsol/lakta v0.6.1
 	github.com/Vilsol/slox v0.1.0
 	github.com/samber/oops v1.23.0
 	google.golang.org/genproto/googleapis/rpc v0.0.0-20260803160001-6ac0973c030d

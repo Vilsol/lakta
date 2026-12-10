@@ -4,11 +4,11 @@ go 1.26.4
 
 require (
 	github.com/MarvinJWendt/testza v0.5.2
-	github.com/Vilsol/lakta v0.6.0
-	github.com/Vilsol/lakta/pkg/errors/fiber v0.6.0
-	github.com/Vilsol/lakta/pkg/http/fiber v0.6.0
-	github.com/Vilsol/lakta/pkg/resilience/policy v0.6.0
-	github.com/Vilsol/lakta/pkg/testkit v0.6.0
+	github.com/Vilsol/lakta v0.6.1
+	github.com/Vilsol/lakta/pkg/errors/fiber v0.6.1
+	github.com/Vilsol/lakta/pkg/http/fiber v0.6.1
+	github.com/Vilsol/lakta/pkg/resilience/policy v0.6.1
+	github.com/Vilsol/lakta/pkg/testkit v0.6.1
 	github.com/failsafe-go/failsafe-go v0.9.6
 	github.com/gofiber/fiber/v3 v3.4.0
 	github.com/samber/oops v1.23.0
@@ -19,8 +19,8 @@ require (
 	atomicgo.dev/cursor v0.2.0 // indirect
 	atomicgo.dev/keyboard v0.2.10 // indirect
 	atomicgo.dev/schedule v0.1.0 // indirect
-	github.com/Vilsol/lakta/pkg/telemetry v0.6.0 // indirect
-	github.com/Vilsol/lakta/pkg/validation/fiber v0.6.0 // indirect
+	github.com/Vilsol/lakta/pkg/telemetry v0.6.1 // indirect
+	github.com/Vilsol/lakta/pkg/validation/fiber v0.6.1 // indirect
 	github.com/Vilsol/slox v0.1.0 // indirect
 	github.com/andybalholm/brotli v1.2.7 // indirect
 	github.com/bits-and-blooms/bitset v1.24.4 // indirect

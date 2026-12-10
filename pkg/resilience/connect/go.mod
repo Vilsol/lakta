@@ -5,10 +5,10 @@ go 1.26.4
 require (
 	connectrpc.com/connect v1.20.0
 	github.com/MarvinJWendt/testza v0.5.2
-	github.com/Vilsol/lakta v0.6.0
-	github.com/Vilsol/lakta/pkg/http/connect v0.6.0
-	github.com/Vilsol/lakta/pkg/resilience/policy v0.6.0
-	github.com/Vilsol/lakta/pkg/testkit v0.6.0
+	github.com/Vilsol/lakta v0.6.1
+	github.com/Vilsol/lakta/pkg/http/connect v0.6.1
+	github.com/Vilsol/lakta/pkg/resilience/policy v0.6.1
+	github.com/Vilsol/lakta/pkg/testkit v0.6.1
 	github.com/failsafe-go/failsafe-go v0.9.6
 	github.com/samber/oops v1.23.0
 	google.golang.org/genproto/googleapis/rpc v0.0.0-20260803160001-6ac0973c030d
@@ -23,7 +23,7 @@ require (
 	buf.build/gen/go/bufbuild/protovalidate/protocolbuffers/go v1.36.11-20260709200747-435963d16310.1 // indirect
 	buf.build/go/protovalidate v1.2.0 // indirect
 	cel.dev/expr v0.25.2 // indirect
-	github.com/Vilsol/lakta/pkg/telemetry v0.6.0 // indirect
+	github.com/Vilsol/lakta/pkg/telemetry v0.6.1 // indirect
 	github.com/Vilsol/slox v0.1.0 // indirect
 	github.com/antlr4-go/antlr/v4 v4.13.1 // indirect
 	github.com/bits-and-blooms/bitset v1.24.4 // indirect
