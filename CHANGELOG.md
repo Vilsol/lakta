@@ -6,16 +6,21 @@ All modules are versioned in lockstep; one entry per repo version.
 
 ### Added
 - Optional interfaces an `authz.Authorizer` may implement, so a custom authorizer needs no
-  interceptor of its own. `authz.ContextAuthorizer` (`AuthorizeContext`) returns the context
-  the handler runs with, for example carrying the principal it resolved.
-  `authz.MessageAuthorizer` (`AuthorizeMessage`) is asked about the request message of a
-  unary call and every message a streaming handler receives, on gRPC and Connect; fiber
-  honours `ContextAuthorizer` and never asks `AuthorizeMessage`, since a fiber handler decodes
-  its own body. `authconnect.MountedAuthorizer` (`Mounted`) and `authgrpc.MountedAuthorizer`
-  (`MountedGRPC`) receive the services `WithAuthorizer` guards, descriptors included, at
-  `Init`, before `Covers`; an error fails `Init`. The plain forms (`AuthzInterceptor`,
-  `AuthzUnaryServerInterceptor`, `AuthzStreamServerInterceptor`, `AuthzMiddleware`) honour the
-  first two.
+  interceptor of its own. The plain forms (`AuthzInterceptor`, `AuthzUnaryServerInterceptor`,
+  `AuthzStreamServerInterceptor`, `AuthzMiddleware`) honour the first two, `AuthzMiddleware`
+  only the first.
+  - `authz.ContextAuthorizer` (`AuthorizeContext`), on every server: called once `Authorize`
+    has allowed the call, it may still refuse, and returns the context the handler runs with,
+    for example carrying the principal it resolved. `Authorize` always runs, so an authorizer
+    that embeds `authz.Rules` keeps its table in force.
+  - `authz.MessageAuthorizer` (`AuthorizeMessage`), on gRPC and Connect: asked about the
+    request message of a unary call and every message a streaming handler receives. A refused
+    streamed message fails that receive and every later one, and the call ends with the
+    refusal whatever the handler returns. fiber cannot ask it, since a fiber handler decodes
+    its own body: `authfiber.WithAuthorizer` fails `Init` on a `MessageAuthorizer`.
+  - `authconnect.MountedAuthorizer` (`MountedConnect`) and `authgrpc.MountedAuthorizer`
+    (`MountedGRPC`): receive the services `WithAuthorizer` guards, descriptors included, at
+    `Init`, before `Covers`; an error fails `Init`.
 
 ## 0.6.0
 

@@ -2,6 +2,7 @@ package authconnect
 
 import (
 	"context"
+	"sync/atomic"
 
 	"connectrpc.com/connect"
 	"github.com/Vilsol/lakta/pkg/auth/authz"
@@ -50,20 +51,18 @@ func WithAuthorizer(v any, opts ...Option) connectmod.Option {
 // of unary and streaming calls before the handler and returns its error
 // unchanged. It reads the caller Interceptor stashed, so it goes inside it.
 //
-// When a is an authz.ContextAuthorizer it calls AuthorizeContext instead and
-// runs the handler with the context that returns. When a is an
-// authz.MessageAuthorizer it also calls AuthorizeMessage with the request of a
-// unary call before the handler, and with every message a streaming handler
-// receives; its error is the call's (on a stream, Receive's).
+// When a is an authz.ContextAuthorizer and Authorize allowed the call, it
+// calls AuthorizeContext, which may still refuse, and runs the handler with
+// the context that returns. When a is an authz.MessageAuthorizer it also calls
+// AuthorizeMessage with the request of a unary call before the handler, and
+// with every message a streaming handler receives. Its refusal of a streamed
+// message is that Receive's error and every later one's, and the call's
+// whatever the handler returns.
 //
 // It is the plain form of WithAuthorizer, for one handler's own options.
 func AuthzInterceptor(a authz.Authorizer) connect.Interceptor { //nolint:ireturn // connect.Interceptor is the library's composition unit
-	i := authzInterceptor{authorize: func(ctx context.Context, procedure string) (context.Context, error) {
-		return ctx, a.Authorize(ctx, procedure)
-	}}
-	if c, ok := a.(authz.ContextAuthorizer); ok {
-		i.authorize = c.AuthorizeContext
-	}
+	i := authzInterceptor{authorizer: a}
+	i.contextual, _ = a.(authz.ContextAuthorizer)
 	i.message, _ = a.(authz.MessageAuthorizer)
 
 	return i
@@ -71,11 +70,12 @@ func AuthzInterceptor(a authz.Authorizer) connect.Interceptor { //nolint:ireturn
 
 // MountedAuthorizer is implemented by an authz.Authorizer that needs more than
 // the procedure names authz.Coverage gets, such as rules read from method
-// options. WithAuthorizer calls Mounted once at Init, before Covers, with the
-// services whose RPCs run the slots (MountedService.Chained), and an error
-// fails Init. It has the signature of a connectmod.MountedHook.
+// options. WithAuthorizer calls MountedConnect once at Init, before Covers,
+// with the services whose RPCs run the slots (MountedService.Chained), and an
+// error fails Init. authgrpc.MountedAuthorizer has MountedGRPC, so one
+// authorizer can serve both servers.
 type MountedAuthorizer interface {
-	Mounted(ctx context.Context, services []connectmod.MountedService) error
+	MountedConnect(ctx context.Context, services []connectmod.MountedService) error
 }
 
 // authorizer is the one instance the auth slot, the authz slot and the mounted
@@ -107,7 +107,7 @@ func (a *authorizer) covers(ctx context.Context, services []connectmod.MountedSe
 	}
 
 	if mounted, ok := a.built.(MountedAuthorizer); ok {
-		if err := mounted.Mounted(ctx, chained); err != nil {
+		if err := mounted.MountedConnect(ctx, chained); err != nil {
 			return err //nolint:wrapcheck // the authorizer's own words; the module says which hook failed
 		}
 	}
@@ -128,10 +128,32 @@ func (a *authorizer) covers(ctx context.Context, services []connectmod.MountedSe
 	return coverage.Covers(ctx, procedures) //nolint:wrapcheck // names the procedures; the module says which hook failed
 }
 
+// authzInterceptor is an authorizer with its optional interfaces looked up once.
 type authzInterceptor struct {
-	authorize func(ctx context.Context, procedure string) (context.Context, error)
-	// message is nil unless the authorizer is an authz.MessageAuthorizer.
-	message authz.MessageAuthorizer
+	authorizer authz.Authorizer
+	// Nil unless the authorizer implements them.
+	contextual authz.ContextAuthorizer
+	message    authz.MessageAuthorizer
+}
+
+// authorize returns the context the rest of the call runs with.
+func (i authzInterceptor) authorize(ctx context.Context, procedure string) (context.Context, error) {
+	if err := i.authorizer.Authorize(ctx, procedure); err != nil {
+		return ctx, err //nolint:wrapcheck // the error boundary renders it
+	}
+	if i.contextual == nil {
+		return ctx, nil
+	}
+
+	authorized, err := i.contextual.AuthorizeContext(ctx, procedure)
+	if err != nil {
+		return ctx, err //nolint:wrapcheck // the error boundary renders it
+	}
+	if authorized == nil {
+		return ctx, nil
+	}
+
+	return authorized, nil
 }
 
 func (i authzInterceptor) WrapUnary(next connect.UnaryFunc) connect.UnaryFunc {
@@ -161,10 +183,16 @@ func (i authzInterceptor) WrapStreamingHandler(next connect.StreamingHandlerFunc
 		if err != nil {
 			return err
 		}
-		if i.message != nil {
-			conn = &messageConn{StreamingHandlerConn: conn, ctx: ctx, procedure: procedure, message: i.message}
+		if i.message == nil {
+			return next(ctx, conn)
 		}
-		return next(ctx, conn)
+
+		checked := &messageConn{StreamingHandlerConn: conn, ctx: ctx, procedure: procedure, message: i.message}
+		err = next(ctx, checked)
+		if refusal := checked.refusal.Load(); refusal != nil {
+			return *refusal
+		}
+		return err
 	}
 }
 
@@ -175,11 +203,25 @@ type messageConn struct {
 	ctx       context.Context //nolint:containedctx // the call's authorized context, for the per-message checks
 	procedure string
 	message   authz.MessageAuthorizer
+	// refusal is the first message check that failed. Atomic: the handler may
+	// still be receiving on another goroutine when it has returned.
+	refusal atomic.Pointer[error]
 }
 
 func (c *messageConn) Receive(msg any) error {
+	if refusal := c.refusal.Load(); refusal != nil {
+		return *refusal
+	}
 	if err := c.StreamingHandlerConn.Receive(msg); err != nil {
 		return err //nolint:wrapcheck // io.EOF must reach the handler unwrapped
 	}
-	return c.message.AuthorizeMessage(c.ctx, c.procedure, msg) //nolint:wrapcheck // the error boundary renders it
+	if err := c.message.AuthorizeMessage(c.ctx, c.procedure, msg); err != nil {
+		// A copy: taking err's address would allocate on every receive.
+		refusal := err
+		c.refusal.Store(&refusal)
+
+		return err //nolint:wrapcheck // the error boundary renders it
+	}
+
+	return nil
 }

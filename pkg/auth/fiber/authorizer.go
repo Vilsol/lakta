@@ -12,6 +12,8 @@ import (
 	"github.com/samber/oops"
 )
 
+const withAuthorizer = "authfiber.WithAuthorizer"
+
 // WithAuthorizer makes the fiber server module ask one authorizer about every
 // request. v is an authz.Authorizer, such as an authz.Rules table, or a
 // constructor returning one whose parameters are resolved from DI at Init;
@@ -26,13 +28,16 @@ import (
 // does not start. The module's own health route passes no slot from limits
 // inwards and needs no rule.
 //
+// An authz.MessageAuthorizer fails Init: fiber has no message to ask it about,
+// so its message checks would silently not run.
+//
 // A nil v adds nothing; combine with fiberserver.WithRequiredSlots so a
 // missing authorizer fails Init. A constructor that
 // returns nil fails Init, as does replacing the authz slot afterwards:
 // authentication without the authorization that was asked for is never
 // what was meant.
 func WithAuthorizer(v any, opts ...Option) fiberserver.Option {
-	source := lakta.ConstructorFor[authz.Authorizer]("authfiber.WithAuthorizer", v)
+	source := lakta.ConstructorFor[authz.Authorizer](withAuthorizer, v)
 
 	return func(c *fiberserver.Config) {
 		if len(source.Provides()) == 0 {
@@ -43,6 +48,12 @@ func WithAuthorizer(v any, opts ...Option) fiberserver.Option {
 
 		fiberserver.WithSlot(fiberserver.SlotAuth, New(append([]Option{WithPublic(a.isPublic)}, opts...)...))(c)
 		c.Slots.Append(fiberserver.SlotAuthz, lakta.MapConstructor(source, func(built authz.Authorizer) (fiber.Handler, error) {
+			if _, ok := built.(authz.MessageAuthorizer); ok {
+				return nil, oops.Errorf("%s: the authorizer is an authz.MessageAuthorizer, and fiber never calls AuthorizeMessage: a fiber handler decodes "+
+					"its own body. Check the body in the handler, and give this server an authorizer without that method; for one shared with a gRPC or "+
+					"Connect server, a type that forwards its other methods", withAuthorizer)
+			}
+
 			a.built = built
 			return AuthzMiddleware(built), nil
 		}))
@@ -68,28 +79,14 @@ var errUnnamed = errors.New("no route names this request; behind an authorizer e
 // Nothing checks here that every route has a rule, and Middleware learns the
 // public procedures only through WithPublic(rules.IsPublic).
 //
-// When a is an authz.ContextAuthorizer it calls AuthorizeContext instead and
-// sets the context it returns on the request (c.Context()) for what runs
-// next. An authz.MessageAuthorizer is never asked: a fiber handler decodes its
-// own body, so the handler checks it.
+// When a is an authz.ContextAuthorizer and Authorize allowed the request, it
+// calls AuthorizeContext, which may still refuse, and sets the context that
+// returns on the request (c.Context()) for what runs next. An
+// authz.MessageAuthorizer is never asked: a fiber handler decodes its own
+// body, so the handler checks it.
 func AuthzMiddleware(a authz.Authorizer) fiber.Handler {
-	if ca, ok := a.(authz.ContextAuthorizer); ok {
-		return authzMiddleware(func(c fiber.Ctx, procedure string) error {
-			ctx, err := ca.AuthorizeContext(c.Context(), procedure)
-			if err != nil {
-				return err //nolint:wrapcheck // the authorizer's AppError must reach the error boundary unchanged
-			}
-			c.SetContext(ctx)
-			return nil
-		})
-	}
+	contextual, _ := a.(authz.ContextAuthorizer)
 
-	return authzMiddleware(func(c fiber.Ctx, procedure string) error {
-		return a.Authorize(c.Context(), procedure)
-	})
-}
-
-func authzMiddleware(authorize func(c fiber.Ctx, procedure string) error) fiber.Handler {
 	return func(c fiber.Ctx) error {
 		procedure, ok := fiberserver.Procedure(c)
 		if !ok {
@@ -98,8 +95,18 @@ func authzMiddleware(authorize func(c fiber.Ctx, procedure string) error) fiber.
 			return apperrors.NotFound("not found").WithCause(errUnnamed)
 		}
 
-		if err := authorize(c, procedure); err != nil {
-			return err
+		if err := a.Authorize(c.Context(), procedure); err != nil {
+			return err //nolint:wrapcheck // the authorizer's AppError must reach the error boundary unchanged
+		}
+
+		if contextual != nil {
+			ctx, err := contextual.AuthorizeContext(c.Context(), procedure)
+			if err != nil {
+				return err //nolint:wrapcheck // the authorizer's AppError must reach the error boundary unchanged
+			}
+			if ctx != nil {
+				c.SetContext(ctx)
+			}
 		}
 
 		return c.Next()
@@ -123,7 +130,7 @@ func (a *authorizer) covers(ctx context.Context, routes []fiberserver.MountedRou
 	// Authentication is in place by now; running on without the
 	// authorization that was asked for would be the worst outcome.
 	if a.built == nil {
-		return oops.Errorf("%s: no authorizer was built: its constructor returned nil, or the authz slot was replaced after it", "authfiber.WithAuthorizer")
+		return oops.Errorf("%s: no authorizer was built: its constructor returned nil, or the authz slot was replaced after it", withAuthorizer)
 	}
 
 	coverage, ok := a.built.(authz.Coverage)

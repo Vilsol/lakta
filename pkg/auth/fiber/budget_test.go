@@ -1,9 +1,12 @@
 package authfiber_test
 
 import (
+	"context"
 	"testing"
 
 	"github.com/MarvinJWendt/testza"
+	"github.com/Vilsol/lakta/pkg/auth/authz"
+	authfiber "github.com/Vilsol/lakta/pkg/auth/fiber"
 )
 
 const budgetRuns = 200
@@ -27,5 +30,33 @@ func TestAllocBudget_Authorizer(t *testing.T) {
 	for _, path := range []string{orderPath, reportsPath} {
 		added := testing.AllocsPerRun(budgetRuns, benchRequest(t, withRules(t), path, "")) - without
 		testza.AssertTrue(t, added <= budget, "%s: authorization adds %v allocations per request, budget %v", path, added, budget)
+	}
+}
+
+// contextual is the bench table as a ContextAuthorizer that hands the request's context on.
+type contextual struct{ authz.Rules }
+
+func (contextual) AuthorizeContext(ctx context.Context, _ string) (context.Context, error) {
+	return ctx, nil
+}
+
+// What AuthorizeContext adds to a request the table already allowed: nothing.
+// c.SetContext reuses the slot the auth slot put the caller's context in.
+//
+//nolint:paralleltest // testing.AllocsPerRun must not run beside other tests
+func TestAllocBudget_ContextAuthorizer(t *testing.T) {
+	if raceEnabled {
+		t.Skip("allocation counts differ under the race detector")
+	}
+
+	const budget = 0
+
+	authorizer := authfiber.WithAuthorizer(contextual{benchTable()}, authfiber.WithRegistry(benchRegistry(t)), authfiber.WithOptional())
+	behind := benchHandler(t, authorizer, asCaller())
+
+	for _, path := range []string{orderPath, reportsPath} {
+		plain := testing.AllocsPerRun(budgetRuns, benchRequest(t, withRules(t), path, ""))
+		added := testing.AllocsPerRun(budgetRuns, benchRequest(t, behind, path, "")) - plain
+		testza.AssertTrue(t, added <= budget, "%s: AuthorizeContext adds %v allocations per request, budget %v", path, added, budget)
 	}
 }

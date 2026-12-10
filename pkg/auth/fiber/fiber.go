@@ -12,8 +12,8 @@
 // authz.Authorizer, such as an authz.Rules table, decides for every route, and
 // a route without a rule fails startup. AuthzMiddleware is its plain
 // form. An authorizer that also implements authz.ContextAuthorizer sets the
-// request's context; an authz.MessageAuthorizer is not asked on fiber, where
-// the handler decodes the body.
+// request's context; an authz.MessageAuthorizer fails Init, since fiber has no
+// message to ask it about: the handler decodes the body.
 //
 //	fiberserver.NewModule(authfiber.WithAuthorizer(authz.Rules{
 //		"GET /orders/:id": authz.AnyScope("orders:read"),

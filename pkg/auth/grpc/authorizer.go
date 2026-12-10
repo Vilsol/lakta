@@ -2,6 +2,7 @@ package authgrpc
 
 import (
 	"context"
+	"sync/atomic"
 
 	"github.com/Vilsol/lakta/pkg/auth/authz"
 	grpcserver "github.com/Vilsol/lakta/pkg/grpc/server"
@@ -78,7 +79,7 @@ func WithAuthorizer(v any, opts ...Option) grpcserver.Option {
 
 			if mounted, ok := (*built).(MountedAuthorizer); ok {
 				if err := mounted.MountedGRPC(ctx, guarded); err != nil {
-					return oops.Wrapf(err, "the authorizer refused the grpc server's services")
+					return err //nolint:wrapcheck // the authorizer's own words; the module says which hook failed
 				}
 			}
 
@@ -101,9 +102,8 @@ func WithAuthorizer(v any, opts ...Option) grpcserver.Option {
 // the procedure names authz.Coverage gets, such as the service descriptors.
 // WithAuthorizer calls MountedGRPC once at Init, before Covers, with the
 // services whose calls pass the slots (not MountedService.Exempt), and an
-// error fails Init. The method is named apart from
-// authconnect.MountedAuthorizer's Mounted so that one authorizer can serve
-// both servers.
+// error fails Init. authconnect.MountedAuthorizer has MountedConnect, so one
+// authorizer can serve both servers.
 type MountedAuthorizer interface {
 	MountedGRPC(ctx context.Context, services []grpcserver.MountedService) error
 }
@@ -112,24 +112,25 @@ type MountedAuthorizer interface {
 // before the handler runs, and returns its refusal unchanged. The procedure
 // it asks about is the full RPC method, "/pkg.Service/Method".
 //
-// When a is an authz.ContextAuthorizer it calls AuthorizeContext instead and
-// runs the handler with the context that returns. When a is an
-// authz.MessageAuthorizer it then calls AuthorizeMessage with the request.
+// When a is an authz.ContextAuthorizer and Authorize allowed the call, it
+// calls AuthorizeContext, which may still refuse, and runs the handler with
+// the context that returns. When a is an authz.MessageAuthorizer it then calls
+// AuthorizeMessage with the request.
 //
 // It is the plain form of what WithAuthorizer puts in SlotAuthz, for a
 // grpc.Server built by hand. It belongs inside UnaryServerInterceptor, which
 // sets the caller the authorizer reads, and like it needs
 // errgrpc.UnaryServerInterceptor outside to render the refusal.
 func AuthzUnaryServerInterceptor(a authz.Authorizer) grpc.UnaryServerInterceptor {
-	c := optional(a)
+	az := newAuthorization(a)
 
 	return func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
-		ctx, err := c.authorize(ctx, info.FullMethod)
+		ctx, err := az.authorize(ctx, info.FullMethod)
 		if err != nil {
 			return nil, err
 		}
-		if c.message != nil {
-			if err := c.message.AuthorizeMessage(ctx, info.FullMethod, req); err != nil {
+		if az.message != nil {
+			if err := az.message.AuthorizeMessage(ctx, info.FullMethod, req); err != nil {
 				return nil, err //nolint:wrapcheck // the authorizer returns a renderable AppError; must pass through unwrapped
 			}
 		}
@@ -139,42 +140,64 @@ func AuthzUnaryServerInterceptor(a authz.Authorizer) grpc.UnaryServerInterceptor
 
 // AuthzStreamServerInterceptor is AuthzUnaryServerInterceptor for streaming
 // RPCs: it asks once, before the handler runs. An authz.MessageAuthorizer is
-// asked about every message the handler receives, and its error is RecvMsg's.
+// asked about every message the handler receives. Its refusal is that
+// RecvMsg's error and every later one's, and the call's whatever the handler
+// returns.
 func AuthzStreamServerInterceptor(a authz.Authorizer) grpc.StreamServerInterceptor {
-	c := optional(a)
-	_, wraps := a.(authz.ContextAuthorizer)
-	wraps = wraps || c.message != nil
+	az := newAuthorization(a)
 
 	return func(srv any, ss grpc.ServerStream, info *grpc.StreamServerInfo, handler grpc.StreamHandler) error {
-		ctx, err := c.authorize(ss.Context(), info.FullMethod)
+		ctx, err := az.authorize(ss.Context(), info.FullMethod)
 		if err != nil {
 			return err
 		}
-		if wraps {
-			ss = &authorizedStream{ServerStream: ss, ctx: ctx, procedure: info.FullMethod, message: c.message}
+		if az.contextual == nil && az.message == nil {
+			return handler(srv, ss)
 		}
-		return handler(srv, ss)
+
+		authorized := &authorizedStream{ServerStream: ss, ctx: ctx, procedure: info.FullMethod, message: az.message}
+		err = handler(srv, authorized)
+		if refusal := authorized.refusal.Load(); refusal != nil {
+			return *refusal
+		}
+		return err
 	}
 }
 
-// checks is an authorizer with its optional interfaces resolved once.
-type checks struct {
-	// authorize is AuthorizeContext, or Authorize keeping the context.
-	authorize func(ctx context.Context, procedure string) (context.Context, error)
-	// message is nil unless the authorizer is an authz.MessageAuthorizer.
-	message authz.MessageAuthorizer
+// authorization is an authorizer with its optional interfaces looked up once.
+type authorization struct {
+	authorizer authz.Authorizer
+	// Nil unless the authorizer implements them.
+	contextual authz.ContextAuthorizer
+	message    authz.MessageAuthorizer
 }
 
-func optional(a authz.Authorizer) checks {
-	c := checks{authorize: func(ctx context.Context, procedure string) (context.Context, error) {
-		return ctx, a.Authorize(ctx, procedure)
-	}}
-	if ca, ok := a.(authz.ContextAuthorizer); ok {
-		c.authorize = ca.AuthorizeContext
-	}
-	c.message, _ = a.(authz.MessageAuthorizer)
+func newAuthorization(a authz.Authorizer) authorization {
+	az := authorization{authorizer: a}
+	az.contextual, _ = a.(authz.ContextAuthorizer)
+	az.message, _ = a.(authz.MessageAuthorizer)
 
-	return c
+	return az
+}
+
+// authorize returns the context the rest of the call runs with.
+func (az authorization) authorize(ctx context.Context, procedure string) (context.Context, error) {
+	if err := az.authorizer.Authorize(ctx, procedure); err != nil {
+		return ctx, err //nolint:wrapcheck // the authorizer returns a renderable AppError; must pass through unwrapped
+	}
+	if az.contextual == nil {
+		return ctx, nil
+	}
+
+	authorized, err := az.contextual.AuthorizeContext(ctx, procedure)
+	if err != nil {
+		return ctx, err //nolint:wrapcheck // the authorizer returns a renderable AppError; must pass through unwrapped
+	}
+	if authorized == nil {
+		return ctx, nil
+	}
+
+	return authorized, nil
 }
 
 // authorizedStream carries the authorized context and checks every received
@@ -185,16 +208,30 @@ type authorizedStream struct {
 	ctx       context.Context //nolint:containedctx // a ServerStream carries its call's context
 	procedure string
 	message   authz.MessageAuthorizer
+	// refusal is the first message check that failed. Atomic: the handler may
+	// still be receiving on another goroutine when it has returned.
+	refusal atomic.Pointer[error]
 }
 
 func (s *authorizedStream) Context() context.Context { return s.ctx }
 
 func (s *authorizedStream) RecvMsg(m any) error {
+	if refusal := s.refusal.Load(); refusal != nil {
+		return *refusal
+	}
 	if err := s.ServerStream.RecvMsg(m); err != nil {
 		return err //nolint:wrapcheck // io.EOF must reach the handler unwrapped
 	}
 	if s.message == nil {
 		return nil
 	}
-	return s.message.AuthorizeMessage(s.ctx, s.procedure, m) //nolint:wrapcheck // the authorizer returns a renderable AppError; must pass through unwrapped
+	if err := s.message.AuthorizeMessage(s.ctx, s.procedure, m); err != nil {
+		// A copy: taking err's address would allocate on every receive.
+		refusal := err
+		s.refusal.Store(&refusal)
+
+		return err //nolint:wrapcheck // the authorizer returns a renderable AppError; must pass through unwrapped
+	}
+
+	return nil
 }

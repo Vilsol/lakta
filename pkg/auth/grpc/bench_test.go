@@ -180,3 +180,60 @@ func TestAllocBudget_AuthorizeExactRule(t *testing.T) {
 	allocs := testing.AllocsPerRun(runs, func() { _ = call() })
 	testza.AssertTrue(t, allocs <= budget, "an authorized call allocates %v times, budget %v", allocs, budget)
 }
+
+// allowing implements the optional interfaces and allows everything.
+type allowing struct{}
+
+func (allowing) Authorize(context.Context, string) error { return nil }
+
+func (allowing) AuthorizeContext(ctx context.Context, _ string) (context.Context, error) {
+	return ctx, nil
+}
+
+func (allowing) AuthorizeMessage(context.Context, string, any) error { return nil }
+
+// endlessStream always has another message.
+type endlessStream struct{ grpc.ServerStream }
+
+func (endlessStream) Context() context.Context { return context.Background() }
+
+func (endlessStream) RecvMsg(any) error { return nil }
+
+// Asking the optional interfaces costs a unary call nothing. A stream pays
+// for the wrapper that carries its context and checks its messages, once,
+// however many messages it receives.
+//
+//nolint:paralleltest // testing.AllocsPerRun must not run beside other tests
+func TestAllocBudget_OptionalInterfaces(t *testing.T) {
+	if raceEnabled {
+		t.Skip("allocation counts differ under the race detector")
+	}
+
+	const (
+		runs         = 200
+		messages     = 10
+		unaryBudget  = 0
+		streamBudget = 1
+	)
+
+	req := &healthpb.HealthCheckRequest{}
+
+	unary := authgrpc.AuthzUnaryServerInterceptor(allowing{})
+	unaryInfo := &grpc.UnaryServerInfo{FullMethod: procCheck}
+	unaryHandler := grpc.UnaryHandler(func(context.Context, any) (any, error) { return req, nil })
+	allocs := testing.AllocsPerRun(runs, func() { _, _ = unary(context.Background(), req, unaryInfo, unaryHandler) })
+	testza.AssertTrue(t, allocs <= unaryBudget, "an authorized unary call allocates %v times, budget %v", allocs, unaryBudget)
+
+	stream := authgrpc.AuthzStreamServerInterceptor(allowing{})
+	streamInfo := &grpc.StreamServerInfo{FullMethod: procWatch}
+	streamHandler := grpc.StreamHandler(func(_ any, ss grpc.ServerStream) error {
+		for range messages {
+			if err := ss.RecvMsg(req); err != nil {
+				return err //nolint:wrapcheck // test double
+			}
+		}
+		return nil
+	})
+	allocs = testing.AllocsPerRun(runs, func() { _ = stream(nil, endlessStream{}, streamInfo, streamHandler) })
+	testza.AssertTrue(t, allocs <= streamBudget, "an authorized stream of %d messages allocates %v times, budget %v", messages, allocs, streamBudget)
+}
