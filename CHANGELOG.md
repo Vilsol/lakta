@@ -2,7 +2,7 @@
 
 All modules are versioned in lockstep; one entry per repo version.
 
-## Unreleased
+## 0.6.1
 
 ### Added
 - Optional interfaces an `authz.Authorizer` may implement, so a custom authorizer needs no
