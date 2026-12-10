@@ -5,11 +5,11 @@ go 1.26.4
 require (
 	github.com/MarvinJWendt/testza v0.5.2
 	github.com/Masterminds/squirrel v1.5.4
-	github.com/Vilsol/lakta v0.6.0
+	github.com/Vilsol/lakta v0.6.1
 	github.com/Vilsol/lakta/pkg/db/drivers/pgx v0.0.0-00010101000000-000000000000
 	github.com/Vilsol/lakta/pkg/db/sql v0.0.0-00010101000000-000000000000
 	github.com/Vilsol/lakta/pkg/grpc v0.0.0-00010101000000-000000000000
-	github.com/Vilsol/lakta/pkg/health v0.6.0
+	github.com/Vilsol/lakta/pkg/health v0.6.1
 	github.com/Vilsol/lakta/pkg/http/fiber v0.0.0-00010101000000-000000000000
 	github.com/Vilsol/lakta/pkg/http/management v0.0.0-00010101000000-000000000000
 	github.com/Vilsol/lakta/pkg/logging/slog v0.0.0-00010101000000-000000000000
@@ -34,11 +34,11 @@ require (
 	buf.build/gen/go/bufbuild/protovalidate/protocolbuffers/go v1.36.11-20260709200747-435963d16310.1 // indirect
 	buf.build/go/protovalidate v1.2.0 // indirect
 	cel.dev/expr v0.25.2 // indirect
-	github.com/Vilsol/lakta/pkg/errors/fiber v0.6.0 // indirect
-	github.com/Vilsol/lakta/pkg/errors/grpc v0.6.0 // indirect
-	github.com/Vilsol/lakta/pkg/telemetry v0.6.0 // indirect
-	github.com/Vilsol/lakta/pkg/validation/fiber v0.6.0 // indirect
-	github.com/Vilsol/lakta/pkg/validation/grpc v0.6.0 // indirect
+	github.com/Vilsol/lakta/pkg/errors/fiber v0.6.1 // indirect
+	github.com/Vilsol/lakta/pkg/errors/grpc v0.6.1 // indirect
+	github.com/Vilsol/lakta/pkg/telemetry v0.6.1 // indirect
+	github.com/Vilsol/lakta/pkg/validation/fiber v0.6.1 // indirect
+	github.com/Vilsol/lakta/pkg/validation/grpc v0.6.1 // indirect
 	github.com/andybalholm/brotli v1.2.7 // indirect
 	github.com/antlr4-go/antlr/v4 v4.13.1 // indirect
 	github.com/beorn7/perks v1.0.1 // indirect
