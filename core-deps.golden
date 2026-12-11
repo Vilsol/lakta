@@ -60,8 +60,6 @@ github.com/pmezard/go-difflib
 github.com/pterm/pterm
 github.com/rivo/uniseg
 github.com/rogpeppe/go-internal
-github.com/samber/do/v2
-github.com/samber/go-type-to-string
 github.com/samber/lo
 github.com/samber/oops
 github.com/sergi/go-diff
