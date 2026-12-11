@@ -14,7 +14,6 @@ github.com/cespare/xxhash/v2
 github.com/clipperhouse/uax29/v2
 github.com/cncf/xds/go
 github.com/containerd/console
-github.com/creack/pty
 github.com/davecgh/go-spew
 github.com/envoyproxy/go-control-plane
 github.com/envoyproxy/go-control-plane/envoy
@@ -54,14 +53,11 @@ github.com/mitchellh/reflectwalk
 github.com/oklog/ulid/v2
 github.com/pborman/getopt
 github.com/pelletier/go-toml/v2
-github.com/pkg/diff
 github.com/planetscale/vtprotobuf
 github.com/pmezard/go-difflib
 github.com/pterm/pterm
 github.com/rivo/uniseg
 github.com/rogpeppe/go-internal
-github.com/samber/do/v2
-github.com/samber/go-type-to-string
 github.com/samber/lo
 github.com/samber/oops
 github.com/sergi/go-diff
@@ -76,6 +72,7 @@ go.opentelemetry.io/auto/sdk
 go.opentelemetry.io/contrib/detectors/gcp
 go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp
 go.opentelemetry.io/otel
+go.opentelemetry.io/otel/log
 go.opentelemetry.io/otel/metric
 go.opentelemetry.io/otel/sdk
 go.opentelemetry.io/otel/sdk/metric
