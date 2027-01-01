@@ -9,10 +9,10 @@ require (
 	github.com/Vilsol/lakta/pkg/http/connect v0.6.1
 	github.com/Vilsol/lakta/pkg/resilience/policy v0.6.1
 	github.com/Vilsol/lakta/pkg/testkit v0.6.1
-	github.com/failsafe-go/failsafe-go v0.9.6
-	github.com/samber/oops v1.23.0
-	google.golang.org/genproto/googleapis/rpc v0.0.0-20260803160001-6ac0973c030d
-	google.golang.org/protobuf v1.36.11
+	github.com/failsafe-go/failsafe-go v0.9.9
+	github.com/samber/oops v1.23.2
+	google.golang.org/genproto/googleapis/rpc v0.0.0-20261221170044-6871568f69e5
+	google.golang.org/protobuf v1.36.12
 )
 
 require (

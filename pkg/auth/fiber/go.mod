@@ -13,10 +13,10 @@ require (
 	github.com/Vilsol/slox v0.1.0
 	github.com/gofiber/fiber/v3 v3.4.0
 	github.com/hellofresh/health-go/v5 v5.5.5
-	github.com/knadh/koanf/providers/confmap v1.0.0
+	github.com/knadh/koanf/providers/confmap v1.0.1
 	github.com/knadh/koanf/v2 v2.3.5
 	github.com/lestrrat-go/jwx/v3 v3.2.0
-	github.com/samber/oops v1.23.0
+	github.com/samber/oops v1.23.2
 	github.com/valyala/fasthttp v1.72.0
 )
 

@@ -3,7 +3,7 @@ module github.com/Vilsol/lakta/pkg/grpc
 go 1.26.4
 
 require (
-	buf.build/gen/go/bufbuild/protovalidate/protocolbuffers/go v1.36.11-20260709200747-435963d16310.1
+	buf.build/gen/go/bufbuild/protovalidate/protocolbuffers/go v1.36.12-20261204210525-474a40234d2e.2
 	github.com/MarvinJWendt/testza v0.5.2
 	github.com/Vilsol/lakta v0.6.1
 	github.com/Vilsol/lakta/pkg/errors/grpc v0.6.1
@@ -13,19 +13,19 @@ require (
 	github.com/Vilsol/lakta/pkg/validation/grpc v0.6.1
 	github.com/Vilsol/slox v0.1.0
 	github.com/google/uuid v1.6.0
-	github.com/grpc-ecosystem/go-grpc-middleware/v2 v2.3.3
+	github.com/grpc-ecosystem/go-grpc-middleware/v2 v2.3.4
 	github.com/hellofresh/health-go/v5 v5.5.5
-	github.com/oklog/ulid/v2 v2.1.1
-	github.com/samber/oops v1.23.0
+	github.com/oklog/ulid/v2 v2.1.2
+	github.com/samber/oops v1.23.2
 	go.opentelemetry.io/otel v1.47.0
 	go.opentelemetry.io/otel/metric v1.47.0
 	go.opentelemetry.io/otel/sdk v1.47.0
 	go.opentelemetry.io/otel/sdk/metric v1.47.0
 	go.opentelemetry.io/otel/trace v1.47.0
 	golang.org/x/sync v0.23.0
-	google.golang.org/genproto/googleapis/rpc v0.0.0-20260803160001-6ac0973c030d
+	google.golang.org/genproto/googleapis/rpc v0.0.0-20261221170044-6871568f69e5
 	google.golang.org/grpc v1.83.2
-	google.golang.org/protobuf v1.36.11
+	google.golang.org/protobuf v1.36.12
 )
 
 require (

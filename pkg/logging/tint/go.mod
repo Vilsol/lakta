@@ -7,7 +7,7 @@ require (
 	github.com/Vilsol/lakta v0.6.1
 	github.com/Vilsol/lakta/pkg/testkit v0.6.1
 	github.com/knadh/koanf/v2 v2.3.5
-	github.com/lmittmann/tint v1.2.0
+	github.com/lmittmann/tint v1.2.1
 )
 
 require (
