@@ -8,8 +8,8 @@ require (
 	github.com/Vilsol/lakta/pkg/http/client v0.6.1
 	github.com/Vilsol/lakta/pkg/resilience/policy v0.6.1
 	github.com/Vilsol/lakta/pkg/testkit v0.6.1
-	github.com/failsafe-go/failsafe-go v0.9.6
-	github.com/samber/oops v1.23.0
+	github.com/failsafe-go/failsafe-go v0.9.9
+	github.com/samber/oops v1.23.2
 )
 
 require (

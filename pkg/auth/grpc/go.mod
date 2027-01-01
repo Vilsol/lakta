@@ -10,11 +10,11 @@ require (
 	github.com/Vilsol/lakta/pkg/errors/grpc v0.6.1
 	github.com/Vilsol/lakta/pkg/grpc v0.6.1
 	github.com/Vilsol/lakta/pkg/testkit v0.6.1
-	github.com/grpc-ecosystem/go-grpc-middleware/v2 v2.3.3
-	github.com/knadh/koanf/providers/confmap v1.0.0
+	github.com/grpc-ecosystem/go-grpc-middleware/v2 v2.3.4
+	github.com/knadh/koanf/providers/confmap v1.0.1
 	github.com/knadh/koanf/v2 v2.3.5
 	github.com/lestrrat-go/jwx/v3 v3.2.0
-	github.com/samber/oops v1.23.0
+	github.com/samber/oops v1.23.2
 	google.golang.org/grpc v1.83.2
 )
 

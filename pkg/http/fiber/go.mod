@@ -15,8 +15,8 @@ require (
 	github.com/google/uuid v1.6.0
 	github.com/hellofresh/health-go/v5 v5.5.5
 	github.com/knadh/koanf/v2 v2.3.5
-	github.com/oklog/ulid/v2 v2.1.1
-	github.com/samber/oops v1.23.0
+	github.com/oklog/ulid/v2 v2.1.2
+	github.com/samber/oops v1.23.2
 	github.com/valyala/fasthttp v1.72.0
 	go.opentelemetry.io/otel v1.47.0
 	go.opentelemetry.io/otel/metric v1.47.0

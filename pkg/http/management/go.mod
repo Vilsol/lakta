@@ -10,7 +10,7 @@ require (
 	github.com/hellofresh/health-go/v5 v5.5.5
 	github.com/knadh/koanf/v2 v2.3.5
 	github.com/prometheus/client_golang v1.23.2
-	github.com/samber/oops v1.23.0
+	github.com/samber/oops v1.23.2
 )
 
 require (

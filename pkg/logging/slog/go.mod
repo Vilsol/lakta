@@ -8,8 +8,8 @@ require (
 	github.com/Vilsol/lakta/pkg/testkit v0.6.1
 	github.com/Vilsol/slox v0.1.0
 	github.com/knadh/koanf/v2 v2.3.5
-	github.com/lmittmann/tint v1.2.0
-	github.com/samber/oops v1.23.0
+	github.com/lmittmann/tint v1.2.1
+	github.com/samber/oops v1.23.2
 	go.opentelemetry.io/contrib/bridges/otelslog v0.20.0
 	go.opentelemetry.io/otel v1.47.0
 	go.opentelemetry.io/otel/sdk v1.36.0

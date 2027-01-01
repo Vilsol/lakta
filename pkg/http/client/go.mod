@@ -8,7 +8,7 @@ require (
 	github.com/Vilsol/lakta/pkg/telemetry v0.6.1
 	github.com/Vilsol/lakta/pkg/testkit v0.6.1
 	github.com/knadh/koanf/v2 v2.3.5
-	github.com/samber/oops v1.23.0
+	github.com/samber/oops v1.23.2
 	go.opentelemetry.io/otel v1.47.0
 	go.opentelemetry.io/otel/metric v1.47.0
 	go.opentelemetry.io/otel/sdk v1.47.0
